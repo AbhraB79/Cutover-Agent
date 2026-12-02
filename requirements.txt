@@ -1,0 +1,12 @@
+anthropic
+streamlit
+plotly
+pandas
+openpyxl
+sqlalchemy
+pydantic
+pydantic-settings
+python-dotenv
+tenacity
+tzdata
+pytest

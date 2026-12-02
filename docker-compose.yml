@@ -1,0 +1,20 @@
+services:
+  agent:
+    build: .
+    command: python -m cutover.agent.main
+    env_file: .env
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
+
+  ui:
+    build: .
+    command: streamlit run src/cutover/ui/app.py --server.port=8501 --server.address=0.0.0.0
+    env_file: .env
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./data:/data
+    depends_on:
+      - agent
+    restart: unless-stopped
