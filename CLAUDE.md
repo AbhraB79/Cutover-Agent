@@ -57,3 +57,17 @@ leadership through a chatbot and dashboard. Requirements: docs/Cutover_Agent_Req
 - Explain new concepts briefly (the developer is new to agent building).
 - After each phase: run tests, summarise what changed and how to verify manually.
 - Ask before adding a new dependency or changing the architecture.
+
+## Folder structure
+```
+src/cutover/
+  config.py          # Settings from env vars (pydantic-settings), masked_dict() for display
+  clock.py           # Clock protocol, SystemClock, SimulatedClock (offset in app_state)
+  db.py              # SQLAlchemy engine (SQLite WAL), models, small helpers
+  logging_setup.py   # JSON-lines logging
+  agent/main.py      # agent loop (python -m cutover.agent.main)
+  ui/app.py          # Streamlit UI
+  engine/            # deterministic cutover logic (readiness, states, escalation)
+  adapters/          # PlanSource, MailProvider, ChatProvider, Directory, LLMClient
+tests/               # pytest; engine code test-first
+```

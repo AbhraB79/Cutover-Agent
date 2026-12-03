@@ -1,0 +1,133 @@
+"""Typed configuration loaded only from environment variables.
+
+WHY: one validated place for every setting means a typo in .env fails fast at
+startup instead of silently misbehaving mid-cutover. Defaults mirror .env.example
+and are the SAFE values (DRY_RUN on, mock mail), so a missing variable can never
+turn on real sending by accident.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Annotated, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+MASK = "****"
+
+
+class Settings(BaseSettings):
+    """All runtime settings. Field names map case-insensitively to env vars."""
+
+    # No env_file on purpose: docker compose injects .env; tests use monkeypatched env.
+    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
+
+    # --- secrets ---
+    anthropic_api_key: SecretStr = SecretStr("")
+
+    # --- models ---
+    anthropic_model: str = "claude-sonnet-5-5"
+    anthropic_model_fast: str = "claude-haiku-5-5"
+
+    # --- providers ---
+    plan_provider: str = "excel"
+    mail_provider: str = "mock"
+    chat_provider: str = "mock"
+    directory_provider: str = "excel"
+    dry_run: bool = True
+    allowlist_emails: Annotated[list[str], NoDecode] = Field(default_factory=list)
+
+    # --- real mailbox ---
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = Field(465, gt=0, lt=65536)
+    imap_host: str = "imap.gmail.com"
+    imap_folder: str = "cutover-poc"
+    mail_user: str = ""
+    mail_password: SecretStr = SecretStr("")
+    mail_from_name: str = "SAP Cutover Agent (PoC)"
+    email_subject_prefix: str = "[PoC] "
+    max_outbound_per_hour: int = Field(20, ge=0)
+
+    # --- paths ---
+    database_url: str = "sqlite:////data/cutover.db"
+    plan_path: str = "/data/plan/cutover_plan.xlsx"
+
+    # --- behaviour ---
+    timezone: str = "Asia/Kolkata"
+    day_hours: float = Field(24, gt=0, le=24)
+    poll_interval_seconds: int = Field(30, gt=0)
+    no_response_minutes: int = Field(20, gt=0)
+    reminder_interval_min: int = Field(30, gt=0)
+    max_reminders: int = Field(2, ge=0)
+    teams_chat_overdue_min: int = Field(30, gt=0)
+    confidence_threshold: float = Field(0.80, ge=0.0, le=1.0)
+    forecast_slip_threshold_min: int = Field(30, ge=0)
+    forecast_min_remaining_min: int = Field(15, ge=0)
+    escalation_step_min: int = Field(30, gt=0)
+    dashboard_email_interval_min: int = Field(60, gt=0)
+
+    @field_validator("allowlist_emails", mode="before")
+    @classmethod
+    def _split_emails(cls, value: Any) -> list[str]:
+        """Accept 'a@x.com,b@y.com'; normalise so exact-match checks are reliable."""
+        if value is None or value == "":
+            return []
+        items = value.split(",") if isinstance(value, str) else list(value)
+        return [e.strip().lower() for e in items if e and e.strip()]
+
+    @field_validator("timezone")
+    @classmethod
+    def _valid_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown TIMEZONE {value!r}") from exc
+        return value
+
+    @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+    def masked_dict(self) -> dict[str, str]:
+        """Settings as display strings with secrets hidden (for UI and logs)."""
+        out: dict[str, str] = {}
+        for name in type(self).model_fields:
+            value = getattr(self, name)
+            if isinstance(value, SecretStr):
+                shown = MASK if value.get_secret_value() else "(not set)"
+            elif name == "mail_user":
+                shown = _mask_email(value)
+            elif name == "database_url":
+                shown = _mask_url_password(value)
+            elif isinstance(value, list):
+                shown = ", ".join(value)
+            else:
+                shown = str(value)
+            out[name.upper()] = shown
+        return out
+
+
+def _mask_email(value: str) -> str:
+    """Show only enough of the mailbox address to recognise it."""
+    if not value:
+        return "(not set)"
+    local, _, domain = value.partition("@")
+    return f"{local[:2]}{MASK}@{domain}" if domain else MASK
+
+
+def _mask_url_password(url: str) -> str:
+    """Hide a password in e.g. postgresql://user:pass@host/db (future PostgreSQL)."""
+    scheme, sep, rest = url.partition("://")
+    creds, at, host = rest.rpartition("@")
+    if not sep or not at or ":" not in creds:
+        return url
+    user = creds.split(":", 1)[0]
+    return f"{scheme}://{user}:{MASK}@{host}"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Process-wide settings, read once."""
+    return Settings()
