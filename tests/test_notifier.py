@@ -424,3 +424,64 @@ def test_subject_prefix_spacing(engine, prefix, expected):
     run(engine, base_settings(email_subject_prefix=prefix))
     with Session(engine) as s:
         assert s.scalars(select(Message)).one().subject == expected
+
+
+# --- template: greeting and planned-start wording ------------------------------------
+
+
+def _task(start=None):
+    return Task(task_id="X", name="Do it", system="S4", phase="Tech", stream="Basis", primary_email=T1,
+                assigned_to="Some Name", planned_start_utc=start, planned_end_utc=None, status=NOT_STARTED)
+
+
+def test_greeting_uses_people_name():
+    from cutover.engine.notifier import render_ready_email
+
+    body = render_ready_email(_task(), [], base_settings(), recipient_name="Asha Rao").body
+    assert body.startswith("Hello Asha Rao,")
+
+
+def test_greeting_falls_back_to_email_address():
+    from cutover.engine.notifier import render_ready_email
+
+    for name in (None, "", "   "):
+        body = render_ready_email(_task(), [], base_settings(), recipient_name=name).body
+        assert body.startswith(f"Hello {T1},")
+
+
+def test_wording_with_planned_start():
+    from cutover.engine.notifier import render_ready_email
+
+    body = render_ready_email(_task(datetime(2026, 12, 5, 2, 30)), [], base_settings(), recipient_name=None).body
+    assert "its planned start has been reached" in body
+    assert "no planned start time" not in body
+
+
+def test_wording_without_planned_start():
+    from cutover.engine.notifier import render_ready_email
+
+    body = render_ready_email(_task(None), [], base_settings(), recipient_name=None).body
+    assert "it has no planned start time" in body
+    assert "planned start has been reached" not in body
+
+
+def test_notifier_greets_from_people_sheet(tmp_path):
+    path = write_plan(tmp_path / "p.xlsx", [row("A", "Open client", T1), row("B", "Other", T2)],
+                      people=[{"email": "Tester1@example.com", "name": "Asha Rao"}])
+    eng = make_engine(f"sqlite:///{tmp_path / 'db2.sqlite'}")
+    init_db(eng)
+    run_import(eng, ExcelPlanSource(path), base_settings(), FixedClock(NOW), actor="test")
+    run(eng)
+    with Session(eng) as s:
+        bodies = {m.task_id: m.body for m in s.scalars(select(Message))}
+    assert bodies["A"].startswith("Hello Asha Rao,")
+    assert bodies["B"].startswith(f"Hello {T2},")  # not in People -> email address
+    assert "it has no planned start time" in bodies["A"]
+    eng.dispose()
+
+
+def test_notifier_wording_with_reached_start(engine):
+    run(engine)  # task A in the fixture has a planned start of 2026-12-05 08:00 (before NOW)
+    with Session(engine) as s:
+        body = s.scalars(select(Message).where(Message.task_id == "A")).one().body
+    assert "its planned start has been reached" in body and body.startswith(f"Hello {T1},")

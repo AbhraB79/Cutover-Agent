@@ -1,7 +1,7 @@
-Hello $assignee,
+Hello $greeting_name,
 
 Cutover task $task_id is ready for you to start: all its predecessors are
-completed and its planned start has been reached.
+completed and $start_clause.
 
   Task ID:        $task_id
   Task name:      $task_name

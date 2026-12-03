@@ -32,6 +32,7 @@ from cutover.config import Settings
 from cutover.db import (
     Message,
     Notification,
+    Person,
     Task,
     TaskDep,
     is_paused,
@@ -74,8 +75,13 @@ class NotifyReport:
 # --- rendering ------------------------------------------------------------------
 
 
-def render_ready_email(task: Task, predecessors: list[Task], settings: Settings) -> OutboundEmail:
-    """Plain-text email from templates/notify_ready.txt. Plan text is data, not markup."""
+def render_ready_email(task: Task, predecessors: list[Task], settings: Settings,
+                       recipient_name: str | None = None) -> OutboundEmail:
+    """Plain-text email from templates/notify_ready.txt. Plan text is data, not markup.
+
+    recipient_name comes from the People sheet (matched by email); without it we greet
+    by email address, never by a guessed name.
+    """
     def when(dt) -> str:
         if dt is None:
             return "not planned"
@@ -84,7 +90,9 @@ def render_ready_email(task: Task, predecessors: list[Task], settings: Settings)
 
     pred_lines = "\n".join(f"  - {p.task_id} - {p.name}" for p in predecessors) or "  (none)"
     body = Template((TEMPLATE_DIR / "notify_ready.txt").read_text(encoding="utf-8")).substitute(
-        assignee=task.assigned_to or "colleague",
+        greeting_name=(recipient_name or "").strip() or (task.primary_email or "").lower(),
+        start_clause=("its planned start has been reached" if task.planned_start_utc is not None
+                      else "it has no planned start time"),
         task_id=task.task_id,
         task_name=task.name,
         system=task.system or "-",
@@ -107,7 +115,8 @@ def _email_for(s: Session, task: Task, settings: Settings) -> OutboundEmail:
     pred_ids = [d.depends_on for d in s.scalars(select(TaskDep).where(TaskDep.task_id == task.task_id))]
     order = {p: i for i, p in enumerate((task.predecessors_raw or "").split(", "))}
     preds = sorted((s.get(Task, p) for p in pred_ids), key=lambda t: order.get(t.task_id, 999))
-    return render_ready_email(task, preds, settings)
+    person = s.get(Person, (task.primary_email or "").lower())
+    return render_ready_email(task, preds, settings, recipient_name=person.name if person else None)
 
 
 # --- main entry -------------------------------------------------------------------
