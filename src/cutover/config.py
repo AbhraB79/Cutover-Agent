@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     # --- behaviour ---
     timezone: str = "Asia/Kolkata"
     day_hours: float = Field(24, gt=0, le=24)
+    # true: any unknown predecessor / cycle / duplicate Task ID fails the whole import;
+    # false: affected tasks (and their dependents) are quarantined, the rest imports
+    import_strict: bool = False
     poll_interval_seconds: int = Field(30, gt=0)
     no_response_minutes: int = Field(20, gt=0)
     reminder_interval_min: int = Field(30, gt=0)
