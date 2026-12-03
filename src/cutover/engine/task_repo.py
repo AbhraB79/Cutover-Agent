@@ -18,9 +18,11 @@ from sqlalchemy.orm import Session
 from cutover.adapters.plan_base import PlanSource
 
 from cutover.clock import Clock
+from cutover.config import Settings
 from cutover.db import Task, TaskDep, is_paused, record_event, to_naive_utc, utcnow_naive
+from cutover.engine.forecast import CutoverForecast, ForecastInput, forecast
 from cutover.engine.readiness import Release, TaskView, newly_ready_after
-from cutover.engine.status import COMPLETED, canonical
+from cutover.engine.status import COMPLETED, IN_PROGRESS, canonical
 
 
 def _aware(dt: datetime | None, tz: tzinfo) -> datetime | None:
@@ -85,10 +87,15 @@ def set_task_status(
     if status == COMPLETED:
         task.percent_complete = 100.0
         task.actual_end_utc = sim
+    started = status == IN_PROGRESS and task.actual_start_utc is None  # FR-11: first start only
+    if started:
+        task.actual_start_utc = sim
     task.updated_utc = utcnow_naive()
     after = {"status": status, "percent_complete": task.percent_complete, "followup_episode": task.followup_episode}
     if status == COMPLETED:
         after["actual_end_utc"] = sim
+    if started:
+        after["actual_start_utc"] = sim
     record_event(session, actor=actor, event_type="task_status_override", sim_utc=sim,
                  entity_type="task", entity_id=task_id, before=before, after=after, reason=reason.strip())
     session.flush()
@@ -115,3 +122,26 @@ def override_status(engine: Engine, plan_source: PlanSource | None, task_id: str
     if unchanged:
         return release, None
     return release, sync_task_to_plan(engine, plan_source, task_id, clock, actor=actor)
+
+
+def load_forecast_inputs(session: Session, tz: tzinfo) -> list[ForecastInput]:
+    """ForecastInput for every non-removed task (same predecessor view as readiness)."""
+    views = load_task_views(session, tz)
+    tasks = {t.task_id: t for t in session.scalars(select(Task).where(Task.removed.is_(False)))}
+    return [
+        ForecastInput(
+            task_id=v.task_id, name=v.name, status=v.status, predecessors=v.predecessors,
+            duration_min=tasks[v.task_id].duration_min, planned_start=v.planned_start, planned_end=v.planned_end,
+            actual_start=_aware(tasks[v.task_id].actual_start_utc, tz),
+            actual_end=_aware(tasks[v.task_id].actual_end_utc, tz), critical_flag=bool(tasks[v.task_id].critical),
+            quarantined=v.quarantined, quarantine_reason=v.quarantine_reason, sheet_row=v.sheet_row)
+        for v in views.values()
+    ]
+
+
+def compute_forecast(session: Session, now: datetime, settings: Settings) -> CutoverForecast:
+    """FR-11 forecast of the whole cutover at `now` (simulated time), from the DB."""
+    return forecast(load_forecast_inputs(session, now.tzinfo or settings.tz), now,
+                    cutover_start=settings.cutover_start_at,
+                    min_remaining_min=settings.forecast_min_remaining_min,
+                    slip_threshold_min=settings.forecast_slip_threshold_min)

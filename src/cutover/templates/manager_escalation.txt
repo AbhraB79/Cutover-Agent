@@ -4,6 +4,7 @@ ESCALATION (overdue task): the cutover task below is past its planned end and
 is still not reported completed after the automatic follow-ups.
 
 Task:          $task_id - $task_name
+Stream:        $stream
 System:        $system
 Phase:         $phase
 Status:        $status
@@ -12,11 +13,15 @@ Backup:        $backup
 Planned end:   $planned_end
 Overdue by:    $late
 
+Schedule forecast (computed by the agent at $forecast_at):
+$forecast
+
 Follow-ups sent so far:
 $history
 
-The agent will send no further reminders for this task. Contact the assignee
-directly, or use a status override on the Readiness page (this also restarts
-the follow-ups if the task is still open).
+The agent will send no further reminders to the assignee. If the task is still
+open in $escalation_min minutes, Leadership will be informed (FR-11). Contact the
+assignee directly, or use a status override on the Readiness page (this also
+restarts the follow-ups if the task is still open).
 
 -- SAP Cutover Agent (automatic message)

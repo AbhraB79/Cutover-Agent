@@ -31,6 +31,7 @@ from cutover.clock import Clock, SimulatedClock
 from cutover.config import Settings, get_settings
 from cutover.db import Heartbeat, init_db, make_engine, to_naive_utc, utcnow_naive
 from cutover.engine.followups import process_followups
+from cutover.engine.forecast_alert import check_forecast
 from cutover.engine.handlers import process_replies
 from cutover.engine.notifier import notify_ready
 from cutover.logging_setup import setup_logging
@@ -81,6 +82,8 @@ def tick(
                 "event": "followups", "fired": fr.fired, "skipped": [t for t, _ in fr.notify.skipped],
                 "failed": fr.notify.failed, "auto_paused": fr.notify.auto_paused,
             }})
+    check_forecast(engine, settings, clock)  # FR-11 audit event when the slip crosses the threshold
+    if mailer is not None:
         rep = notify_ready(engine, mailer, settings, clock)
         if rep.anything_new():  # quiet when nothing happened: no log line every loop
             log.info("notifications", extra={"fields": {

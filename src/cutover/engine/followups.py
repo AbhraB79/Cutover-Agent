@@ -1,21 +1,31 @@
-"""FR-05 reminders, FR-04 backup activation and Cutover Manager escalation for
+"""FR-05 reminders, FR-04 backup activation and the FR-11 hierarchical escalation for
 overdue tasks: the follow-up ladder. Deterministic; the LLM is never involved.
 
 Ladder for one episode (times are SIMULATED, so time travel drives it):
 
-    reminder 1   max(planned_end, notified_at, episode start) + NO_RESPONSE_MINUTES -> primary
-    reminder k   previous step + REMINDER_INTERVAL_MIN  (k <= MAX_REMINDERS)
-    backup       previous step + REMINDER_INTERVAL_MIN                 -> backup
-    manager      backup step  + ESCALATION_STEP_MIN                    -> Cutover Manager
+    reminder 1       max(planned_end, notified_at, episode start) + NO_RESPONSE_MINUTES -> primary
+    reminder k       previous step + REMINDER_INTERVAL_MIN  (k <= MAX_REMINDERS)
+    backup           previous step + REMINDER_INTERVAL_MIN        -> backup assignee
+    workstream_lead  previous step + ESCALATION_STEP_MIN          -> People 'Workstream Lead' of the task's stream
+    manager          previous step + ESCALATION_STEP_MIN          -> CUTOVER_MANAGER_EMAIL + People 'Cutover Manager'
+    leadership       previous step + ESCALATION_STEP_MIN          -> People 'Leadership'
     then nothing more in this episode (task status is never changed here)
+
+planned_end is the plan's planned end or, for an undated plan, the end derived from
+CUTOVER_START + durations (engine.forecast): with no such anchor the task is not overdue
+and gets no follow-ups (never guessed).
+
+WHY a step with nobody to contact is still recorded (outcome no_backup / no_contact):
+the audit trail and the dashboard show the gap in the hierarchy, and the next step
+becomes due at once instead of waiting.
 
 WHY anchor each step on when the previous one actually FIRED (not on a fixed
 timetable): after a pause or a "+1 day" jump the agent sends the next step only,
 then waits a full interval again. People get spaced reminders, never a burst.
 
-WHY the manager step can follow at once: if the backup step could not reach
-anyone (no backup in the plan, not allow-listed, send failed), waiting another
-ESCALATION_STEP_MIN would only lose time.
+WHY an escalation step can follow at once: if the previous escalation step could
+not reach anyone (no person for the role, not allow-listed, send failed), waiting
+another ESCALATION_STEP_MIN would only lose time.
 
 An assignee reply (e.g. "working on it") pushes the next step to at least
 reply + REMINDER_INTERVAL_MIN. A Cutover Manager status override starts a new
@@ -32,19 +42,22 @@ from sqlalchemy import Engine, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from cutover.adapters.mail_base import MailProvider
+from cutover.adapters.mail_base import MailProvider, OutboundEmail
 from cutover.clock import Clock
 from cutover.config import Settings
 from cutover.db import (
     Event,
     Followup,
     Interpretation,
+    Person,
     Task,
     is_paused,
     record_event,
     to_naive_utc,
     utcnow_naive,
 )
+from cutover.engine.access import Role
+from cutover.engine.forecast import baseline_ends
 from cutover.engine.notifier import NoteKey, NotifyReport, deliver, find_notification, prepare_notification
 from cutover.engine.status import IN_PROGRESS, READY_NOTIFIED, canonical
 
@@ -52,10 +65,15 @@ log = logging.getLogger("cutover.followups")
 AGENT = "agent"
 
 REMINDER, BACKUP, MANAGER = "reminder", "backup", "manager"
-KIND_BY_STEP = {REMINDER: "reminder", BACKUP: "backup_escalation", MANAGER: "manager_escalation"}
+WORKSTREAM_LEAD, LEADERSHIP = "workstream_lead", "leadership"
+KIND_BY_STEP = {REMINDER: "reminder", BACKUP: "backup_escalation", WORKSTREAM_LEAD: "workstream_lead_escalation",
+                MANAGER: "manager_escalation", LEADERSHIP: "leadership_escalation"}
 FOLLOWUP_KINDS = frozenset(KIND_BY_STEP.values())
 ELIGIBLE = {READY_NOTIFIED, IN_PROGRESS}
-NOT_DELIVERED = {"skipped", "failed", "no_backup"}
+NOT_DELIVERED = {"skipped", "failed", "no_backup", "no_contact"}
+ESCALATION_STEPS = (BACKUP, WORKSTREAM_LEAD, MANAGER, LEADERSHIP)
+STEP_LABELS = {REMINDER: "Reminder", BACKUP: "Backup", WORKSTREAM_LEAD: "Workstream Lead",
+               MANAGER: "Cutover Manager", LEADERSHIP: "Leadership"}
 
 
 # --- pure part ---------------------------------------------------------------------------
@@ -86,6 +104,12 @@ class FollowupFacts:
     episode_started_at: datetime | None = None  # last Cutover Manager override (aware)
     done: tuple[DoneStep, ...] = ()
     name: str = ""
+    stream: str | None = None
+    # FR-11 escalation contacts (from the People sheet; lowercased)
+    lead_emails: tuple[str, ...] = ()
+    manager_emails: tuple[str, ...] = ()  # in addition to CUTOVER_MANAGER_EMAIL
+    leadership_emails: tuple[str, ...] = ()
+    planned_end_derived: bool = False  # planned_end came from CUTOVER_START + durations
 
 
 @dataclass(frozen=True)
@@ -93,8 +117,13 @@ class PlannedStep:
     step: str
     number: int
     due_at: datetime
-    recipient: str | None  # None = backup step without a usable backup; "" = manager address not set
+    recipients: tuple[str, ...]  # empty = nobody to contact for this role (no_backup / no_contact)
     reason: str
+
+    @property
+    def recipient(self) -> str | None:
+        """Display / storage form: ", "-joined, or None when nobody can be contacted."""
+        return ", ".join(self.recipients) or None
 
 
 @dataclass(frozen=True)
@@ -127,7 +156,8 @@ def ineligible_reason(f: FollowupFacts) -> str | None:
 
 
 def _sequence(settings: Settings) -> list[tuple[str, int]]:
-    return [(REMINDER, k) for k in range(1, settings.max_reminders + 1)] + [(BACKUP, 1), (MANAGER, 1)]
+    return [(REMINDER, k) for k in range(1, settings.max_reminders + 1)] + [
+        (BACKUP, 1), (WORKSTREAM_LEAD, 1), (MANAGER, 1), (LEADERSHIP, 1)]
 
 
 def _usable_backup(f: FollowupFacts) -> str | None:
@@ -135,12 +165,25 @@ def _usable_backup(f: FollowupFacts) -> str | None:
     return backup if backup and backup != _lower(f.primary_email) else None
 
 
-def _recipient(f: FollowupFacts, step: str, settings: Settings) -> str | None:
+def _unique(emails: list[str | None]) -> tuple[str, ...]:
+    out: list[str] = []
+    for e in emails:
+        e = _lower(e)
+        if e and e not in out:
+            out.append(e)
+    return tuple(out)
+
+
+def _recipients(f: FollowupFacts, step: str, settings: Settings) -> tuple[str, ...]:
     if step == REMINDER:
-        return _lower(f.primary_email)
+        return _unique([f.primary_email])
     if step == BACKUP:
-        return _usable_backup(f)
-    return _lower(settings.cutover_manager_email)
+        return _unique([_usable_backup(f)])
+    if step == WORKSTREAM_LEAD:
+        return _unique(list(f.lead_emails))
+    if step == MANAGER:
+        return _unique([settings.cutover_manager_email, *f.manager_emails])
+    return _unique(list(f.leadership_emails))
 
 
 def _base_due(f: FollowupFacts, step: str, prev: DoneStep | None, settings: Settings) -> datetime:
@@ -148,10 +191,11 @@ def _base_due(f: FollowupFacts, step: str, prev: DoneStep | None, settings: Sett
     if prev is None:  # a new episode counts from the override, not from the old planned end
         anchors = [f.planned_end, f.notified_at] + ([f.episode_started_at] if f.episode_started_at else [])
         return max(anchors) + timedelta(minutes=settings.no_response_minutes)
-    if step == MANAGER and prev.step == BACKUP and prev.outcome in NOT_DELIVERED:
-        return prev.fired_at  # nobody reached at the backup step: escalate now
-    gap = settings.escalation_step_min if step == MANAGER else settings.reminder_interval_min
-    return prev.fired_at + timedelta(minutes=gap)
+    if step in ESCALATION_STEPS and step != BACKUP:
+        if prev.step in ESCALATION_STEPS and prev.outcome in NOT_DELIVERED:
+            return prev.fired_at  # nobody reached at the previous level: go up now
+        return prev.fired_at + timedelta(minutes=settings.escalation_step_min)
+    return prev.fired_at + timedelta(minutes=settings.reminder_interval_min)
 
 
 def _with_reply_delay(due: datetime, f: FollowupFacts, settings: Settings) -> datetime:
@@ -160,13 +204,25 @@ def _with_reply_delay(due: datetime, f: FollowupFacts, settings: Settings) -> da
     return max(due, f.last_reply_at + timedelta(minutes=settings.reminder_interval_min))
 
 
-def _reason(step: str, number: int, recipient: str | None, settings: Settings) -> str:
+def _reason(f: FollowupFacts, step: str, number: int, recipients: tuple[str, ...], settings: Settings) -> str:
     if step == REMINDER:
         return f"overdue: reminder {number} of {settings.max_reminders}"
     if step == BACKUP:
-        return ("overdue after reminders: backup asked to take over" if recipient
+        return ("overdue after reminders: backup asked to take over" if recipients
                 else "overdue after reminders: no backup assignee in the plan")
-    return "overdue after reminders and backup step: escalated to the Cutover Manager"
+    if step == WORKSTREAM_LEAD:
+        return ("overdue after backup step: escalated to the Workstream Lead" if recipients
+                else f"no Workstream Lead for stream '{f.stream or '-'}' in the People sheet")
+    if step == MANAGER:
+        return ("overdue after Workstream Lead step: escalated to the Cutover Manager" if recipients
+                else "no Cutover Manager: set CUTOVER_MANAGER_EMAIL or add a 'Cutover Manager' to People")
+    return ("overdue after Cutover Manager step: escalated to Leadership (FR-11)" if recipients
+            else "no 'Leadership' person in the People sheet")
+
+
+def empty_outcome(step: str) -> str:
+    """Outcome recorded when a step has nobody to contact."""
+    return "no_backup" if step == BACKUP else "no_contact"
 
 
 def upcoming(f: FollowupFacts, settings: Settings) -> PlannedStep | None:
@@ -180,8 +236,8 @@ def upcoming(f: FollowupFacts, settings: Settings) -> PlannedStep | None:
     step, number = pending[0]
     prev = max(f.done, key=lambda d: d.fired_at) if f.done else None
     due = _with_reply_delay(_base_due(f, step, prev, settings), f, settings)
-    recipient = _recipient(f, step, settings)
-    return PlannedStep(step, number, due, recipient, _reason(step, number, recipient, settings))
+    recipients = _recipients(f, step, settings)
+    return PlannedStep(step, number, due, recipients, _reason(f, step, number, recipients, settings))
 
 
 def next_step(f: FollowupFacts, now: datetime, settings: Settings) -> PlannedStep | None:
@@ -201,11 +257,14 @@ def projected_ladder(f: FollowupFacts, settings: Settings) -> list[LadderItem]:
         return items
     items.append(LadderItem(nxt.step, nxt.number, nxt.due_at, "next"))
     seq = _sequence(settings)
-    prev = DoneStep(nxt.step, nxt.number, nxt.due_at, "sent")  # assume it gets delivered
+    def assumed(step: str, recipients: tuple[str, ...]) -> str:  # delivered if there is anyone to contact
+        return "sent" if recipients else empty_outcome(step)
+
+    prev = DoneStep(nxt.step, nxt.number, nxt.due_at, assumed(nxt.step, nxt.recipients))
     for step, number in seq[seq.index((nxt.step, nxt.number)) + 1:]:
         when = _base_due(f, step, prev, settings)
         items.append(LadderItem(step, number, when, "later"))
-        prev = DoneStep(step, number, when, "sent")
+        prev = DoneStep(step, number, when, assumed(step, _recipients(f, step, settings)))
     return items
 
 
@@ -216,8 +275,36 @@ def _aware(dt: datetime | None, tz: tzinfo) -> datetime | None:
     return dt.replace(tzinfo=UTC).astimezone(tz) if dt is not None else None
 
 
-def load_facts(s: Session, tz: tzinfo, task_ids: list[str] | None = None) -> dict[str, FollowupFacts]:
-    """FollowupFacts for every non-removed task (or the given ones)."""
+def load_contacts(s: Session) -> tuple[dict[str, tuple[str, ...]], tuple[str, ...], tuple[str, ...]]:
+    """People-sheet escalation contacts: (leads by casefolded stream, cutover managers, leadership)."""
+    leads: dict[str, list[str]] = {}
+    managers: list[str] = []
+    leadership: list[str] = []
+    for p in s.scalars(select(Person).where(Person.role.is_not(None)).order_by(Person.email)):
+        if p.role == Role.WORKSTREAM_LEAD and p.stream:
+            leads.setdefault(p.stream.strip().casefold(), []).append(p.email)
+        elif p.role == Role.CUTOVER_MANAGER:
+            managers.append(p.email)
+        elif p.role == Role.LEADERSHIP:
+            leadership.append(p.email)
+    return {k: tuple(v) for k, v in leads.items()}, tuple(managers), tuple(leadership)
+
+
+def _derived_ends(s: Session, tz: tzinfo, settings: Settings | None) -> dict[str, datetime]:
+    """Planned ends derived from CUTOVER_START (empty when it is not set)."""
+    if settings is None or settings.cutover_start_at is None:
+        return {}
+    from cutover.engine.task_repo import load_forecast_inputs  # local: task_repo imports engine modules
+
+    return baseline_ends(load_forecast_inputs(s, tz), settings.cutover_start_at)
+
+
+def load_facts(s: Session, tz: tzinfo, task_ids: list[str] | None = None,
+               settings: Settings | None = None) -> dict[str, FollowupFacts]:
+    """FollowupFacts for every non-removed task (or the given ones).
+
+    With settings, a task without a planned end uses the end derived from CUTOVER_START.
+    """
     q = select(Task).where(Task.removed.is_(False))
     if task_ids is not None:
         q = q.where(Task.task_id.in_(task_ids))
@@ -236,19 +323,27 @@ def load_facts(s: Session, tz: tzinfo, task_ids: list[str] | None = None) -> dic
         select(Event.entity_id, func.max(Event.sim_utc))
         .where(Event.event_type == "task_status_override", Event.entity_id.in_(ids)).group_by(Event.entity_id)).all())
 
+    leads, managers, leadership = load_contacts(s)
+    derived = _derived_ends(s, tz, settings)
     out: dict[str, FollowupFacts] = {}
     for t in tasks:
+        planned_end = _aware(t.planned_end_utc, tz)
+        is_derived = planned_end is None and t.task_id in derived
+        if is_derived:
+            planned_end = derived[t.task_id]
         assignees = {_lower(t.primary_email), _lower(t.backup_email)} - {""}
         reply_times = [v for (tid, sender), v in replies.items() if tid == t.task_id and _lower(sender) in assignees]
         done = tuple(DoneStep(r.step, r.number, _aware(r.fired_sim_utc, tz), r.outcome)
                      for r in steps.get(t.task_id, []) if r.episode == t.followup_episode)
         out[t.task_id] = FollowupFacts(
-            task_id=t.task_id, name=t.name, status=t.status, planned_end=_aware(t.planned_end_utc, tz),
+            task_id=t.task_id, name=t.name, status=t.status, planned_end=planned_end,
             notified_at=_aware(t.ready_notified_sim_utc, tz), primary_email=t.primary_email,
             backup_email=t.backup_email, removed=t.removed, quarantined=t.quarantined,
             last_reply_at=_aware(max(reply_times), tz) if reply_times else None,
             episode=t.followup_episode or 0,
-            episode_started_at=_aware(overrides.get(t.task_id), tz) if t.followup_episode else None, done=done)
+            episode_started_at=_aware(overrides.get(t.task_id), tz) if t.followup_episode else None, done=done,
+            stream=t.stream, lead_emails=leads.get((t.stream or "").strip().casefold(), ()),
+            manager_emails=managers, leadership_emails=leadership, planned_end_derived=is_derived)
     return out
 
 
@@ -263,28 +358,29 @@ class FollowupReport:
 
 
 def process_followups(engine: Engine, mailer: MailProvider, settings: Settings, clock: Clock) -> FollowupReport:
-    """One pass: fire every due step (at most one per task, plus an immediate manager
-    step after an undelivered backup step). Safe to call every loop."""
+    """One pass: fire every due step (at most one per task, plus the next escalation
+    level at once when a level reached nobody). Safe to call every loop."""
     report = FollowupReport()
     now = clock.now()
     with Session(engine) as s:
         if is_paused(s):
             report.paused = True
             return report
-        candidates = [f for f in load_facts(s, now.tzinfo).values() if ineligible_reason(f) is None]
+        candidates = [f for f in load_facts(s, now.tzinfo, settings=settings).values()
+                      if ineligible_reason(f) is None]
 
     for facts in candidates:
-        for _ in range(2):
+        for _ in range(len(ESCALATION_STEPS) + 1):
             step = next_step(facts, now, settings)
             if step is None:
                 break
             outcome = _fire(engine, mailer, settings, clock, facts, step, report)
             if report.paused or report.notify.paused or report.notify.auto_paused:
                 return report
-            if outcome is None or not (step.step == BACKUP and outcome in NOT_DELIVERED):
+            if outcome is None or not (step.step in ESCALATION_STEPS and outcome in NOT_DELIVERED):
                 break
-            with Session(engine) as s:  # backup reached nobody: the manager step is due now
-                facts = load_facts(s, now.tzinfo, [facts.task_id])[facts.task_id]
+            with Session(engine) as s:  # this level reached nobody: the next level is due now
+                facts = load_facts(s, now.tzinfo, [facts.task_id], settings=settings)[facts.task_id]
     return report
 
 
@@ -308,20 +404,25 @@ def _fire(engine: Engine, mailer: MailProvider, settings: Settings, clock: Clock
                          outcome="reserved", reason=step.reason, real_utc=utcnow_naive())
             s.add(f)
             s.flush()  # unique (task, episode, step, number): IntegrityError if another process fired it
-            n_id = email = None
-            if step.recipient is None:
-                f.outcome = "no_backup"
-            else:
-                key = NoteKey(task_id=task.task_id, kind=KIND_BY_STEP[step.step], recipient=step.recipient,
-                              sequence=f.id)
-                email = followup_emails.render(s, f, settings)
+            to_send: list[tuple[int, OutboundEmail]] = []
+            states: list[str] = []
+            if not step.recipients:
+                f.outcome = empty_outcome(step.step)
+            for rcpt in step.recipients:  # one notification per recipient: (task, kind, recipient, followup id)
+                key = NoteKey(task_id=task.task_id, kind=KIND_BY_STEP[step.step], recipient=rcpt, sequence=f.id)
+                email = followup_emails.render(s, f, settings, recipient=rcpt)
                 n_id = prepare_notification(s, mailer, settings, clock, key, lambda e=email: e, sim, report.notify)
                 if n_id is None:  # skipped / dry run: prepare recorded the notification row
                     n = find_notification(s, key)
-                    f.outcome = n.state if n is not None else "skipped"
-                    f.notification_id = n.id if n is not None else None
+                    states.append(n.state if n is not None else "skipped")
+                    f.notification_id = f.notification_id or (n.id if n is not None else None)
                 else:
-                    f.notification_id = n_id
+                    to_send.append((n_id, email))
+                    f.notification_id = f.notification_id or n_id
+                if report.notify.auto_paused:
+                    break
+            if step.recipients and not to_send:
+                f.outcome = _combined(states)
             record_event(s, actor=AGENT, event_type="followup_fired", sim_utc=sim, entity_type="task",
                          entity_id=task.task_id,
                          after={"step": step.step, "number": step.number, "episode": facts.episode,
@@ -332,9 +433,10 @@ def _fire(engine: Engine, mailer: MailProvider, settings: Settings, clock: Clock
         log.info("followup raced", extra={"fields": {"event": "followup_race", "task_id": facts.task_id}})
         return None
 
-    if n_id is not None:
-        mid = deliver(engine, mailer, clock, n_id, email, actor=AGENT, report=report.notify)
-        outcome = "sent" if mid is not None else "failed"
+    if to_send:
+        sent = [deliver(engine, mailer, clock, n_id, email, actor=AGENT, report=report.notify) is not None
+                for n_id, email in to_send]
+        outcome = "sent" if any(sent) else _combined(states + ["failed"])
         with Session(engine) as s, s.begin():
             s.get(Followup, f_id).outcome = outcome
 
@@ -342,6 +444,14 @@ def _fire(engine: Engine, mailer: MailProvider, settings: Settings, clock: Clock
     log.info("followup fired", extra={"fields": {"event": "followup_fired", "task_id": facts.task_id,
                                                  "step": step.step, "number": step.number, "outcome": outcome}})
     return outcome
+
+
+def _combined(states: list[str]) -> str:
+    """One outcome for a step sent to several people: the best thing that happened."""
+    for state in ("sent", "dry_run", "failed"):
+        if state in states:
+            return state
+    return "skipped"
 
 
 def run_now(engine: Engine, mailer: MailProvider, settings: Settings, clock: Clock, *, actor: str) -> FollowupReport:

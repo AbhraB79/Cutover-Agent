@@ -23,7 +23,7 @@ EXAMPLES = {
     Role.ASSIGNEE: "What should I work on now?",
     Role.WORKSTREAM_LEAD: "Which tasks in my stream are blocked or overdue?",
     Role.CUTOVER_MANAGER: "Which tasks are on hold and why?",
-    Role.LEADERSHIP: "Which critical tasks are overdue and what happens next?",
+    Role.LEADERSHIP: "Will the cutover finish on time, and what is on the critical path?",
 }
 
 settings = get_settings()

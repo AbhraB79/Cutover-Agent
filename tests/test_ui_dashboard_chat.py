@@ -103,4 +103,54 @@ def test_chart_builders(ui, mode):
     assert len(charts.completion_curve(completion_curve(rows), NOW, mode).data) == 2
     over = charts.overdue_bars(rows, mode)
     assert over.data[0].y[0].startswith("★ ") and not over.layout.showlegend
-    assert len(charts.ladder_bars(ladder_counts(rows), mode).data[0].x) == 7
+    ladder = charts.ladder_bars(ladder_counts(rows), mode)
+    assert len(ladder.data[0].x) == 9 and ladder.data[0].marker.color == pal["series1"]
+    fc = charts.forecast_dumbbell(rows, NOW, mode)
+    assert [t.name for t in fc.data[1:]] == ["Planned finish", "Forecast finish"]
+    assert fc.data[2].marker.color == pal["series1"] and fc.data[1].marker.color == pal["series2"]
+    assert "◆ A" in fc.data[2].y
+
+
+def test_dashboard_shows_forecast_and_redacts_critical_path(ui):
+    at = AppTest.from_file(str(VIEWS / "dashboard.py"), default_timeout=30).run()
+    at.selectbox(key="viewer_role_w").select("Leadership").run()
+    assert not at.exception
+    m = metrics(at)
+    assert {"Planned end", "Forecast end", "Slip", "At risk", "Cannot forecast"} <= set(m)
+    assert m["Cannot forecast"] == "0"
+    md = [x.value for x in at.markdown]
+    assert any("Critical path (to the forecast end):** A → B" in v for v in md)
+    warnings = [w.value for w in at.warning]
+    assert any("No 'Leadership' person in People" in w for w in warnings)  # contact gaps: managers only
+    at.selectbox(key="viewer_role_w").select("Assignee").run()
+    at.selectbox(key="viewer_email_w").select(T1).run()
+    md = [x.value for x in at.markdown]
+    assert any("A → hidden task" in v for v in md)  # B belongs to someone else
+    assert not any("Escalation contact missing" in w.value for w in at.warning)
+
+
+def test_dashboard_says_cannot_forecast_for_undated_plan_without_anchor(tmp_path, monkeypatch):
+    from cutover.adapters.plan_excel import ExcelPlanSource
+    from cutover.config import Settings
+    from cutover.db import init_db, make_engine
+    from cutover.engine.plan_store import run_import
+    from plan_helpers import SAMPLE_PLAN, FixedClock
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'db.sqlite'}")
+    init_db(engine)
+    run_import(engine, ExcelPlanSource(SAMPLE_PLAN), Settings(database_url="sqlite://"), FixedClock(NOW),
+               actor="test")
+    engine.dispose()
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'db.sqlite'}")
+    monkeypatch.delenv("CUTOVER_START", raising=False)
+    get_settings.cache_clear()
+    st.cache_resource.clear()
+    try:
+        at = AppTest.from_file(str(VIEWS / "dashboard.py"), default_timeout=30).run()
+        at.selectbox(key="viewer_role_w").select("Cutover Manager").run()
+        assert not at.exception
+        assert any("cannot be forecast" in w.value and "Set CUTOVER_START" in w.value for w in at.warning)
+        assert any("Cannot forecast" in e.label for e in at.expander)
+    finally:
+        get_settings.cache_clear()
+        st.cache_resource.clear()

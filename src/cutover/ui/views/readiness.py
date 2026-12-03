@@ -193,8 +193,10 @@ with tabs[4]:
 with tabs[5]:
     st.caption(f"Overdue tasks get reminder 1 at planned end + {settings.no_response_minutes} min, then every "
                f"{settings.reminder_interval_min} min up to {settings.max_reminders} reminders, then the backup, "
-               f"then the Cutover Manager after {settings.escalation_step_min} min. One step per task per run; "
-               "an assignee reply delays the next step. Times are simulated.")
+               f"then the Workstream Lead, the Cutover Manager and Leadership, one level every "
+               f"{settings.escalation_step_min} min (a level with nobody to contact is recorded as no_contact and "
+               "the next level follows at once). One step per task per run; an assignee reply delays the next "
+               "step. Times are simulated. Tasks without a planned end use the end derived from CUTOVER_START.")
     if st.button("Run follow-ups now", key="run_followups"):
         try:
             fr = followups.run_now(engine, make_mail_provider(settings, engine, clock), settings, clock, actor=ACTOR)
@@ -205,7 +207,7 @@ with tabs[5]:
         fired = ", ".join(f"{t} {st_} {n} ({o})" for t, st_, n, o in fr.fired) or "nothing due"
         _flash("success", f"Follow-ups: {fired}")
     with Session(engine) as s:
-        all_facts = followups.load_facts(s, tz)
+        all_facts = followups.load_facts(s, tz, settings=settings)
     rows = []
     for tid, f in all_facts.items():
         why = followups.ineligible_reason(f)
@@ -221,7 +223,8 @@ with tabs[5]:
             next_txt = "ladder finished (no more follow-ups this episode)"
         else:
             next_txt = f"{nxt.step} {nxt.number} at {_fmt(nxt.when)}" + (" (due now)" if nxt.when <= now else "")
-        rows.append({"Task ID": tid, "Task Name": f.name, "Status": f.status, "Planned end": _fmt(f.planned_end),
+        planned = _fmt(f.planned_end) + (" (derived)" if f.planned_end_derived else "")
+        rows.append({"Task ID": tid, "Task Name": f.name, "Status": f.status, "Planned end": planned,
                      "Minutes late": late, "Episode": f.episode, "Steps done": done or "-", "Next": next_txt})
     if rows:
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")

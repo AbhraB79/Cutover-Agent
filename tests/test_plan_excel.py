@@ -118,7 +118,8 @@ def test_reads_new_columns_people_and_support_teams(tmp_path):
             {"Task ID": "T2", "Task Name": "Two", "System Details": "S4", "Cutover Phase": "Tech",
              "Predecessors": "T1", "Primary Email": "ravi@example.com", "Duration": "1d"},
         ],
-        people=[{"email": "asha@example.com", "name": "Asha", "manager_email": "m@example.com", "level": "L2", "role": "Basis"}],
+        people=[{"email": "asha@example.com", "name": "Asha", "manager_email": "m@example.com", "level": "L2",
+                 "role": "Workstream Lead", "stream": "Basis"}],
         support_teams=[{"key": "basis", "email": "basis@example.com"}],
     )
     data = ExcelPlanSource(path).load_tasks()
@@ -130,7 +131,8 @@ def test_reads_new_columns_people_and_support_teams(tmp_path):
     assert t["T1"].planned_end == datetime(2026, 12, 5, 11, 0, tzinfo=IST)
     assert t["T2"].primary_email == "ravi@example.com"
     assert r.deps == [("T2", "T1")]
-    assert r.people[0].role == "Basis" and r.support_teams[0].key == "basis"
+    assert (r.people[0].role, r.people[0].stream) == ("Workstream Lead", "Basis")
+    assert r.support_teams[0].key == "basis"
 
 
 def test_header_row_found_below_title_and_columns_in_any_order(tmp_path):

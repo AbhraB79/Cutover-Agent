@@ -8,7 +8,7 @@ from sqlalchemy import inspect, text
 
 from cutover.db import Base, init_db, make_engine
 
-HEAD = "0003_followups"
+HEAD = "0004_phase7_forecast"
 
 
 def version(engine) -> str:
@@ -121,4 +121,36 @@ def test_0002_db_upgrades_and_backfills_notified_time(tmp_path):
         row = c.execute(text("SELECT ready_notified_sim_utc, followup_episode FROM tasks")).one()
     assert str(row[0]).startswith("2026-12-05 03:00:00") and row[1] == 0
     assert "followups" in inspect(engine).get_table_names()
+    engine.dispose()
+
+
+def test_0003_db_upgrades_and_backfills_actual_start(tmp_path):
+    from alembic import command
+
+    from cutover.migrate import alembic_config
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'p5.db'}")
+    with engine.begin() as c:
+        command.upgrade(alembic_config(c), "0003_followups")
+        for tid in ("A", "B"):
+            c.execute(text("INSERT INTO tasks (task_id, name, critical, quarantined, removed, status, created_utc, "
+                           "updated_utc, followup_episode) VALUES (:id, 'x', 0, 0, 0, 'In Progress', :t, :t, 0)"),
+                      {"id": tid, "t": "2026-12-01 00:00:00"})
+        for sim, etype, status in (("2026-12-05 03:00:00", "task_status_changed", "In Progress"),
+                                   ("2026-12-05 04:00:00", "task_status_override", "Blocked"),
+                                   ("2026-12-05 05:00:00", "task_status_override", "In Progress")):
+            c.execute(text("INSERT INTO events (real_utc, sim_utc, actor, event_type, entity_id, after_json) "
+                           "VALUES (:t, :sim, 'agent', :et, 'A', :after)"),
+                      {"t": "2026-12-01 00:00:00", "sim": sim, "et": etype, "after": f'{{"status": "{status}"}}'})
+        c.execute(text("INSERT INTO followups (task_id, episode, step, number, due_sim_utc, fired_sim_utc, "
+                       "recipient, outcome, real_utc) VALUES ('A', 0, 'reminder', 1, :t, :t, 'a@x.com', 'sent', :t)"),
+                  {"t": "2026-12-01 00:00:00"})
+    init_db(engine)
+    assert version(engine) == HEAD
+    with engine.connect() as c:
+        starts = dict(c.execute(text("SELECT task_id, actual_start_utc FROM tasks")).all())
+        kept = c.execute(text("SELECT recipient FROM followups")).scalar_one()
+    assert str(starts["A"]).startswith("2026-12-05 03:00:00") and starts["B"] is None
+    assert kept == "a@x.com"
+    assert "stream" in {col["name"] for col in inspect(engine).get_columns("people")}
     engine.dispose()

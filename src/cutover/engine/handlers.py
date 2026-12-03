@@ -357,7 +357,9 @@ def _apply(s: Session, task: Task | None, interp: Interpretation, d: Decision, s
     elif d.action == Action.PROGRESS:
         _note(task, f"Progress from {interp.sender}: {interp.summary or ''}".strip(), clock, settings)
         if task.status != IN_PROGRESS:
-            _set_status(s, task, IN_PROGRESS, reason, sim)
+            # FR-11 forecast: the first move to In Progress is the task's actual start
+            extra = {} if task.actual_start_utc else {"actual_start_utc": sim}
+            _set_status(s, task, IN_PROGRESS, reason, sim, **extra)
     elif d.action == Action.HOLD:
         _set_status(s, task, ON_HOLD_MANAGER, reason, sim)
 

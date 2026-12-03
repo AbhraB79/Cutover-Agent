@@ -111,13 +111,15 @@ def test_full_ladder_for_task_with_backup(env):
     esc = [m for m in mails(engine, MGR, "A")]
     assert len(esc) == 1 and "[CUT:" not in esc[0].subject and "ESCALATION - overdue task A" in esc[0].subject
     assert "reminder 1 to tester1@example.com: sent" in esc[0].body and "backup to tester2@example.com: sent" in esc[0].body
+    assert "workstream lead: nobody to contact (no Workstream Lead for stream 'Basis'" in esc[0].body
     run(env, at(23))
     assert steps(engine, "A") == [(0, "reminder", 1, "sent", T1), (0, "reminder", 2, "sent", T1),
-                                  (0, "backup", 1, "sent", T2), (0, "manager", 1, "sent", MGR)]
+                                  (0, "backup", 1, "sent", T2), (0, "workstream_lead", 1, "no_contact", None),
+                                  (0, "manager", 1, "sent", MGR), (0, "leadership", 1, "no_contact", None)]
     assert status(engine, "A") == READY_NOTIFIED  # follow-ups never change status
     with Session(engine) as s:
         evs = s.scalars(select(Event).where(Event.event_type == "followup_fired", Event.entity_id == "A")).all()
-    assert len(evs) == 4 and all(e.actor == "agent" for e in evs)
+    assert len(evs) == 6 and all(e.actor == "agent" for e in evs)
 
 
 def test_no_backup_escalates_to_manager_in_same_tick(env):
@@ -125,16 +127,18 @@ def test_no_backup_escalates_to_manager_in_same_tick(env):
     for t in (at(10, 20), at(10, 50)):
         run(env, t)
     rep = run(env, at(11, 20))
-    assert ("C", "backup", 1, "no_backup") in rep.fired and ("C", "manager", 1, "sent") in rep.fired
+    assert [f for f in rep.fired if f[0] == "C"] == [
+        ("C", "backup", 1, "no_backup"), ("C", "workstream_lead", 1, "no_contact"), ("C", "manager", 1, "sent")]
     [esc] = mails(engine, MGR, "C")
-    assert "backup: no backup assignee in the plan" in esc.body
+    assert "backup: nobody to contact (overdue after reminders: no backup assignee in the plan)" in esc.body
 
 
 def test_backup_not_allowlisted_escalates_to_manager_in_same_tick(env):
     engine, _, _ = env
     for t in (at(10, 20), at(10, 50), at(11, 20)):
         run(env, t)
-    assert steps(engine, "D")[2:] == [(0, "backup", 1, "skipped", OUT), (0, "manager", 1, "sent", MGR)]
+    assert steps(engine, "D")[2:] == [(0, "backup", 1, "skipped", OUT), (0, "workstream_lead", 1, "no_contact", None),
+                                      (0, "manager", 1, "sent", MGR)]
     with Session(engine) as s:
         n = s.scalars(select(Notification).where(Notification.task_id == "D",
                                                  Notification.kind == "backup_escalation")).one()
@@ -156,7 +160,8 @@ def test_manager_address_missing_is_recorded(env):
     s = settings(cutover_manager_email="")
     for t in (at(10, 20), at(10, 50), at(11, 20), at(11, 50)):
         run(env, t, s)
-    assert steps(engine, "A")[-1] == (0, "manager", 1, "skipped", "")
+    assert steps(engine, "A")[-3:] == [(0, "workstream_lead", 1, "no_contact", None),
+                                       (0, "manager", 1, "no_contact", None), (0, "leadership", 1, "no_contact", None)]
 
 
 def test_idempotent_rerun_restart_and_race(env):

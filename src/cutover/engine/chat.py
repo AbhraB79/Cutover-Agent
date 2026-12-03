@@ -72,6 +72,9 @@ TOOLS: list[dict] = [
     _tool("progress_summary", "Counts per status group and % complete, grouped by phase or stream.",
           {"group_by": {"type": "string", "enum": ["phase", "stream"]}}),
     _tool("what_is_blocking", "Open (not completed) predecessors of one task.", {"task_id": _TASK_ID}),
+    _tool("schedule_forecast", "FR-11 schedule forecast computed by the agent's code: planned vs forecast "
+                               "cutover end, slip in minutes, the critical path, tasks at risk and tasks that "
+                               "cannot be forecast. Report these numbers as given; never compute your own.", {}),
     _tool("final_answer", "ALWAYS finish with this: the answer for the viewer and the task IDs it mentions.",
           {"answer": {"type": "string", "description": "Short plain-text answer."},
            "task_ids": {"type": "array", "items": {"type": "string"}}}),
@@ -168,7 +171,10 @@ class ToolBox:
                 "status_reason": _txt(r.status_reason),
                 "open_predecessors": [self._blocker(b) for b in r.blockers],
                 "followup_stage": r.ladder_stage, "next_followup": r.next_followup,
-                "next_followup_at": _when(r.next_followup_at, self.settings)})
+                "next_followup_at": _when(r.next_followup_at, self.settings),
+                "forecast_end": _when(r.forecast_end, self.settings), "forecast_slip_minutes": r.slip_min,
+                "on_critical_path": r.on_critical_path, "at_risk": r.at_risk,
+                "cannot_forecast": _txt(r.cannot_forecast)})
         return d
 
     def _blocker(self, b) -> dict:  # noqa: ANN001
@@ -176,6 +182,34 @@ class ToolBox:
             return {"task_id": "(outside your view)", "status": b.status}
         self.returned_ids.add(b.task_id)
         return {"task_id": b.task_id, "name": _txt(b.name), "status": b.status}
+
+    def _forecast(self) -> dict:
+        fv = self.snap.forecast
+        if fv is None:
+            return {"available": False, "reason": "no forecast in this snapshot"}
+        path = []
+        for p in fv.critical_path:
+            if p.task_id is None:
+                path.append({"task_id": "(outside your view)", "forecast_end": _when(p.forecast_end, self.settings)})
+            else:
+                self.returned_ids.add(p.task_id)
+                path.append({"task_id": p.task_id, "name": _txt(p.name),
+                             "forecast_end": _when(p.forecast_end, self.settings), "slip_minutes": p.slip_min})
+        at_risk = sorted((r for r in self.snap.rows if r.at_risk), key=lambda r: -(r.slip_min or 0))[:MAX_LIST]
+        cannot = [r for r in self.snap.rows if r.cannot_forecast][:MAX_LIST]
+        self.returned_ids.update(r.task_id for r in at_risk + cannot)
+        return {
+            "available": fv.available, "planned_end": _when(fv.planned_end, self.settings),
+            "forecast_end": _when(fv.forecast_end, self.settings),
+            "forecast_end_is_lower_bound": fv.lower_bound, "slip_minutes": fv.slip_min,
+            "slip_threshold_minutes": fv.threshold_min, "over_threshold": fv.slipping,
+            "critical_path": path,
+            "at_risk": [{"task_id": r.task_id, "name": _txt(r.name), "status": r.status,
+                         "slip_minutes": r.slip_min, "on_critical_path": r.on_critical_path,
+                         "forecast_end": _when(r.forecast_end, self.settings)} for r in at_risk],
+            "cannot_forecast_total": fv.cannot_forecast_total,
+            "cannot_forecast_in_view": [{"task_id": r.task_id, "reason": _txt(r.cannot_forecast)} for r in cannot],
+            "assumptions": list(fv.assumptions)}
 
     def execute(self, call: ToolCall) -> tuple[str, bool]:
         """Returns (JSON result, is_error)."""
@@ -226,6 +260,9 @@ class ToolBox:
                           "next_followup_at": _when(r.next_followup_at, self.settings)})
                 out.append(d)
             return {"total_overdue": len(sel), "tasks": out}
+        if name == "schedule_forecast":
+            _NoArgs(**args)
+            return self._forecast()
         if name == "progress_summary":
             a = _ProgressArgs(**args)
             if a.group_by not in ("phase", "stream"):

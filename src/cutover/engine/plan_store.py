@@ -111,7 +111,8 @@ def persist(s: Session, result: ImportResult, clock: Clock, actor: str) -> None:
     s.execute(delete(TaskDep))
     s.add_all(TaskDep(task_id=t, depends_on=d) for t, d in result.deps)
     s.execute(delete(Person))
-    s.add_all(Person(email=p.email, name=p.name, manager_email=p.manager_email, level=p.level, role=p.role)
+    s.add_all(Person(email=p.email, name=p.name, manager_email=p.manager_email, level=p.level, role=p.role,
+                     stream=p.stream)
               for p in result.people)
     s.execute(delete(SupportTeam))
     s.add_all(SupportTeam(key=t.key, email=t.email) for t in result.support_teams)

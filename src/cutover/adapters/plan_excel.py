@@ -34,7 +34,7 @@ from cutover.adapters.plan_base import (
 HEADER_SCAN_ROWS = 15  # a title block above the table is common in real plans
 PEOPLE_SHEETS = {"people"}
 SUPPORT_SHEETS = {"supportteams", "support teams", "support_teams"}
-PEOPLE_COLUMNS = ("email", "name", "manager_email", "level", "role")
+PEOPLE_COLUMNS = ("email", "name", "manager_email", "level", "role", "stream")  # stream: optional (FR-11)
 
 
 def _clean(value: Any) -> Any:

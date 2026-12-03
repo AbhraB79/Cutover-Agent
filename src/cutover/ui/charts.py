@@ -19,12 +19,10 @@ from cutover.engine.queries import GROUP_LABEL, GROUPS, LADDER_STAGES, TaskRow
 PALETTES = {
     "light": {"completed": "#0aac23", "in_progress": "#257de0", "ready": "#00b894", "waiting": "#6a4ce2",
               "on_hold": "#f18a59", "blocked": "#dc3c3d", "series1": "#257de0", "series2": "#f47230",
-              "text2": "#666666", "grid": "#e6e6e6", "surface": "#ffffff", "now": "#9c9c9c",
-              "ramp": ["#84b9f3", "#6aabf1", "#519ced", "#338ced", "#257de0", "#2370cd", "#1b64be"]},
+              "text2": "#666666", "grid": "#e6e6e6", "surface": "#ffffff", "now": "#9c9c9c"},
     "dark": {"completed": "#0aac23", "in_progress": "#338ced", "ready": "#00a888", "waiting": "#9887ef",
              "on_hold": "#f18a59", "blocked": "#dc3c3d", "series1": "#338ced", "series2": "#e76624",
-             "text2": "#9c9c9c", "grid": "#383838", "surface": "#191919", "now": "#666666",
-             "ramp": ["#1757ac", "#1b64be", "#2370cd", "#257de0", "#338ced", "#519ced", "#6aabf1"]},
+             "text2": "#9c9c9c", "grid": "#383838", "surface": "#191919", "now": "#666666"},
 }
 
 
@@ -97,12 +95,51 @@ def overdue_bars(rows: list[TaskRow], mode: str | None, top: int = 20) -> go.Fig
 
 
 def ladder_bars(counts: dict[str, int], mode: str | None) -> go.Figure:
-    """Tasks per follow-up stage (ordinal, so one blue ramp light -> dark)."""
+    """Tasks per follow-up stage. One series in one colour: the x axis names every stage
+    (a 9-step blue ramp fails the palette validator's adjacent-step check)."""
     pal = palette(mode)
     stages = list(LADDER_STAGES)
     fig = go.Figure(go.Bar(
-        x=stages, y=[counts.get(s, 0) for s in stages], marker={"color": pal["ramp"][:len(stages)]},
+        x=stages, y=[counts.get(s, 0) for s in stages], marker={"color": pal["series1"]},
         marker_cornerradius=4, hovertemplate="%{x}: %{y} task(s)<extra></extra>"))
     _layout(fig, pal, height=260, legend=False)
     fig.update_yaxes(rangemode="tozero", dtick=1)
+    return fig
+
+
+def forecast_dumbbell(rows: list[TaskRow], now: datetime, mode: str | None, top: int = 25) -> go.Figure:
+    """FR-11: planned vs forecast finish for critical-path and at-risk tasks (dumbbell).
+
+    Two series (Planned, Forecast) on one time axis: legend + hover; the grey connector
+    is the slip. "≥" marks a lower bound (blocked / unknown start upstream).
+    """
+    pal = palette(mode)
+    picked = [r for r in rows if r.cannot_forecast is None and r.forecast_end and r.planned_end
+              and (r.on_critical_path or r.at_risk)]
+    picked = sorted(picked, key=lambda r: (not r.on_critical_path, r.forecast_end))[:top]
+    labels = [f"{'◆ ' if r.on_critical_path else ''}{r.task_id}" for r in picked]
+    fig = go.Figure()
+    xs: list = []
+    ys: list = []
+    for r, label in zip(picked, labels, strict=True):
+        xs += [r.planned_end, r.forecast_end, None]
+        ys += [label, label, None]
+    fig.add_scatter(x=xs, y=ys, mode="lines", line={"color": pal["grid"], "width": 2}, hoverinfo="skip",
+                    showlegend=False)
+    info = [[r.name, r.slip_min, "≥ " if r.forecast_lower_bound else "",
+             "critical path" if r.on_critical_path else "at risk"] for r in picked]
+    fig.add_scatter(x=[r.planned_end for r in picked], y=labels, mode="markers", name="Planned finish",
+                    marker={"color": pal["series2"], "size": 9, "line": {"color": pal["surface"], "width": 2}},
+                    customdata=info,
+                    hovertemplate="%{y}: %{customdata[0]}<br>planned %{x|%d %b %H:%M}<extra></extra>")
+    fig.add_scatter(x=[r.forecast_end for r in picked], y=labels, mode="markers", name="Forecast finish",
+                    marker={"color": pal["series1"], "size": 10, "line": {"color": pal["surface"], "width": 2}},
+                    customdata=info,
+                    hovertemplate="%{y}: %{customdata[0]}<br>forecast %{customdata[2]}%{x|%d %b %H:%M}"
+                                  "<br>slip %{customdata[1]} min · %{customdata[3]}<extra></extra>")
+    fig.add_vline(x=now, line={"color": pal["now"], "width": 1, "dash": "dash"})
+    fig.add_annotation(x=now, y=1, yref="paper", text="now", showarrow=False, yanchor="bottom",
+                       font={"color": pal["text2"], "size": 11})
+    _layout(fig, pal, height=max(180, 28 * len(picked) + 80))
+    fig.update_yaxes(autorange="reversed", automargin=True, type="category")
     return fig

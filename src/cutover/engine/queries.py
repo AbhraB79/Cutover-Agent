@@ -2,16 +2,21 @@
 chatbot tools (FR-10, FR-12). Code computes every number; the LLM only phrases.
 
 WHY one snapshot for both: the dashboard and the chatbot must never disagree.
-Both call snapshot(), which reuses the same readiness (FR-02), status and
-follow-up (FR-05) logic as the agent, then keeps only the rows the Principal may
-see (engine.access). Nothing here writes; callers pass a read-only session.
+Both call snapshot(), which reuses the same readiness (FR-02), status, follow-up
+(FR-05) and schedule forecast (FR-11) logic as the agent, then keeps only the rows
+the Principal may see (engine.access). Nothing here writes; callers pass a
+read-only session.
+
+The FR-11 forecast is computed over ALL tasks (a hidden predecessor still delays a
+visible task), then redacted: cutover-level numbers are shown to every role, but a
+critical-path task outside the viewer's scope appears only as "hidden task".
 """
 
 from __future__ import annotations
 
 import json
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, tzinfo
 
 from sqlalchemy import select
@@ -21,6 +26,7 @@ from cutover.config import Settings
 from cutover.db import Event, Task, is_paused
 from cutover.engine import followups
 from cutover.engine.access import Principal, visible_task_ids
+from cutover.engine.forecast import ASSUMPTIONS, CutoverForecast
 from cutover.engine.readiness import evaluate, is_overdue
 from cutover.engine.status import (
     BLOCKED,
@@ -31,14 +37,16 @@ from cutover.engine.status import (
     READY_NOTIFIED,
     canonical,
 )
-from cutover.engine.task_repo import load_task_views
+from cutover.engine.task_repo import compute_forecast, load_task_views
 
 # Display order of status groups (also the stacked-bar order on the dashboard).
 GROUPS: tuple[str, ...] = ("completed", "in_progress", "ready", "waiting", "on_hold", "blocked")
 GROUP_LABEL = {"completed": "Completed", "in_progress": "In Progress", "ready": "Ready", "waiting": "Waiting",
                "on_hold": "On Hold", "blocked": "Blocked"}
-LADDER_STAGES: tuple[str, ...] = ("not started", "reminder 1", "reminder 2", "reminder 3+", "backup", "manager",
-                                  "finished")
+LADDER_STAGES: tuple[str, ...] = ("not started", "reminder 1", "reminder 2", "reminder 3+", "backup",
+                                  "workstream lead", "manager", "leadership", "finished")
+_STAGE_BY_STEP = {followups.BACKUP: "backup", followups.WORKSTREAM_LEAD: "workstream lead",
+                  followups.MANAGER: "manager", followups.LEADERSHIP: "leadership"}
 
 
 @dataclass(frozen=True)
@@ -60,17 +68,55 @@ class TaskRow:
     primary_email: str | None
     backup_email: str | None
     planned_start: datetime | None
-    planned_end: datetime | None
+    planned_end: datetime | None  # from the plan, or derived from CUTOVER_START (planned_end_derived)
     actual_end: datetime | None
-    critical: bool
+    critical: bool  # Critical=Y in the plan, or on the forecast critical path (FR-11)
     overdue: bool
     minutes_late: int
     blockers: tuple[Blocker, ...]
     last_comment: str | None
     status_reason: str | None  # why it is Blocked / On Hold (latest status change reason)
-    ladder_stage: str | None  # follow-up ladder (FR-05); None = not applicable
+    ladder_stage: str | None  # follow-up ladder (FR-05/FR-11); None = not applicable
     next_followup: str | None
     next_followup_at: datetime | None
+    # FR-11 forecast (None when the task cannot be forecast; see cannot_forecast)
+    planned_end_derived: bool = False
+    forecast_end: datetime | None = None
+    forecast_lower_bound: bool = False  # "at least": blocked / unknown start upstream
+    slip_min: int | None = None
+    on_critical_path: bool = False
+    at_risk: bool = False
+    cannot_forecast: str | None = None
+    forecast_note: str = ""
+
+
+@dataclass(frozen=True)
+class PathStep:
+    task_id: str | None  # None = outside the viewer's scope (hidden)
+    name: str | None
+    forecast_end: datetime | None
+    slip_min: int | None
+
+
+@dataclass(frozen=True)
+class ForecastView:
+    """FR-11 cutover-level forecast as one viewer may see it."""
+
+    available: bool
+    planned_end: datetime | None
+    forecast_end: datetime | None
+    slip_min: int | None
+    lower_bound: bool
+    threshold_min: int
+    anchor: datetime | None  # CUTOVER_START
+    critical_path: tuple[PathStep, ...]
+    cannot_forecast_total: int  # over the whole plan (a count leaks no task details)
+    assumptions: tuple[str, ...] = ASSUMPTIONS
+    contact_gaps: tuple[str, ...] = ()  # roles with nobody in People (Cutover Manager / Leadership view)
+
+    @property
+    def slipping(self) -> bool:
+        return self.available and self.slip_min is not None and self.slip_min >= self.threshold_min
 
 
 @dataclass
@@ -79,6 +125,7 @@ class Snapshot:
     paused: bool
     principal: Principal
     rows: list[TaskRow] = field(default_factory=list)
+    forecast: ForecastView | None = None
 
     def by_id(self) -> dict[str, TaskRow]:
         return {r.task_id: r for r in self.rows}
@@ -116,10 +163,10 @@ def _ladder(f: followups.FollowupFacts, settings: Settings, overdue: bool) -> tu
     eligible = followups.ineligible_reason(f) is None
     if done:
         last = done[-1]
-        if last.step == followups.MANAGER:
-            stage = "finished" if nxt is None else "manager"
-        elif last.step == followups.BACKUP:
-            stage = "backup"
+        if nxt is None and last.step == followups.LEADERSHIP:
+            stage = "finished"
+        elif last.step in _STAGE_BY_STEP:
+            stage = _STAGE_BY_STEP[last.step]
         else:
             stage = f"reminder {last.number}" if last.number <= 2 else "reminder 3+"
     elif eligible and overdue:
@@ -128,7 +175,38 @@ def _ladder(f: followups.FollowupFacts, settings: Settings, overdue: bool) -> tu
         return None, None, None
     if not eligible:
         return stage, None, None
-    return stage, (f"{nxt.step} {nxt.number}" if nxt else None), (nxt.due_at if nxt else None)
+    label = None
+    if nxt:
+        label = f"reminder {nxt.number}" if nxt.step == followups.REMINDER else _STAGE_BY_STEP[nxt.step]
+    return stage, label, (nxt.due_at if nxt else None)
+
+
+def _contact_gaps(s: Session, settings: Settings) -> tuple[str, ...]:
+    """Escalation roles nobody fills (FR-11): shown so the gap is fixed before go-live."""
+    leads, managers, leadership = followups.load_contacts(s)
+    gaps = []
+    streams = sorted({(t or "").strip() for t in s.scalars(select(Task.stream).where(Task.removed.is_(False)))} - {""})
+    missing = [st for st in streams if st.casefold() not in leads]
+    if missing:
+        gaps.append(f"No Workstream Lead in People for stream(s): {', '.join(missing)}")
+    if not settings.cutover_manager_email and not managers:
+        gaps.append("No Cutover Manager: set CUTOVER_MANAGER_EMAIL or add a 'Cutover Manager' to People")
+    if not leadership:
+        gaps.append("No 'Leadership' person in People: the last escalation step reaches nobody")
+    return tuple(gaps)
+
+
+def _forecast_view(fc: CutoverForecast, visible: set[str], s: Session, principal: Principal,
+                   settings: Settings) -> ForecastView:
+    path = tuple(
+        PathStep(tid, fc.tasks[tid].name, fc.tasks[tid].forecast_end, fc.tasks[tid].slip_min) if tid in visible
+        else PathStep(None, None, fc.tasks[tid].forecast_end, None)
+        for tid in fc.critical_path)
+    return ForecastView(
+        available=fc.available, planned_end=fc.planned_end, forecast_end=fc.forecast_end, slip_min=fc.slip_min,
+        lower_bound=fc.lower_bound, threshold_min=settings.forecast_slip_threshold_min,
+        anchor=settings.cutover_start_at, critical_path=path, cannot_forecast_total=len(fc.cannot_forecast),
+        contact_gaps=_contact_gaps(s, settings) if principal.sees_everything else ())
 
 
 def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings) -> Snapshot:
@@ -139,15 +217,21 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
     views = load_task_views(s, tz)  # all tasks: readiness needs predecessors outside the scope too
     result = evaluate(views, now, paused=False)  # "could start" regardless of pause
     can_start = {t.task_id for t in result.ready + result.unassigned_ready}
-    facts = followups.load_facts(s, tz)
+    facts = followups.load_facts(s, tz, settings=settings)
     reasons = _status_reasons(s, visible)
     tasks = {t.task_id: t for t in s.scalars(select(Task).where(Task.task_id.in_(visible)))}
+    fc = compute_forecast(s, now, settings)
 
-    snap = Snapshot(now=now, paused=paused, principal=principal)
+    snap = Snapshot(now=now, paused=paused, principal=principal,
+                    forecast=_forecast_view(fc, visible, s, principal, settings))
     for tid, v in views.items():  # plan order
         if tid not in visible:
             continue
         t = tasks[tid]
+        tf = fc.tasks.get(tid)
+        derived = v.planned_end is None and tf is not None and tf.baseline_end is not None
+        if derived:  # undated plan: overdue against the end derived from CUTOVER_START
+            v = replace(v, planned_end=tf.baseline_end)
         overdue = is_overdue(v, now)
         late = int((now - v.planned_end).total_seconds() // 60) if overdue else 0
         blockers = tuple(
@@ -160,10 +244,14 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
             task_id=tid, name=v.name, phase=t.phase, stream=t.stream, system=t.system, status=v.status,
             group=_group(v.status, tid in can_start), primary_email=t.primary_email, backup_email=t.backup_email,
             planned_start=v.planned_start, planned_end=v.planned_end, actual_end=_aware(t.actual_end_utc, tz),
-            critical=bool(t.critical), overdue=overdue, minutes_late=late, blockers=blockers,
-            last_comment=_last_line(t.comments),
+            critical=bool(t.critical) or bool(tf and tf.critical), overdue=overdue, minutes_late=late,
+            blockers=blockers, last_comment=_last_line(t.comments),
             status_reason=why if why and canonical(changed_to) == canonical(v.status) else None,
-            ladder_stage=stage, next_followup=nxt, next_followup_at=nxt_at))
+            ladder_stage=stage, next_followup=nxt, next_followup_at=nxt_at,
+            planned_end_derived=derived, forecast_end=tf.forecast_end if tf else None,
+            forecast_lower_bound=bool(tf and tf.lower_bound), slip_min=tf.slip_min if tf else None,
+            on_critical_path=bool(tf and tf.on_critical_path), at_risk=bool(tf and tf.at_risk),
+            cannot_forecast=tf.cannot_forecast if tf else None, forecast_note=tf.note if tf else ""))
     return snap
 
 
@@ -203,6 +291,12 @@ def progress_by(rows: list[TaskRow], dim: str) -> list[dict]:
         out.append({dim: key, **{g: c[g] for g in GROUPS}, "total": total,
                     "pct_complete": round(100 * c["completed"] / total, 1) if total else 0.0})
     return out
+
+
+def forecast_kpis(rows: list[TaskRow]) -> dict[str, int]:
+    """Counts over the viewer's rows: at risk, on the critical path, cannot be forecast."""
+    return {"at_risk": sum(r.at_risk for r in rows), "on_critical_path": sum(r.on_critical_path for r in rows),
+            "cannot_forecast": sum(r.cannot_forecast is not None for r in rows)}
 
 
 def ladder_counts(rows: list[TaskRow]) -> dict[str, int]:

@@ -15,6 +15,7 @@ When the task is finished, reply to this email and keep $tag in the subject,
 for example:  DONE
 If it cannot be done, reply with:  BLOCKED: <what is wrong>
 
-The Cutover Manager will be informed if the task is still open in $escalation_min minutes.
+The Workstream Lead and then the Cutover Manager will be informed if the task is
+still open, one level every $escalation_min minutes.
 
 -- SAP Cutover Agent (automatic message)

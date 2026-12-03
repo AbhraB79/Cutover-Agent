@@ -1,0 +1,25 @@
+Hello $greeting,
+
+ESCALATION (overdue task in your stream $stream): the cutover task below is past
+its planned end and is still not reported completed after the reminders and the
+backup step.
+
+Task:          $task_id - $task_name
+System:        $system
+Phase:         $phase
+Status:        $status
+Primary:       $primary
+Backup:        $backup
+Planned end:   $planned_end
+Overdue by:    $late
+
+Schedule forecast (computed by the agent at $forecast_at):
+$forecast
+
+Follow-ups sent so far:
+$history
+
+Please follow up with the assignee. If the task is still open in $escalation_min
+minutes, the Cutover Manager will be informed.
+
+-- SAP Cutover Agent (automatic message)

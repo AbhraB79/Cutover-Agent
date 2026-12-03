@@ -98,6 +98,8 @@ class Task(Base):
     percent_complete: Mapped[float | None] = mapped_column(Float)
     comments: Mapped[str | None] = mapped_column(Text)
     actual_end_utc: Mapped[datetime | None] = mapped_column(DateTime)  # set when a reply completes it (FR-06)
+    # FR-11 forecast: simulated time of the first move to In Progress (reply or override)
+    actual_start_utc: Mapped[datetime | None] = mapped_column(DateTime)
     # FR-05 follow-ups: when the agent emailed the assignee (simulated time), and the current
     # follow-up episode (a Cutover Manager status override starts a new one).
     ready_notified_sim_utc: Mapped[datetime | None] = mapped_column(DateTime)
@@ -123,6 +125,8 @@ class Person(Base):
     manager_email: Mapped[str | None] = mapped_column(String(320))
     level: Mapped[str | None] = mapped_column(String(50))
     role: Mapped[str | None] = mapped_column(String(100))
+    # FR-11 escalation: the stream a 'Workstream Lead' leads (matches Task.stream, case-insensitive)
+    stream: Mapped[str | None] = mapped_column(String(255))
 
 
 class SupportTeam(Base):
@@ -223,12 +227,13 @@ class Notification(Base):
 
 
 class Followup(Base):
-    """One fired step of the FR-05/FR-04 follow-up ladder (reminder n, backup, manager).
+    """One fired step of the FR-05/FR-04/FR-11 follow-up ladder (reminder n, backup,
+    workstream_lead, manager, leadership).
 
     The unique key (task_id, episode, step, number) is what makes follow-ups idempotent:
     a restart, a second loop or the UI button can never fire the same step twice.
     Times are SIMULATED time (naive UTC), so time travel drives the ladder.
-    outcome: reserved -> sent | failed; or skipped | dry_run | no_backup.
+    outcome: reserved -> sent | failed; or skipped | dry_run | no_backup | no_contact.
     """
 
     __tablename__ = "followups"
@@ -237,11 +242,11 @@ class Followup(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     task_id: Mapped[str] = mapped_column(ForeignKey("tasks.task_id"), index=True)
     episode: Mapped[int] = mapped_column(Integer)
-    step: Mapped[str] = mapped_column(String(20))  # reminder | backup | manager
+    step: Mapped[str] = mapped_column(String(20))  # reminder | backup | workstream_lead | manager | leadership
     number: Mapped[int] = mapped_column(Integer)
     due_sim_utc: Mapped[datetime] = mapped_column(DateTime)
     fired_sim_utc: Mapped[datetime] = mapped_column(DateTime)
-    recipient: Mapped[str | None] = mapped_column(String(320))
+    recipient: Mapped[str | None] = mapped_column(Text)  # ", "-joined when a step has several recipients
     outcome: Mapped[str] = mapped_column(String(20))
     notification_id: Mapped[int | None] = mapped_column(Integer)
     reason: Mapped[str | None] = mapped_column(Text)

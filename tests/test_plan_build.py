@@ -168,6 +168,21 @@ def test_people_and_support_team_validation():
     assert "person_missing_email" in c and "duplicate_person" in c and "support_team_incomplete" in c
 
 
+def test_people_roles_canonical_and_lead_stream():
+    """FR-11 escalation contacts come from People role/stream; bad roles are warned, never guessed."""
+    people = [PersonRow(2, "l@example.com", "L", role="  workstream   LEAD ", stream=" Basis "),
+              PersonRow(3, "b@example.com", "B", role="LEADERSHIP"),
+              PersonRow(4, "x@example.com", "X", role="Boss of bosses"),
+              PersonRow(5, "n@example.com", "N", role="Workstream Lead")]
+    r = build([task(2, "T1")], people=people)
+    got = {p.email: (p.role, p.stream) for p in r.people}
+    assert got["l@example.com"] == ("Workstream Lead", "Basis")
+    assert got["b@example.com"] == ("Leadership", None)
+    assert got["x@example.com"] == ("Boss of bosses", None)
+    c = codes(r.report.warnings)
+    assert c.count("unknown_role") == 1 and c.count("lead_without_stream") == 1
+
+
 def test_source_notes_become_warnings():
     r = build([task(2, "T1")], notes=["Optional sheet 'People' not found"])
     assert "source_note" in codes(r.report.warnings)

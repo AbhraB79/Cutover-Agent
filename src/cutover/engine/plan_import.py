@@ -28,6 +28,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from cutover.adapters.plan_base import KEY_TO_HEADER, PersonRow, PlanData, RawRow, SupportTeamRow
+from cutover.engine.access import Role
 
 DEFAULT_STATUS = "Not Started"
 _TASK_DATA_KEYS = ("system", "phase", "predecessors")
@@ -596,9 +597,30 @@ def _validate_people(rows: list[PersonRow], report: ImportReport) -> list[Person
         if mgr and not _EMAIL_RE.match(mgr):
             report.warn("bad_email", f"People sheet row {p.sheet_row}: manager email '{mgr}' invalid; ignored")
             mgr = None
+        role, stream = _person_role(p, email, report)
         out.append(replace(p, email=email, name=_text(p.name), manager_email=mgr.lower() if mgr else None,
-                           level=_text(p.level), role=_text(p.role)))
+                           level=_text(p.level), role=role, stream=stream))
     return out
+
+
+def _person_role(p: PersonRow, email: str, report: ImportReport) -> tuple[str | None, str | None]:
+    """Canonical role (FR-11 escalation contacts) and the stream of a Workstream Lead.
+
+    WHY warn instead of guessing: an unknown role text never makes someone an escalation
+    contact, and a Workstream Lead without a stream cannot be matched to any task.
+    """
+    raw, stream = _text(p.role), _text(p.stream)
+    if raw is None:
+        return None, stream
+    role = next((r.value for r in Role if r.value.casefold() == " ".join(raw.split()).casefold()), None)
+    if role is None:
+        report.warn("unknown_role", f"People sheet row {p.sheet_row}: role '{raw}' is not one of "
+                    f"{', '.join(r.value for r in Role)}; {email} gets no escalations")
+        return raw, stream
+    if role == Role.WORKSTREAM_LEAD and stream is None:
+        report.warn("lead_without_stream", f"People sheet row {p.sheet_row}: Workstream Lead {email} has no "
+                    "stream; they get no escalations")
+    return role, stream
 
 
 def _validate_support_teams(rows: list[SupportTeamRow], report: ImportReport) -> list[SupportTeamRow]:

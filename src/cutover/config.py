@@ -8,6 +8,7 @@ turn on real sending by accident.
 
 from __future__ import annotations
 
+from datetime import datetime
 from functools import lru_cache
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -70,6 +71,9 @@ class Settings(BaseSettings):
     forecast_min_remaining_min: int = Field(15, ge=0)
     escalation_step_min: int = Field(30, gt=0)
     dashboard_email_interval_min: int = Field(60, gt=0)
+    # FR-11 forecast anchor: a root task (no planned start, no predecessors) starts here.
+    # Local time in TIMEZONE, e.g. 2026-12-05T08:00. Empty = such tasks "cannot forecast".
+    cutover_start: datetime | None = None
     # Escalations (FR-08), blocked/backup copies go here; must also be in ALLOWLIST_EMAILS.
     cutover_manager_email: str = ""
 
@@ -92,6 +96,11 @@ class Settings(BaseSettings):
         items = value.split(",") if isinstance(value, str) else list(value)
         return [e.strip().lower() for e in items if e and e.strip()]
 
+    @field_validator("cutover_start", mode="before")
+    @classmethod
+    def _empty_is_none(cls, value: Any) -> Any:
+        return None if isinstance(value, str) and not value.strip() else value
+
     @field_validator("timezone")
     @classmethod
     def _valid_timezone(cls, value: str) -> str:
@@ -104,6 +113,15 @@ class Settings(BaseSettings):
     @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.timezone)
+
+    @property
+    def cutover_start_at(self) -> datetime | None:
+        """CUTOVER_START as an aware datetime (a value without offset is local TIMEZONE time)."""
+        if self.cutover_start is None:
+            return None
+        if self.cutover_start.tzinfo is None:
+            return self.cutover_start.replace(tzinfo=self.tz)
+        return self.cutover_start.astimezone(self.tz)
 
     def masked_dict(self) -> dict[str, str]:
         """Settings as display strings with secrets hidden (for UI and logs)."""
@@ -118,6 +136,8 @@ class Settings(BaseSettings):
                 shown = _mask_url_password(value)
             elif isinstance(value, list):
                 shown = ", ".join(value)
+            elif value is None:
+                shown = "(not set)"
             else:
                 shown = str(value)
             out[name.upper()] = shown

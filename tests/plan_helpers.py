@@ -43,7 +43,7 @@ def write_plan(
         ws.merge_cells(rng)
     if people is not None:
         ps = wb.create_sheet("People")
-        cols = ["email", "name", "manager_email", "level", "role"]
+        cols = ["email", "name", "manager_email", "level", "role", "stream"]
         ps.append(cols)
         for p in people:
             ps.append([p.get(c) for c in cols])

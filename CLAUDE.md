@@ -6,7 +6,8 @@ cutover plan, finds tasks that are ready, emails assignees, reads their replies,
 updates task status, handles blocked/overdue tasks, escalates, and informs
 leadership through a chatbot and dashboard. Requirements: docs/Cutover_Agent_Req.docx
 (FR-01..FR-14). Overview: docs/Cutover_Agent_Reg.pptx. Always cite FR numbers as in that
-document (e.g. FR-04 backup, FR-05 reminders, FR-09 pause/override).
+document (e.g. FR-04 backup, FR-05 reminders, FR-09 pause/override, FR-11 forecast +
+hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
 
 ## Golden rules (never break)
 1. CODE DECIDES, LLM READS/WRITES. Readiness, state transitions, reminders, escalation,
@@ -52,7 +53,10 @@ document (e.g. FR-04 backup, FR-05 reminders, FR-09 pause/override).
 - pytest for tests; write tests first for engine/ code. `pytest -q` must pass.
 - Use the sample plan in data/sample as the test fixture; never edit it.
 - Plan facts: 65 tasks with unique Task IDs, 8 section-header rows, 1 task row without ID
-  (row 63), duration text like 0.5h/1d/1.5d/11d, predecessors comma-separated.
+  (row 63), duration text like 0.5h/1d/1.5d/11d, predecessors comma-separated. No start/end
+  dates: the forecast and overdue detection need CUTOVER_START (else "cannot forecast").
+- Tests run in the Docker image (host python lacks the deps): mount src/, tests/ and
+  data/sample into cutover-agent-agent and run `python -m pytest -q`.
 - Commands: `docker compose up --build`, `docker compose logs -f agent`, `pytest -q`.
 
 ## Working agreement
@@ -76,7 +80,11 @@ src/cutover/
   engine/            # deterministic cutover logic (readiness, states, escalation)
     interpreter.py   # reply classification schema + prompt (pure)
     handlers.py      # reply rules decide() + process_replies() (FR-06..08)
-    followups.py     # overdue ladder: reminders -> backup -> manager (FR-05, FR-04); pure next_step()
+    followups.py     # overdue ladder: reminders -> backup -> Workstream Lead -> Cutover Manager ->
+                     #   Leadership (FR-05, FR-04, FR-11); pure next_step(); contacts from People role/stream
+    forecast.py      # FR-11 CPM schedule forecast (pure): baseline vs forecast, slip, critical path,
+                     #   "cannot forecast" reasons; CUTOVER_START anchors undated plans
+    forecast_alert.py # one audit event when the forecast slip crosses/clears the threshold
     access.py        # roles + visible_task_ids(): THE access gate for dashboard and chat
     queries.py       # read-only snapshot shared by dashboard and chatbot (FR-10/12/13)
     chat.py          # chatbot: read-only scoped tools, loop, answer check/redaction

@@ -49,7 +49,7 @@ def test_tools_are_strict_and_have_no_identity_parameters():
         assert not forbidden & set(t["input_schema"]["properties"]), t["name"]
     names = {t["name"] for t in TOOLS}
     assert names == {"my_scope", "ready_for_execution", "list_tasks", "get_task", "overdue_tasks",
-                     "progress_summary", "what_is_blocking", "final_answer"}
+                     "progress_summary", "what_is_blocking", "schedule_forecast", "final_answer"}
     assert not any(w in n for n in names for w in ("set", "update", "send", "write", "delete", "create"))
 
 
@@ -73,8 +73,33 @@ def test_leadership_overdue_with_followups(env):
     llm = ScriptedChatLLM(tool_turn(("overdue_tasks", {"critical_only": True})), final_turn("A is late.", ["A"]))
     r = ask(env, "Which critical tasks are overdue?", llm, role="Leadership")
     data = json.loads(llm.tool_results()[0]["content"])["data"]
-    assert data["total_overdue"] == 1 and data["tasks"][0]["task_id"] == "A"
+    # A is Critical=Y; B (waits on A) is on the FR-11 forecast critical path, so it counts too
+    assert data["total_overdue"] == 2 and [t["task_id"] for t in data["tasks"]] == ["A", "B"]
     assert data["tasks"][0]["overdue_minutes"] == 120 and "next_followup" in data["tasks"][0]
+    assert r.verified
+
+
+def test_schedule_forecast_tool_full_view_for_leadership(env):
+    llm = ScriptedChatLLM(tool_turn(("schedule_forecast", {})), final_turn("Cutover slips; path A then B.", ["A", "B"]))
+    r = ask(env, "Will the cutover finish on time?", llm, role="Leadership")
+    data = json.loads(llm.tool_results()[0]["content"])["data"]
+    # NOW 12:00, nothing started: A (2h) ends 14:00, B waits on A and ends 16:00 vs planned 10:00
+    assert data["available"] and data["planned_end"] == "2026-12-05 10:00"
+    assert data["forecast_end"] == "2026-12-05 16:00" and data["slip_minutes"] == 360 and data["over_threshold"]
+    assert [p["task_id"] for p in data["critical_path"]] == ["A", "B"]
+    assert {t["task_id"] for t in data["at_risk"]} == {"A", "B", "C", "D", "E"}
+    assert data["cannot_forecast_total"] == 0
+    assert r.verified and r.task_ids == ["A", "B"]
+
+
+def test_schedule_forecast_tool_redacts_out_of_scope_tasks(env):
+    llm = ScriptedChatLLM(tool_turn(("schedule_forecast", {})), final_turn("A then a hidden task.", ["A"]))
+    r = ask(env, "What is the critical path?", llm, role="Assignee", email=T1)
+    data = json.loads(llm.tool_results()[0]["content"])["data"]
+    assert [p["task_id"] for p in data["critical_path"]] == ["A", "(outside your view)"]
+    assert data["slip_minutes"] == 360  # cutover-level numbers are shared with every role
+    ids = {t["task_id"] for t in data["at_risk"]}
+    assert ids == {"A", "C"} and '"B"' not in llm.tool_results()[0]["content"]
     assert r.verified
 
 

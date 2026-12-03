@@ -83,6 +83,7 @@ class PersonRow:
     manager_email: str | None = None
     level: str | None = None
     role: str | None = None
+    stream: str | None = None  # Workstream Lead only: the stream they lead (FR-11 escalation)
 
 
 @dataclass(frozen=True)

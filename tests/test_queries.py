@@ -73,7 +73,10 @@ def test_aggregations(env):
     rows = snap(ro, role="Leadership").rows
     k = kpis(rows)
     assert (k["total"], k["completed"], k["pct_complete"]) == (5, 1, 20.0)
-    assert k["overdue"] == 4 and k["critical_overdue"] == 0  # B, C, D, E (A is completed)
+    assert k["overdue"] == 4  # B, C, D, E (A is completed)
+    # FR-11: none is flagged critical in the plan, but all four are still open at 12:00 and
+    # finish together at the forecast end (12:00 + 2h), so all four drive the cutover end.
+    assert k["critical_overdue"] == 4 and all(r.on_critical_path for r in rows if r.task_id != "A")
     phases = progress_by(rows, "phase")
     assert [p["phase"] for p in phases] == ["Tech Cutover", "Data Load"]
     assert phases[0]["completed"] == 1 and phases[0]["pct_complete"] == 100.0

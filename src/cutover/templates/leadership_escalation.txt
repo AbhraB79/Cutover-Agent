@@ -1,0 +1,26 @@
+Hello $greeting,
+
+LEADERSHIP ESCALATION (FR-11): the cutover task below is overdue and is still not
+reported completed after reminders and escalation to the backup, the Workstream
+Lead and the Cutover Manager.
+
+Task:          $task_id - $task_name
+Stream:        $stream
+System:        $system
+Phase:         $phase
+Status:        $status
+Primary:       $primary
+Backup:        $backup
+Planned end:   $planned_end
+Overdue by:    $late
+
+Schedule forecast (computed by the agent at $forecast_at):
+$forecast
+
+Follow-ups sent so far:
+$history
+
+This is the last automatic escalation for this task. The Cutover Manager can
+override its status on the Readiness page (this restarts the follow-ups).
+
+-- SAP Cutover Agent (automatic message)
