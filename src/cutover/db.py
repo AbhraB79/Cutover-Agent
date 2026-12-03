@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Engine,
@@ -187,12 +188,32 @@ class Message(Base):
     body: Mapped[str] = mapped_column(Text)
     task_id: Mapped[str | None] = mapped_column(String(64), index=True)  # from the [CUT:] tag
     auto_submitted: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Phase 3b: 'auto_reply' (out-of-office, RFC 3834 auto-replied) or 'auto_generated'; None = a person
+    auto_kind: Mapped[str | None] = mapped_column(String(20))
     spf: Mapped[str | None] = mapped_column(String(20))
     dkim: Mapped[str | None] = mapped_column(String(20))
     dry_run: Mapped[bool] = mapped_column(Boolean, default=False)  # stored, never delivered
     fetched: Mapped[bool] = mapped_column(Boolean, default=False)  # inbound handed to the agent
     real_utc: Mapped[datetime] = mapped_column(DateTime, index=True)
     sim_utc: Mapped[datetime] = mapped_column(DateTime)
+
+
+class MailboxCursor(Base):
+    """Phase 3b: the last IMAP UID looked at per folder (golden rule 8).
+
+    WHY a high-water mark instead of a row per message: mail we must not process
+    (untagged, not allow-listed) leaves no trace at all in the database. Processed mail
+    is recorded in `messages` (unique Message-ID) in the same transaction that moves
+    the cursor, so a restart neither repeats nor skips a message.
+    UIDVALIDITY changes when the server renumbers the folder: then we rescan.
+    """
+
+    __tablename__ = "mailbox_cursor"
+
+    folder: Mapped[str] = mapped_column(String(255), primary_key=True)
+    uidvalidity: Mapped[int] = mapped_column(BigInteger)
+    last_uid: Mapped[int] = mapped_column(BigInteger)
+    updated_utc: Mapped[datetime] = mapped_column(DateTime)
 
 
 class Notification(Base):
@@ -486,11 +507,20 @@ def record_event(
 # --- global pause flag (golden rule 4) ---------------------------------------
 
 PAUSED_KEY = "paused"
+# Why the agent is paused, when it was not a person: shown as a red banner in the UI
+# until the Cutover Manager resumes (every pause/resume clears it).
+PAUSE_CAUSE_KEY = "pause_cause"
+PAUSE_CAUSE_CIRCUIT_BREAKER = "circuit_breaker"
 
 
 def is_paused(session: Session) -> bool:
     """Absent key = not paused."""
     return get_state(session, PAUSED_KEY, "false") == "true"
+
+
+def pause_cause(session: Session) -> str | None:
+    """'circuit_breaker' while an automatic pause is in force, else None."""
+    return (get_state(session, PAUSE_CAUSE_KEY, "") or None) if is_paused(session) else None
 
 
 def set_paused(session: Session, paused: bool, *, actor: str, reason: str, sim_utc: datetime) -> bool:
@@ -501,6 +531,7 @@ def set_paused(session: Session, paused: bool, *, actor: str, reason: str, sim_u
     if before == paused:
         return False
     set_state(session, PAUSED_KEY, "true" if paused else "false")
+    set_state(session, PAUSE_CAUSE_KEY, "")
     record_event(session, actor=actor, event_type="pause_on" if paused else "pause_off", sim_utc=sim_utc,
                  entity_type="control", entity_id=PAUSED_KEY, before={"paused": before},
                  after={"paused": paused}, reason=reason.strip())

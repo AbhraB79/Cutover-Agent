@@ -54,9 +54,13 @@ Readiness page → "Global pause" → enter a reason → **Pause agent**. While 
 - no follow-ups, chats or digests;
 - a message already queued is held back at the last moment.
 
-**Resume** continues with only the *next* step of each overdue task (no burst). The
-agent also pauses itself when `MAX_OUTBOUND_PER_HOUR` is reached (`pause_on` event with
-actor `agent`). Check what was sent before resuming.
+**Resume** continues with only the *next* step of each overdue task (no burst).
+
+**Circuit breaker.** The agent pauses itself when the real emails + chat posts of the last
+hour reach `MAX_OUTBOUND_PER_HOUR` (events `circuit_breaker_tripped` and `pause_on`, actor
+`agent`). Every UI page then shows a red "Circuit breaker tripped" banner until you resume.
+Before resuming, check on the Plan & Validation audit log what was sent and why; raise the
+cap only if the volume was expected.
 
 ## 4. Status override (FR-09)
 
@@ -129,3 +133,48 @@ Changing `UI_ADMIN_PASSWORD` logs out every UI session that was unlocked.
   - SQL parameter values.
 - **Email addresses** are shortened to `ab****@domain`.
 - **The full record** is in the audit table `events` (append-only), viewable on the Plan & Validation page.
+
+## 12. Real mailbox (SMTP/IMAP, Phase 3b)
+
+The PoC can use your own mailbox (Gmail tested). The agent sends with SMTP and reads ONE
+label/folder over IMAP, read-only: it never marks, moves, flags or deletes mail.
+
+**One-time setup (Gmail)**
+1. Turn on 2-step verification, then create an **app password** (Google account → Security → App passwords).
+2. Create the label `cutover-poc` (= `IMAP_FOLDER`).
+3. Create a filter: *Subject contains* `[CUT:` → *Apply the label* `cutover-poc`. Replies keep the
+   `[CUT:<ID>]` tag of our subject, so they land in the label.
+4. In `.env`: `MAIL_USER`, `MAIL_PASSWORD` (app password), `MAIL_OWNER_NAME`, and put every
+   address that may receive or send agent mail in `ALLOWLIST_EMAILS` (include `MAIL_USER`).
+   Keep `DRY_RUN=true` for now.
+
+**Self-test** (sends ONE email to yourself, reads it back from the label, prints PASS/FAIL):
+```bash
+# needs DRY_RUN=false for this one run; the agent may stay on MAIL_PROVIDER=mock
+docker compose run --rm -e DRY_RUN=false agent python -m cutover.tools.test_mailbox
+```
+If it fails with "not found in 'cutover-poc'": Gmail may not filter mail you send to yourself.
+Add a plus address (`you+cutover@gmail.com`) to `ALLOWLIST_EMAILS` and to the filter
+(*To* `you+cutover@gmail.com`), then run with `--to you+cutover@gmail.com`.
+
+**Switch the agent over**
+1. `MAIL_PROVIDER=imap_smtp`, `DRY_RUN=true` → `docker compose up -d`. Emails are recorded as
+   `dry_run` (Simulated Inbox) and nothing is sent. Check them.
+2. Reset the simulated clock to zero (real mail is refused while it has an offset).
+3. `DRY_RUN=false` → `docker compose up -d`. Real emails now go to allow-listed addresses only.
+
+**What the agent reads.** Only mail in `IMAP_FOLDER` that (a) comes from an address in
+`ALLOWLIST_EMAILS` other than `MAIL_USER` and (b) has exactly one `[CUT:<ID>]` tag in the subject.
+Anything else is not downloaded, not stored and not logged. On the very first poll the agent
+starts *after* the mail already in the folder (event `mailbox_cursor_started`), so replies from
+earlier test runs are never acted on. Accepted replies are stored with quoted history and
+signatures removed, capped at 4000 characters, with SPF/DKIM from Gmail's own
+`Authentication-Results` header. A completion is accepted automatically only if both passed.
+
+**Out-of-office replies.** Automatic mail is never shown to the LLM. An out-of-office reply from
+the primary assignee hands the task to the backup (FR-04) once; with no backup, or when the
+backup is away too, the task goes On Hold - Manager. Other automatic mail is recorded and ignored.
+
+**Back to safe mode:** `MAIL_PROVIDER=mock` (or `DRY_RUN=true`) → `docker compose up -d`.
+To stop everything at once, use the global pause (section 3).
+

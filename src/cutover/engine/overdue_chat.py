@@ -18,7 +18,7 @@ never creates the chat again; a Cutover Manager status override starts a new epi
 
 Safety: the global pause stops everything. A real provider (Graph, later) also needs
 DRY_RUN off, a zero simulated-clock offset and room under MAX_OUTBOUND_PER_HOUR
-(shared with email), checked per member by engine.send_guard.
+(shared with email), checked per member by engine.outbound_guard.OutboundGuard.
 """
 
 from __future__ import annotations
@@ -45,16 +45,13 @@ from cutover.db import (
     Task,
     is_paused,
     record_event,
-    set_paused,
     to_naive_utc,
     utcnow_naive,
 )
 from cutover.engine import followups
 from cutover.engine.followup_emails import duration_text, forecast_text, local_time
 from cutover.redact import safe_error
-from cutover.engine.outbound_guard import check_at_send, clock_offset
-from cutover.engine.notifier import real_chats_last_hour, real_mails_last_hour
-from cutover.engine.send_guard import check_real_send, is_allowlisted
+from cutover.engine.outbound_guard import OutboundGuard, Verdict, is_allowlisted
 from cutover.engine.status import BLOCKED, IN_PROGRESS, READY_NOTIFIED, canonical
 from cutover.engine.task_repo import compute_forecast
 
@@ -225,13 +222,11 @@ def _post(engine: Engine, provider: ChatProvider, settings: Settings, clock: Clo
                     _record(s, row, f, provider, wanted, excluded, DRY_RUN, "DRY_RUN is on", topic, body, sim)
                     report.dry_run.append(f.task_id)
                     return
-                since = utcnow_naive() - timedelta(hours=1)
-                sent = real_mails_last_hour(s, since) + real_chats_last_hour(s, since)
+                guard = OutboundGuard(settings, clock)
                 for m in [m for m in wanted if m not in excluded]:
-                    d = check_real_send(m, settings=settings, paused=False, clock_offset=clock_offset(clock),
-                                        sent_last_hour=sent)
-                    if d.auto_pause:
-                        set_paused(s, True, actor=AGENT, reason=d.reason, sim_utc=sim)
+                    d = guard.check_reserve(s, is_real=True, recipient=m)
+                    if d.verdict == Verdict.TRIP:
+                        guard.trip(s, d.reason, actor=AGENT, sim_utc=sim)
                         report.auto_paused = True
                         return
                     if not d.allowed:
@@ -250,7 +245,7 @@ def _post(engine: Engine, provider: ChatProvider, settings: Settings, clock: Clo
         return
 
     with Session(engine) as s, s.begin():  # OutboundGuard: last check right before the provider call
-        refused = check_at_send(s, is_real=provider.is_real, recipients=included, settings=settings, clock=clock)
+        refused = OutboundGuard(settings, clock).check_at_send(s, is_real=provider.is_real, recipients=included)
         if refused is not None:
             r = s.get(ChatPost, row_id)
             r.state, r.reason, r.updated_utc = SKIPPED, f"not posted: {refused}", utcnow_naive()

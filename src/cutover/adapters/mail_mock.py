@@ -62,21 +62,23 @@ class MockMailProvider(MailProvider):
             out = [InboundEmail(
                 message_id=m.message_id, from_addr=m.from_addr, to_addr=m.to_addr, subject=m.subject,
                 body=m.body, received=m.real_utc, task_id=m.task_id, in_reply_to=m.in_reply_to,
-                auto_submitted=m.auto_submitted, spf=m.spf, dkim=m.dkim,
+                auto_submitted=m.auto_submitted, auto_kind=m.auto_kind, spf=m.spf, dkim=m.dkim,
             ) for m in rows]
             for m in rows:
                 m.fetched = True
         return out
 
     def inject_inbound(self, *, from_addr: str, subject: str, body: str, in_reply_to: str | None = None,
-                       auto_submitted: bool = False) -> Message:
+                       auto_submitted: bool = False, auto_kind: str | None = None) -> Message:
         """Put a message in the agent's inbox as if someone had replied (test/demo only)."""
         with Session(self._engine, expire_on_commit=False) as s, s.begin():
             msg = Message(
                 direction="in", provider=self.name, message_id=new_message_id(self.name),
                 in_reply_to=in_reply_to, from_addr=from_addr.strip().lower(), to_addr=AGENT_ADDRESS,
                 subject=clean_header(subject), body=body, task_id=extract_task_tag(subject),
-                auto_submitted=auto_submitted, spf="pass", dkim="pass",  # mock mail is "authentic"
+                auto_submitted=auto_submitted or auto_kind is not None,
+                auto_kind=auto_kind if auto_kind else ("auto_generated" if auto_submitted else None),
+                spf="pass", dkim="pass",  # mock mail is "authentic"
                 real_utc=utcnow_naive(), sim_utc=to_naive_utc(self._clock.now()),
             )
             s.add(msg)

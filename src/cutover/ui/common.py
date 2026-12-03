@@ -8,8 +8,19 @@ from datetime import UTC, datetime
 import streamlit as st
 from sqlalchemy import Engine
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 from cutover.config import get_settings
-from cutover.db import init_db, make_engine, make_readonly_engine
+from cutover.db import (
+    PAUSE_CAUSE_CIRCUIT_BREAKER,
+    Event,
+    init_db,
+    is_paused,
+    make_engine,
+    make_readonly_engine,
+    pause_cause,
+)
 
 
 @st.cache_resource
@@ -40,3 +51,22 @@ _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~$:])")
 def md_escape(text: str) -> str:
     """Show untrusted text through st.markdown without it becoming links, images or HTML."""
     return _MD_SPECIAL.sub(r"\\\1", text)
+
+
+def pause_banner() -> None:
+    """Red banner on EVERY page while the agent is paused (golden rule 4). A circuit-breaker
+    pause (MAX_OUTBOUND_PER_HOUR reached) says so and stays until the Cutover Manager resumes."""
+    with Session(get_readonly_engine()) as s:
+        if not is_paused(s):
+            return
+        cause = pause_cause(s)
+        trip = s.scalars(select(Event).where(Event.event_type == "circuit_breaker_tripped")
+                         .order_by(Event.id.desc()).limit(1)).first() if cause else None
+    if cause == PAUSE_CAUSE_CIRCUIT_BREAKER:
+        when = f" at {local(trip.real_utc)}" if trip is not None else ""
+        st.error(f"🔴 **Circuit breaker tripped{when}**: MAX_OUTBOUND_PER_HOUR was reached, so the agent paused "
+                 "itself. Nothing is sent, read or escalated until the Cutover Manager checks the outbound log "
+                 "and resumes the agent on the Readiness page.")
+    else:
+        st.error("⏸ The agent is PAUSED: no emails, reply processing or follow-ups until the Cutover Manager "
+                 "resumes it.")

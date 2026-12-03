@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     # Empty = all UI write actions are disabled.
     ui_admin_password: SecretStr = SecretStr("")
     mail_from_name: str = "SAP Cutover Agent (PoC)"
+    # Named in the banner at the top of every real email ("... run by <owner>"); empty = MAIL_USER.
+    mail_owner_name: str = ""
+    # Only the topmost Authentication-Results header from this server is trusted (SPF/DKIM).
+    imap_authserv_id: str = "mx.google.com"
     email_subject_prefix: str = "[PoC] "
     max_outbound_per_hour: int = Field(20, ge=0)
 
@@ -86,7 +90,7 @@ class Settings(BaseSettings):
     llm_max_retries: int = Field(3, ge=0, le=10)
     llm_max_tokens: int = Field(2048, ge=256)
 
-    @field_validator("cutover_manager_email")
+    @field_validator("cutover_manager_email", "mail_user")
     @classmethod
     def _lower_email(cls, value: str) -> str:
         return value.strip().lower()

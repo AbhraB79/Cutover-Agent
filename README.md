@@ -63,14 +63,19 @@ docker compose up --build -d
 
 **Safe by default.** `MAIL_PROVIDER=mock` and `CHAT_PROVIDER=mock` mean nothing leaves the machine:
 emails and chats appear on the Simulated Inbox and Simulated Teams pages. Every send passes
-all of these checks:
+one class, `engine/outbound_guard.OutboundGuard`, which checks:
 
+- the idempotency key (never the same notification twice);
 - the global pause;
-- the allow-list;
+- the allow-list (exact addresses, no wildcards);
 - `DRY_RUN`;
 - the zero-clock-offset check;
-- the hourly cap `MAX_OUTBOUND_PER_HOUR`, which auto-pauses the agent;
+- the hourly cap `MAX_OUTBOUND_PER_HOUR`, a circuit breaker that pauses the agent and shows a red banner;
 - a last check right before the provider call.
+
+**Real mailbox.** `MAIL_PROVIDER=imap_smtp` sends with SMTP and reads one IMAP label read-only
+(`adapters/mail_imap_smtp.py`). Set-up, the self-test `python -m cutover.tools.test_mailbox`
+and the switch-over steps are in `docs/RUNBOOK.md` section 12.
 
 ## Configuration
 
@@ -90,7 +95,7 @@ docker run --rm -v "$PWD/src:/app/src" -v "$PWD/tests:/app/tests" \
   python -m pytest -q -p no:cacheprovider --cov --cov-report=term
 ```
 
-The suite has about 540 tests. Notable ones:
+The suite has about 665 tests. Notable ones:
 
 - **End-to-end:** `tests/test_e2e_scenario.py` runs a whole cutover on a generated plan through the real agent loop with time travel.
 - **Coverage:** about 93% of `src/cutover`, measured with branch coverage. The Streamlit view scripts are tested with AppTest and are not counted in that figure.
@@ -104,4 +109,5 @@ See the folder list in `CLAUDE.md`. Main entry points:
 - `streamlit run src/cutover/ui/app.py`: the UI;
 - `python -m cutover.agent.import_plan`: import the plan from the command line;
 - `python -m cutover.tools.backup_db`: back up or restore the database;
-- `python -m cutover.tools.healthcheck agent|ui`: container health checks.
+- `python -m cutover.tools.healthcheck agent|ui`: container health checks;
+- `python -m cutover.tools.test_mailbox`: real mailbox self-test (one email to yourself, PASS/FAIL).

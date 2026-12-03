@@ -13,7 +13,7 @@ from cutover.adapters.chat_mock import MockChatProvider
 from cutover.adapters.mail_base import MailProvider
 from cutover.adapters.mail_mock import MockMailProvider
 from cutover.db import ChatPost, Message, Notification, set_paused
-from cutover.engine import notifier, overdue_chat
+from cutover.engine.outbound_guard import OutboundGuard
 from test_overdue_chat import env as chat_env  # noqa: F401 - fixture
 from test_overdue_chat import run as chat_run
 from test_overdue_chat import settings as chat_settings
@@ -68,13 +68,13 @@ def test_every_provider_must_declare_is_real():
 def test_pause_between_reserve_and_send_stops_the_email(chat_env, monkeypatch):  # noqa: F811
     """The Cutover Manager pauses after the row is reserved but before the provider is called."""
     engine, clock, _, _ = chat_env
-    real_check = notifier.check_at_send
+    real_check = OutboundGuard.check_at_send
 
-    def pause_then_check(s, **kw):
+    def pause_then_check(self, s, **kw):
         set_paused(s, True, actor="manager", reason="stop now", sim_utc=at(10).replace(tzinfo=None))
-        return real_check(s, **kw)
+        return real_check(self, s, **kw)
 
-    monkeypatch.setattr(notifier, "check_at_send", pause_then_check)
+    monkeypatch.setattr(OutboundGuard, "check_at_send", pause_then_check)
     from cutover.engine.followups import process_followups
 
     clock.dt = at(10, 20)
@@ -87,13 +87,13 @@ def test_pause_between_reserve_and_send_stops_the_email(chat_env, monkeypatch): 
 
 def test_pause_between_reserve_and_post_stops_the_chat(chat_env, monkeypatch):  # noqa: F811
     engine, clock, _, _ = chat_env
-    real_check = overdue_chat.check_at_send
+    real_check = OutboundGuard.check_at_send
 
-    def pause_then_check(s, **kw):
+    def pause_then_check(self, s, **kw):
         set_paused(s, True, actor="manager", reason="stop now", sim_utc=at(10).replace(tzinfo=None))
-        return real_check(s, **kw)
+        return real_check(self, s, **kw)
 
-    monkeypatch.setattr(overdue_chat, "check_at_send", pause_then_check)
+    monkeypatch.setattr(OutboundGuard, "check_at_send", pause_then_check)
     rep = chat_run(chat_env, at(10, 31))
     assert rep.posted == [] and rep.paused
     with Session(engine) as s:

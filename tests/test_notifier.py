@@ -364,7 +364,7 @@ def test_provider_factory():
     from cutover.adapters.mail_factory import make_mail_provider
 
     assert make_mail_provider(base_settings(), None, FixedClock(NOW)).name == "mock"
-    with pytest.raises(ValueError, match="Phase 3b"):
+    with pytest.raises(ValueError, match="not supported"):
         make_mail_provider(base_settings(mail_provider="smtp"), None, FixedClock(NOW))
 
 

@@ -167,3 +167,55 @@ def test_question_and_unclear_hold(intent):
 def test_threshold_comes_from_settings():
     d, _ = run(res=result("COMPLETED", 0.85, evidence_quote="DONE"), confidence_threshold=0.9)
     assert d.action == Action.HOLD
+
+
+# --- Phase 3b: out-of-office auto-replies (FR-04), decided by code -------------------
+
+
+def ooo(sender=P, **kw) -> ReplyIn:
+    return reply("I am out of office until Monday", sender=sender, auto_submitted=True, auto_kind="auto_reply", **kw)
+
+
+def test_ooo_from_primary_hands_over_to_backup_without_llm():
+    d, calls = run(ooo())
+    assert d.action == Action.HANDOVER_BACKUP and d.intent == "UNAVAILABLE" and "FR-04" in d.reason
+    assert calls == 0 and d.result is None
+
+
+def test_ooo_without_backup_holds():
+    d, calls = run(ooo(), t=task(backup=None))
+    assert d.action == Action.HOLD and "no (other) backup" in d.reason and calls == 0
+
+
+def test_ooo_when_backup_already_asked_does_nothing_new():
+    t = TaskSnap(task_id="T1", name="x", status="Ready - Notified", primary_email=P, backup_email=B,
+                 backup_already_asked=True)
+    d, calls = run(ooo(), t=t)
+    assert d.action == Action.NO_ACTION and "already asked" in d.reason and calls == 0
+
+
+def test_ooo_from_backup_holds():
+    d, calls = run(ooo(sender=B))
+    assert d.action == Action.HOLD and "backup assignee" in d.reason and calls == 0
+
+
+@pytest.mark.parametrize("status", ["Not Started", "Completed", "On Hold - Manager"])
+def test_ooo_on_a_task_that_is_not_actionable_changes_nothing(status):
+    d, calls = run(ooo(), t=task(status=status))
+    assert d.action == Action.NO_ACTION and calls == 0
+
+
+def test_ooo_from_non_assignee_or_stranger_is_ignored():
+    assert run(ooo(sender=OTHER))[0].action == Action.IGNORE
+    d, calls = run(ooo(sender=STRANGER))
+    assert d.action == Action.IGNORE and "ALLOWLIST" in d.reason and calls == 0
+
+
+def test_ooo_without_task_is_ignored_not_escalated():
+    d, calls = run(ooo(tag="NOPE"), t=None)
+    assert d.action == Action.IGNORE and calls == 0
+
+
+def test_other_automatic_mail_is_still_ignored():
+    d, calls = run(reply(auto_submitted=True, auto_kind="auto_generated"))
+    assert d.action == Action.IGNORE and calls == 0

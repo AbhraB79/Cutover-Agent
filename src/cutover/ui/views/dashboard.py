@@ -136,9 +136,6 @@ def render() -> None:
 
     st.caption(f"Viewing as **{md_escape(principal.label)}** · simulated now {now:%Y-%m-%d %H:%M} "
                f"({settings.timezone}) · refreshes every {REFRESH_SECONDS} s")
-    if snap.paused:
-        st.error("⏸ The agent is PAUSED: no emails, reply processing or follow-ups until the Cutover Manager "
-                 "resumes it.")
     if not rows:
         st.info("No tasks in your view.")
         return

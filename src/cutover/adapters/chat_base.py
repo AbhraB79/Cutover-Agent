@@ -10,7 +10,7 @@ Teams page). A Microsoft Graph adapter can replace it later without engine chang
 Graph has no idempotent "create chat", so the engine reserves a chat_posts row BEFORE
 calling create_chat (at-most-once, golden rule 5); external_key is passed along so a
 provider can de-duplicate too. Real providers (is_real=True) must pass
-engine.send_guard.check_real_send() for every member first, exactly like real mail.
+engine.outbound_guard.OutboundGuard.check_reserve() for every member first, exactly like real mail.
 """
 
 from __future__ import annotations

@@ -1,12 +1,11 @@
 """FR-03: email the primary assignee of every READY task, exactly once.
 
-Order of checks for each ready task (from engine.readiness):
-  1. global pause            -> nothing at all is sent
-  2. existing notification   -> sent / reserved / failed: never again automatically
-  3. ALLOWLIST_EMAILS        -> otherwise 'skipped' (logged once, may upgrade later)
-  4. real providers only: DRY_RUN -> one stored 'dry_run' copy per key, task unchanged;
-     then send_guard (pause, clock offset, allow-list, hourly cap -> auto-pause)
-  5. reserve (commit) -> send -> mark sent, task 'Ready - Notified', audit events
+Checks for each ready task are made by engine.outbound_guard.OutboundGuard (one class
+for every send): existing notification (never again), global pause, ALLOWLIST_EMAILS
+(otherwise 'skipped', logged once, may upgrade later), and for real providers DRY_RUN
+(one stored 'dry_run' copy per key, task unchanged), clock offset and the hourly cap
+(circuit breaker -> auto-pause). Then reserve (commit) -> send -> mark sent, task
+'Ready - Notified', audit events.
 
 WHY reserve before sending: if the process dies after the provider accepted
 the mail but before we recorded it, a restart finds the 'reserved' row and does
@@ -21,12 +20,12 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, timedelta
+from datetime import UTC
 from functools import cache
 from pathlib import Path
 from string import Template
 
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -35,7 +34,6 @@ from cutover.adapters.mail_mock import AGENT_ADDRESS, new_message_id
 from cutover.clock import Clock
 from cutover.config import Settings
 from cutover.db import (
-    ChatPost,
     Message,
     Notification,
     Person,
@@ -43,21 +41,20 @@ from cutover.db import (
     TaskDep,
     is_paused,
     record_event,
-    set_paused,
     to_naive_utc,
     utcnow_naive,
 )
 from cutover.engine import reply_emails
 from cutover.engine.readiness import evaluate
 from cutover.redact import safe_error
-from cutover.engine.outbound_guard import check_at_send, clock_offset
-from cutover.engine.send_guard import check_real_send, is_allowlisted
+from cutover.engine.outbound_guard import OutboundGuard, Verdict
 from cutover.engine.status import NOT_STARTED, READY_NOTIFIED, is_status
 from cutover.engine.task_repo import load_task_views
 
 log = logging.getLogger("cutover.notifier")
 
 KIND_READY = "ready"
+KIND_MAILBOX_TEST = "mailbox_test"  # tools/test_mailbox (Phase 3b)
 AGENT = "agent"
 TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "templates"
 
@@ -217,32 +214,26 @@ def prepare_notification(s: Session, provider: MailProvider, settings: Settings,
     render is only called when an email is actually needed.
     """
     n = find_notification(s, key)
-    if n is not None and n.state in FINAL_STATES:
+    guard = OutboundGuard(settings, clock)
+    d = guard.check_reserve(s, is_real=provider.is_real, recipient=key.recipient,
+                            existing_state=n.state if n is not None else None)
+    if d.verdict == Verdict.DUPLICATE:
         return None
-
-    if not key.recipient:
-        _skip(s, n, key, "no recipient address (for the Cutover Manager: set CUTOVER_MANAGER_EMAIL)", sim, report)
+    if d.verdict == Verdict.PAUSED:
+        report.paused = True
         return None
-    if not is_allowlisted(key.recipient, settings):
-        _skip(s, n, key, "recipient not in ALLOWLIST_EMAILS; not sent", sim, report)
+    if d.verdict == Verdict.DRY_RUN:
+        if n is None or n.state != DRY_RUN:
+            _dry_run(s, n, key, provider, render(), sim, report)
         return None
-
-    if provider.is_real:
-        if settings.dry_run:
-            if n is None or n.state != DRY_RUN:
-                _dry_run(s, n, key, provider, render(), sim, report)
-            return None
-        decision = check_real_send(key.recipient, settings=settings, paused=False,
-                                   clock_offset=clock_offset(clock), sent_last_hour=_sent_last_hour(s, provider))
-        if decision.auto_pause:
-            set_paused(s, True, actor=AGENT, reason=decision.reason, sim_utc=sim)
-            log.warning("auto-paused", extra={"fields": {"event": "auto_pause", "reason": decision.reason}})
-            report.auto_paused = True
-            return None
-        if not decision.allowed:
-            _skip(s, n, key, decision.reason, sim, report)
-            return None
-
+    if d.verdict == Verdict.TRIP:
+        guard.trip(s, d.reason, actor=AGENT, sim_utc=sim)
+        log.warning("circuit breaker tripped", extra={"fields": {"event": "auto_pause", "reason": d.reason}})
+        report.auto_paused = True
+        return None
+    if d.verdict == Verdict.SKIP:
+        _skip(s, n, key, d.reason, sim, report)
+        return None
     return _reserve(s, n, key, provider).id
 
 
@@ -272,15 +263,13 @@ def resend_notification(engine: Engine, provider: MailProvider, settings: Settin
             raise KeyError(notification_id)
         if n.state not in RESENDABLE:
             raise ValueError(f"only reserved or failed notifications can be resent (this one is '{n.state}')")
-        if is_paused(s):
+        # Resend deliberately bypasses only the idempotency rule (existing_state=None): the
+        # Cutover Manager decided to send this row again. Every other rule still applies.
+        d = OutboundGuard(settings, clock).check_reserve(s, is_real=provider.is_real, recipient=n.recipient)
+        if d.verdict == Verdict.PAUSED:
             raise ValueError("the agent is paused; resume before resending")
-        if not is_allowlisted(n.recipient, settings):
-            raise ValueError("recipient not in ALLOWLIST_EMAILS")
-        if provider.is_real:
-            decision = check_real_send(n.recipient, settings=settings, paused=False,
-                                       clock_offset=clock_offset(clock), sent_last_hour=_sent_last_hour(s, provider))
-            if not decision.allowed:
-                raise ValueError(f"refused by send guard: {decision.reason}")
+        if not d.allowed:
+            raise ValueError(f"refused by OutboundGuard: {d.reason}")
         email = render_notification(s, n, settings)
         record_event(s, actor=actor, event_type="notification_resend", sim_utc=sim, entity_type="notification",
                      entity_id=n.task_id, before={"state": n.state, "notification_id": n.id},
@@ -302,6 +291,8 @@ def render_notification(s: Session, n: Notification, settings: Settings) -> Outb
 
     if n.kind in FOLLOWUP_KINDS:  # incl. workstream_lead_escalation / leadership_escalation (FR-11)
         return followup_emails.render_for_notification(s, n, settings)
+    if n.kind == KIND_MAILBOX_TEST:
+        raise ValueError("mailbox self-test emails are not resent; run tools/test_mailbox again")
     if n.kind == "dashboard_digest":  # FR-13: the stored point-in-time report
         from cutover.engine import dashboard_email
 
@@ -331,8 +322,8 @@ def deliver(engine: Engine, provider: MailProvider, clock: Clock, n_id: int, ema
     sim = to_naive_utc(clock.now())
     with Session(engine) as s, s.begin():  # OutboundGuard: last check right before the provider call
         n = s.get(Notification, n_id)
-        refused = (check_at_send(s, is_real=provider.is_real, recipients=[n.recipient], settings=settings,
-                                 clock=clock) if n is not None else "notification row missing")
+        refused = (OutboundGuard(settings, clock).check_at_send(s, is_real=provider.is_real, recipients=[n.recipient])
+                   if n is not None else "notification row missing")
         if refused is not None and n is not None:
             n.state, n.reason, n.updated_utc = SKIPPED, f"not sent: {refused}", utcnow_naive()
             record_event(s, actor=actor, event_type="notification_skipped", sim_utc=sim, entity_type="notification",
@@ -423,30 +414,3 @@ def _message_copy(email: OutboundEmail, provider: MailProvider, mid: str, sim, *
     return Message(direction="out", provider=provider.name, message_id=mid, in_reply_to=email.in_reply_to,
                    from_addr=AGENT_ADDRESS, to_addr=email.to, subject=email.subject, body=email.body,
                    task_id=email.task_id, auto_submitted=True, dry_run=dry_run, real_utc=utcnow_naive(), sim_utc=sim)
-
-
-
-
-def _sent_last_hour(s: Session, provider: MailProvider) -> int:
-    """Real outbound in the last REAL hour: this provider's emails plus real chat posts (FR-14).
-
-    One MAX_OUTBOUND_PER_HOUR budget for everything that reaches real people. Reserved
-    (in-flight) rows count too: a step or digest for several recipients reserves them all
-    before the first is delivered, and each must use up the budget.
-    """
-    since = utcnow_naive() - timedelta(hours=1)
-    mails = s.scalar(select(func.count()).select_from(Notification).where(
-        Notification.provider == provider.name, Notification.state.in_((SENT, RESERVED)),
-        Notification.updated_utc >= since)) or 0
-    return mails + real_chats_last_hour(s, since)
-
-
-def real_chats_last_hour(s: Session, since) -> int:  # noqa: ANN001 - naive UTC datetime
-    return s.scalar(select(func.count()).select_from(ChatPost).where(
-        ChatPost.provider != "mock", ChatPost.state.in_((SENT, RESERVED)), ChatPost.updated_utc >= since)) or 0
-
-
-def real_mails_last_hour(s: Session, since) -> int:  # noqa: ANN001 - naive UTC datetime
-    return s.scalar(select(func.count()).select_from(Notification).where(
-        Notification.provider != "mock", Notification.state.in_((SENT, RESERVED)),
-        Notification.updated_utc >= since)) or 0

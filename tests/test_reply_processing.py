@@ -315,6 +315,21 @@ def test_auto_reply_is_ignored(env):
     assert llm.calls == [] and interps(engine)[0].decision == "IGNORE"
 
 
+def test_out_of_office_hands_over_to_backup_once_without_llm(env):
+    """Phase 3b / FR-04: an auto-reply is an UNAVAILABLE signal decided by code."""
+    engine, _, _ = env
+    reply(env, "I am out of office", auto_kind="auto_reply")
+    _, llm = process(env)
+    [i] = interps(engine)
+    assert llm.calls == [] and i.decision == "HANDOVER_BACKUP" and i.intent == "UNAVAILABLE" and i.model is None
+    assert [(n.recipient, n.state) for n in notes(engine, "backup_handover")] == [(T2, "sent")]
+    assert task(engine, "A").status == READY_NOTIFIED
+    # The responder answers the next reminder too: the backup is not emailed again.
+    reply(env, "I am out of office", auto_kind="auto_reply")
+    process(env)
+    assert interps(engine)[-1].decision == "NO_ACTION" and len(notes(engine, "backup_handover")) == 1
+
+
 def test_pause_stops_reply_processing_until_resumed(env):
     engine, clock, _ = env
     reply(env, "DONE")

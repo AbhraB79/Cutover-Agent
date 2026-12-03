@@ -96,13 +96,17 @@ src/cutover/
     forecast_alert.py # one audit event when the forecast slip crosses/clears the threshold
     overdue_chat.py  # FR-14 group chat per task+episode when > TEAMS_CHAT_OVERDUE_MIN overdue
     dashboard_email.py # FR-13 digest every DASHBOARD_EMAIL_INTERVAL_MIN (one per clock-aligned slot)
-    outbound_guard.py # check_at_send(): last check before ANY provider call (pause, allow-list, DRY_RUN)
+    outbound_guard.py # OutboundGuard: ALL send rules (idempotency, pause, allow-list, DRY_RUN, clock
+                     #   offset, hourly-cap circuit breaker) + check_at_send() before ANY provider call
     plan_watch.py    # re-import the plan when the Excel file changes (ignores own write-backs)
     access.py        # roles + visible_task_ids(): THE access gate for dashboard and chat
     queries.py       # read-only snapshot shared by dashboard and chatbot (FR-10/12/13)
     chat.py          # chatbot: read-only scoped tools, loop, answer check/redaction
   adapters/          # PlanSource, MailProvider, ChatProvider (chat_base/chat_mock), Directory, LLMClient
+    mail_imap_smtp.py # real mailbox (MAIL_PROVIDER=imap_smtp): SMTP send, read-only IMAP_FOLDER, cursor
+    mail_parse.py    # pure: Authentication-Results, auto-reply detection, body cleaning (4000 cap)
   tools/             # CLIs: simulate_reply, eval_replies (real model, run manually),
-                     #   backup_db (online backup/restore), healthcheck (docker health)
+                     #   backup_db (online backup/restore), healthcheck (docker health),
+                     #   test_mailbox (one real email to MAIL_USER and back, PASS/FAIL)
 tests/               # pytest; engine code test-first; fixtures/replies.json = labelled replies
 ```

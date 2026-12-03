@@ -34,12 +34,22 @@ from cutover.adapters.mail_base import InboundEmail, MailProvider, OutboundEmail
 from cutover.adapters.plan_base import PlanSource
 from cutover.clock import Clock
 from cutover.config import Settings
-from cutover.db import Interpretation, Message, Task, is_paused, record_event, to_naive_utc, utcnow_naive
+from cutover.adapters.mail_parse import AUTO_REPLY
+from cutover.db import (
+    Interpretation,
+    Message,
+    Notification,
+    Task,
+    is_paused,
+    record_event,
+    to_naive_utc,
+    utcnow_naive,
+)
 from cutover.engine import reply_emails
 from cutover.engine.interpreter import ClassifierResult, evidence_ok
 from cutover.engine.plan_sync import sync_task_to_plan
 from cutover.engine.notifier import NoteKey, NotifyReport, deliver, notify_ready, prepare_notification
-from cutover.engine.send_guard import is_allowlisted
+from cutover.engine.outbound_guard import is_allowlisted
 from cutover.engine.status import (
     BLOCKED,
     COMPLETED,
@@ -77,6 +87,7 @@ class ReplyIn:
     body: str
     tag_task_id: str | None
     auto_submitted: bool = False
+    auto_kind: str | None = None  # 'auto_reply' = out-of-office (Phase 3b)
     spf: str | None = None
     dkim: str | None = None
 
@@ -88,6 +99,7 @@ class TaskSnap:
     status: str
     primary_email: str | None
     backup_email: str | None
+    backup_already_asked: bool = False  # a backup email for this task was already sent / queued
 
 
 @dataclass(frozen=True)
@@ -96,6 +108,7 @@ class Decision:
     reason: str
     result: ClassifierResult | None = None  # None = LLM not called
     evidence_ok: bool | None = None
+    intent: str | None = None  # set by code when the LLM was not asked (out-of-office auto-reply)
 
 
 def _lower(value: str | None) -> str:
@@ -109,7 +122,10 @@ def decide(msg: ReplyIn, task: TaskSnap | None, settings: Settings,
     manager = _lower(settings.cutover_manager_email)
 
     # 1-2. Never answer automatic mail; only allow-listed senders are processed (rule 8).
+    # An out-of-office auto-reply is a fact about the assignee, handled by code (FR-04).
     if msg.auto_submitted:
+        if msg.auto_kind == AUTO_REPLY:
+            return _out_of_office(sender, task, settings)
         return Decision(Action.IGNORE, "automatic message (Auto-Submitted); never answered")
     if not is_allowlisted(sender, settings):
         return Decision(Action.IGNORE, f"sender {sender} is not in ALLOWLIST_EMAILS; not processed")
@@ -182,6 +198,33 @@ def decide(msg: ReplyIn, task: TaskSnap | None, settings: Settings,
     return Decision(Action.HOLD, "reply is unclear", result, ev)
 
 
+def _out_of_office(sender: str, task: TaskSnap | None, settings: Settings) -> Decision:
+    """FR-04 from an auto-reply: an UNAVAILABLE signal decided by code. The LLM never sees
+    automatic mail, and nobody is ever answered: only the backup / manager are emailed."""
+    unavailable = "UNAVAILABLE"
+    if not is_allowlisted(sender, settings):
+        return Decision(Action.IGNORE, f"automatic reply from {sender} (not in ALLOWLIST_EMAILS); not processed")
+    if task is None:
+        return Decision(Action.IGNORE, "out-of-office auto-reply without a known task; never answered")
+    status = canonical(task.status)
+    if status not in ACTIONABLE:
+        return Decision(Action.NO_ACTION, f"out-of-office auto-reply; task is '{task.status}', nothing to do",
+                        intent=unavailable)
+    primary, backup = _lower(task.primary_email), _lower(task.backup_email)
+    if sender == primary:
+        if not backup or backup == primary:
+            return Decision(Action.HOLD, "out-of-office auto-reply from the primary assignee and the task has no "
+                                         "(other) backup email", intent=unavailable)
+        if task.backup_already_asked:
+            return Decision(Action.NO_ACTION, "out-of-office auto-reply from the primary assignee; the backup was "
+                                              "already asked", intent=unavailable)
+        return Decision(Action.HANDOVER_BACKUP, "out-of-office auto-reply from the primary assignee; backup asked "
+                                                "to take over (FR-04)", intent=unavailable)
+    if sender == backup:
+        return Decision(Action.HOLD, "out-of-office auto-reply from the backup assignee", intent=unavailable)
+    return Decision(Action.IGNORE, f"automatic reply from {sender}, who is not an assignee of {task.task_id}")
+
+
 # --- applying decisions -------------------------------------------------------------
 
 
@@ -236,18 +279,23 @@ def _store_inbound(engine: Engine, emails: list[InboundEmail]) -> None:
                 continue
             s.add(Message(direction="in", provider="imported", message_id=e.message_id, in_reply_to=e.in_reply_to,
                           from_addr=e.from_addr.strip().lower(), to_addr=e.to_addr, subject=e.subject, body=e.body,
-                          task_id=e.task_id, auto_submitted=e.auto_submitted, spf=e.spf, dkim=e.dkim,
+                          task_id=e.task_id, auto_submitted=e.auto_submitted, auto_kind=e.auto_kind,
+                          spf=e.spf, dkim=e.dkim,
                           fetched=True, real_utc=e.received, sim_utc=e.received))
 
 
 def _snapshot(s: Session, msg: Message) -> tuple[ReplyIn, TaskSnap | None]:
     reply = ReplyIn(sender=msg.from_addr, subject=msg.subject, body=msg.body, tag_task_id=msg.task_id,
-                    auto_submitted=msg.auto_submitted, spf=msg.spf, dkim=msg.dkim)
+                    auto_submitted=msg.auto_submitted, auto_kind=msg.auto_kind, spf=msg.spf, dkim=msg.dkim)
     task = s.get(Task, msg.task_id) if msg.task_id else None
     if task is None or task.removed:
         return reply, None
+    asked = s.scalar(select(Notification.id).where(
+        Notification.task_id == task.task_id, Notification.kind.in_(_BACKUP_KINDS),
+        Notification.state.in_(("sent", "reserved", "dry_run"))).limit(1)) is not None
     return reply, TaskSnap(task_id=task.task_id, name=task.name, status=task.status,
-                           primary_email=task.primary_email, backup_email=task.backup_email)
+                           primary_email=task.primary_email, backup_email=task.backup_email,
+                           backup_already_asked=asked)
 
 
 def _process_one(engine: Engine, mailer: MailProvider, llm: LLMClient, settings: Settings, clock: Clock,
@@ -303,6 +351,8 @@ def _process_one(engine: Engine, mailer: MailProvider, llm: LLMClient, settings:
     return decision.action
 
 
+# Emails that already asked the backup to take over: reply-driven handover and the FR-04 ladder step.
+_BACKUP_KINDS = (reply_emails.KIND_BACKUP, "backup_escalation")
 _STATUS_ACTIONS = {Action.COMPLETE, Action.BLOCK, Action.HOLD, Action.PROGRESS}
 
 
@@ -311,8 +361,8 @@ def _interpretation(s: Session, msg: Message, snap: TaskSnap | None, d: Decision
     c = r.classification if r else None
     interp = Interpretation(
         message_id=msg.message_id, task_id=snap.task_id if snap else msg.task_id, sender=msg.from_addr,
-        intent=c.intent if c else None, confidence=c.confidence if c else None,
-        summary=c.summary if c else None, evidence_quote=c.evidence_quote if c else None,
+        intent=c.intent if c else d.intent, confidence=c.confidence if c else None,
+        summary=c.summary if c else ("out-of-office auto-reply (not read by the LLM)" if d.intent else None), evidence_quote=c.evidence_quote if c else None,
         issue_description=c.issue_description if c else None,
         suggested_support_team=c.suggested_support_team if c else None,
         available_from=c.available_from if c else None, evidence_ok=d.evidence_ok,

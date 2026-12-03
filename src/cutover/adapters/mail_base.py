@@ -54,6 +54,7 @@ class InboundEmail:
     task_id: str | None = None  # from the [CUT:<ID>] tag
     in_reply_to: str | None = None
     auto_submitted: bool = False
+    auto_kind: str | None = None  # 'auto_reply' (out-of-office) / 'auto_generated'; None = a person
     spf: str | None = None  # filled by real providers (golden rule 8)
     dkim: str | None = None
 
