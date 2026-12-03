@@ -494,7 +494,18 @@ def _parse_task(
 
     assigned_to = _text(row.get("assigned_to"))
     backup = _text(row.get("backup"))
-    primary_email = _email(row.get("primary_email"), "Primary Email", warn, task_id) or people_by_name.get(_norm_name(assigned_to))
+    primary_email = _email(row.get("primary_email"), "Primary Email", warn, task_id)
+    if assigned_to and _EMAIL_RE.match(assigned_to):
+        # Planners often type the address into Assigned To. Accept it, but say so.
+        if primary_email:
+            warn("assignee_is_email", f"{task_id}: Assigned To holds an email address ({assigned_to}); "
+                                      f"the Primary Email column ({primary_email}) is used instead")
+        else:
+            primary_email = assigned_to.lower()
+            warn("assignee_is_email", f"{task_id}: Assigned To holds an email address; used as Primary Email "
+                                      f"({primary_email}). Prefer a name in Assigned To and the address in "
+                                      "the Primary Email column")
+    primary_email = primary_email or people_by_name.get(_norm_name(assigned_to))
     backup_email = _email(row.get("backup_email"), "Backup Email", warn, task_id) or people_by_name.get(_norm_name(backup))
     support_email = _email(row.get("support_team_email"), "Support Team Email", warn, task_id)
     if not assigned_to and not primary_email:

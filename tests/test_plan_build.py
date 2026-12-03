@@ -251,3 +251,35 @@ def test_missing_required_columns_is_fatal():
     data = PlanData(source="test", rows=[task(2, "A")], missing_required=["Predecessors"])
     r = build_plan(data, tz=IST, day_hours=24, strict=False)
     assert not r.report.ok and "Predecessors" in r.report.fatal and r.tasks == []
+
+
+# --- Assigned To holding an email address ----------------------------------------
+
+
+def test_assigned_to_email_used_as_primary_email_with_warning():
+    r = build([task(2, "T1", assigned_to=" Tester1@Example.com ")])
+    t = by_id(r)["T1"]
+    assert t.primary_email == "tester1@example.com"
+    w = [x for x in r.report.warnings if x.code == "assignee_is_email"]
+    assert len(w) == 1 and w[0].task_id == "T1" and "Primary Email" in w[0].message
+    assert "missing_assignee" not in codes(r.report.warnings)
+
+
+def test_explicit_primary_email_wins_over_assigned_to_email():
+    r = build([task(2, "T1", assigned_to="a@example.com", primary_email="b@example.com")])
+    assert by_id(r)["T1"].primary_email == "b@example.com"
+    w = [x for x in r.report.warnings if x.code == "assignee_is_email"]
+    assert len(w) == 1 and "b@example.com" in w[0].message
+
+
+def test_assigned_to_name_still_uses_people_lookup():
+    people = [PersonRow(sheet_row=2, email="asha@example.com", name="Asha")]
+    r = build([task(2, "T1", assigned_to="Asha")], people=people)
+    assert by_id(r)["T1"].primary_email == "asha@example.com"
+    assert "assignee_is_email" not in codes(r.report.warnings)
+
+
+def test_assigned_to_malformed_email_is_just_a_name():
+    r = build([task(2, "T1", assigned_to="someone@")])
+    assert by_id(r)["T1"].primary_email is None
+    assert "assignee_is_email" not in codes(r.report.warnings)

@@ -1,0 +1,28 @@
+Hello $assignee,
+
+Cutover task $task_id is ready for you to start: all its predecessors are
+completed and its planned start has been reached.
+
+  Task ID:        $task_id
+  Task name:      $task_name
+  System:         $system
+  Cutover phase:  $phase
+  Stream:         $stream
+  Planned start:  $planned_start
+  Planned end:    $planned_end
+
+Predecessors completed:
+$predecessors
+
+Comments:
+  $comments
+
+HOW TO REPLY
+  * Reply to this email and keep $tag in the subject line.
+  * One task per email: do not report on several tasks in one reply.
+  * Reply DONE when the task is finished.
+  * Reply BLOCKED followed by a short description of the problem if you cannot continue.
+  * Reply UNAVAILABLE if you cannot take this task, so it can be reassigned.
+
+This message was sent automatically by the SAP Cutover Agent. Replies are read
+by the agent and checked by the Cutover Manager.

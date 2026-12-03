@@ -55,3 +55,12 @@ def write_plan(
     wb.save(path)
     return path
 
+
+class FixedClock:
+    """A Clock that returns a settable time (tests move it explicitly)."""
+
+    def __init__(self, dt):
+        self.dt = dt
+
+    def now(self):
+        return self.dt

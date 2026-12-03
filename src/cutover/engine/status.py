@@ -12,8 +12,11 @@ IN_PROGRESS = "In Progress"
 COMPLETED = "Completed"
 BLOCKED = "Blocked"
 ON_HOLD_MANAGER = "On Hold - Manager"
+READY_NOTIFIED = "Ready - Notified"  # FR-03: assignee emailed, waiting for a reply
 
-ALL_STATUSES: tuple[str, ...] = (NOT_STARTED, IN_PROGRESS, COMPLETED, BLOCKED, ON_HOLD_MANAGER)
+ALL_STATUSES: tuple[str, ...] = (
+    NOT_STARTED, READY_NOTIFIED, IN_PROGRESS, COMPLETED, BLOCKED, ON_HOLD_MANAGER,
+)
 
 
 def _norm(value: str | None) -> str:

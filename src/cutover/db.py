@@ -24,6 +24,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     create_engine,
     event,
     select,
@@ -157,6 +158,59 @@ class Event(Base):
     before_json: Mapped[str | None] = mapped_column(Text)
     after_json: Mapped[str | None] = mapped_column(Text)
     reason: Mapped[str | None] = mapped_column(Text)
+
+
+class Message(Base):
+    """Every email in or out (mock mailbox, and a local copy for real providers).
+
+    Body text is UNTRUSTED data (golden rule 3): store and display it, never execute it.
+    """
+
+    __tablename__ = "messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    direction: Mapped[str] = mapped_column(String(3), index=True)  # "in" | "out"
+    provider: Mapped[str] = mapped_column(String(20))
+    message_id: Mapped[str] = mapped_column(String(255), unique=True)
+    in_reply_to: Mapped[str | None] = mapped_column(String(255))
+    from_addr: Mapped[str] = mapped_column(String(320), index=True)
+    to_addr: Mapped[str | None] = mapped_column(String(320), index=True)
+    subject: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    task_id: Mapped[str | None] = mapped_column(String(64), index=True)  # from the [CUT:] tag
+    auto_submitted: Mapped[bool] = mapped_column(Boolean, default=False)
+    spf: Mapped[str | None] = mapped_column(String(20))
+    dkim: Mapped[str | None] = mapped_column(String(20))
+    dry_run: Mapped[bool] = mapped_column(Boolean, default=False)  # stored, never delivered
+    fetched: Mapped[bool] = mapped_column(Boolean, default=False)  # inbound handed to the agent
+    real_utc: Mapped[datetime] = mapped_column(DateTime, index=True)
+    sim_utc: Mapped[datetime] = mapped_column(DateTime)
+
+
+class Notification(Base):
+    """One row per intended notification. The unique key is what makes sending
+    idempotent (golden rule 5): a second loop or a restart finds the row and stops.
+
+    state: reserved (committed BEFORE sending) -> sent | failed;
+           skipped (not allow-listed / guard refused) and dry_run may later upgrade.
+    A row left 'reserved' means the agent stopped mid-send: it is never resent
+    automatically (at-most-once); the Cutover Manager can Resend from the inbox.
+    """
+
+    __tablename__ = "notifications"
+    __table_args__ = (UniqueConstraint("task_id", "kind", "recipient", "sequence", name="uq_notification_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.task_id"), index=True)
+    kind: Mapped[str] = mapped_column(String(30))  # "ready" now; reminders/escalations later
+    recipient: Mapped[str] = mapped_column(String(320))
+    sequence: Mapped[int] = mapped_column(Integer, default=1)
+    state: Mapped[str] = mapped_column(String(20), index=True)
+    reason: Mapped[str | None] = mapped_column(Text)
+    provider: Mapped[str | None] = mapped_column(String(20))
+    message_id: Mapped[str | None] = mapped_column(String(255))  # provider id once sent / dry-run copy
+    created_utc: Mapped[datetime] = mapped_column(DateTime)
+    updated_utc: Mapped[datetime] = mapped_column(DateTime)
 
 
 _APPEND_ONLY_TRIGGERS = (
