@@ -13,5 +13,6 @@ st.set_page_config(page_title="Cutover Agent", layout="wide")
 nav = st.navigation([
     st.Page("views/status.py", title="Status", icon=":material/monitor_heart:", default=True),
     st.Page("views/plan.py", title="Plan & Validation", icon=":material/fact_check:"),
+    st.Page("views/readiness.py", title="Readiness", icon=":material/play_circle:"),
 ])
 nav.run()

@@ -13,7 +13,7 @@ The whole import is one transaction: all of it lands, or none of it.
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Engine, delete, select
@@ -22,7 +22,17 @@ from sqlalchemy.orm import Session
 from cutover.adapters.plan_base import PlanSource
 from cutover.clock import Clock
 from cutover.config import Settings
-from cutover.db import Event, Person, PlanImport, SupportTeam, Task, TaskDep, to_naive_utc, utcnow_naive
+from cutover.db import (
+    Person,
+    PlanImport,
+    SupportTeam,
+    Task,
+    TaskDep,
+    record_event,
+    to_json,
+    to_naive_utc,
+    utcnow_naive,
+)
 from cutover.engine.plan_import import ImportReport, ImportResult, ParsedTask, ReportItem, build_plan
 
 # Diffed and audited on re-import. sheet_row/row_no are refreshed silently: inserting
@@ -59,8 +69,8 @@ def persist(s: Session, result: ImportResult, clock: Clock, actor: str) -> None:
 
     if not report.ok:
         _save_report(s, report, stamp)
-        s.add(stamp.event("plan_import_failed", "plan", report.source, None,
-                          {"counts": report.counts}, report.fatal))
+        stamp.event(s, "plan_import_failed", "plan", report.source, None,
+                    {"counts": report.counts}, report.fatal)
         return
 
     existing = {t.task_id: t for t in s.scalars(select(Task))}
@@ -75,8 +85,8 @@ def persist(s: Session, result: ImportResult, clock: Clock, actor: str) -> None:
                 status=parsed.status, percent_complete=parsed.percent_complete, comments=parsed.comments,
                 created_utc=stamp.real, updated_utc=stamp.real,
             ))
-            s.add(stamp.event("task_created", "task", parsed.task_id, None,
-                              {**fields, "status": parsed.status}, "plan import"))
+            stamp.event(s, "task_created", "task", parsed.task_id, None,
+                        {**fields, "status": parsed.status}, "plan import")
             continue
         row.sheet_row, row.row_no = parsed.sheet_row, parsed.row_no
         before = {k: getattr(row, k) for k in PLAN_FIELDS if getattr(row, k) != fields[k]}
@@ -85,14 +95,14 @@ def persist(s: Session, result: ImportResult, clock: Clock, actor: str) -> None:
             for k, v in after.items():
                 setattr(row, k, v)
             row.updated_utc = stamp.real
-            s.add(stamp.event("task_plan_updated", "task", parsed.task_id, before, after, "plan re-import"))
+            stamp.event(s, "task_plan_updated", "task", parsed.task_id, before, after, "plan re-import")
 
     for task_id, row in existing.items():
         if task_id not in seen and not row.removed:
             row.removed = True
             row.updated_utc = stamp.real
-            s.add(stamp.event("task_removed", "task", task_id, {"removed": False}, {"removed": True},
-                              "task no longer in plan"))
+            stamp.event(s, "task_removed", "task", task_id, {"removed": False}, {"removed": True},
+                        "task no longer in plan")
             report.warnings.append(ReportItem("warning", "task_removed_from_plan",
                 f"{task_id} is no longer in the plan; marked removed (kept for audit)", task_id=task_id))
     report.counts["warnings"] = len(report.warnings)
@@ -107,8 +117,8 @@ def persist(s: Session, result: ImportResult, clock: Clock, actor: str) -> None:
     s.add_all(SupportTeam(key=t.key, email=t.email) for t in result.support_teams)
 
     _save_report(s, report, stamp)
-    s.add(stamp.event("plan_imported", "plan", report.source, None, report.counts,
-                      f"strict={report.strict}"))
+    stamp.event(s, "plan_imported", "plan", report.source, None, report.counts,
+                f"strict={report.strict}")
 
 
 def latest_import(s: Session) -> PlanImport | None:
@@ -147,13 +157,7 @@ def _plan_fields(t: ParsedTask) -> dict[str, Any]:
 
 def _save_report(s: Session, report: ImportReport, stamp: _Stamp) -> None:
     s.add(PlanImport(real_utc=stamp.real, source=report.source, actor=stamp.actor, ok=report.ok,
-                     strict=report.strict, report_json=_dumps(report.to_dict())))
-
-
-def _dumps(value: Any) -> str | None:
-    if value is None:
-        return None
-    return json.dumps(value, default=lambda o: o.isoformat() if isinstance(o, date | datetime) else str(o))
+                     strict=report.strict, report_json=to_json(report.to_dict())))
 
 
 class _Stamp:
@@ -162,8 +166,7 @@ class _Stamp:
     def __init__(self, real: datetime, sim: datetime, actor: str) -> None:
         self.real, self.sim, self.actor = real, sim, actor
 
-    def event(self, event_type: str, entity_type: str, entity_id: str | None,
-              before: Any, after: Any, reason: str | None) -> Event:
-        return Event(real_utc=self.real, sim_utc=self.sim, actor=self.actor, event_type=event_type,
-                     entity_type=entity_type, entity_id=entity_id, before_json=_dumps(before),
-                     after_json=_dumps(after), reason=reason)
+    def event(self, s: Session, event_type: str, entity_type: str, entity_id: str | None,
+              before: Any, after: Any, reason: str | None) -> None:
+        record_event(s, actor=self.actor, event_type=event_type, sim_utc=self.sim, real_utc=self.real,
+                     entity_type=entity_type, entity_id=entity_id, before=before, after=after, reason=reason)

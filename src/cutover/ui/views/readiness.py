@@ -1,0 +1,186 @@
+"""Readiness page (FR-02): what may start now, what waits and why, what is overdue.
+
+Includes the Cutover Manager controls needed to see readiness move:
+time travel (SimulatedClock), global pause, and a minimal status override.
+Every control writes an audit event. Nothing here sends anything (FR-03 later).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pandas as pd
+import streamlit as st
+from sqlalchemy.orm import Session
+
+from cutover.clock import SimulatedClock
+from cutover.config import get_settings
+from cutover.db import is_paused, record_event, set_paused, to_naive_utc
+from cutover.engine.readiness import ReadinessResult, TaskView, evaluate
+from cutover.engine.status import ALL_STATUSES
+from cutover.engine.task_repo import load_task_views, set_task_status
+from cutover.ui.common import get_engine
+
+ACTOR = "ui"  # no login yet; becomes the authenticated Cutover Manager later
+
+settings = get_settings()
+engine = get_engine()
+tz = settings.tz
+clock = SimulatedClock(engine, tz)
+
+st.title("Readiness")
+header = st.container()  # filled at the end, after any control changed the state
+
+
+def _fmt(dt: datetime | None) -> str:
+    return dt.astimezone(tz).strftime("%Y-%m-%d %H:%M") if dt else ""
+
+
+def _flash(kind: str, msg: str) -> None:
+    """Show msg after a rerun. WHY rerun: widgets drawn above the action (e.g. the
+    Pause/Resume label) would otherwise show the old state until the next click."""
+    st.session_state["readiness_flash"] = (kind, msg)
+    st.rerun()
+
+
+def _clock_event(event_type: str, before, after, reason: str) -> None:
+    with Session(engine) as s, s.begin():
+        record_event(s, actor=ACTOR, event_type=event_type, sim_utc=to_naive_utc(clock.now()),
+                     entity_type="control", entity_id="clock",
+                     before={"offset_seconds": before.total_seconds()},
+                     after={"offset_seconds": after.total_seconds()}, reason=reason)
+
+
+def _advance(delta: timedelta, reason: str) -> None:
+    before = clock.offset()
+    after = clock.advance(delta)
+    _clock_event("clock_advanced", before, after, reason)
+    _flash("info", f"Simulated time moved forward by {delta}.")
+
+
+# --- time travel --------------------------------------------------------------
+
+with st.expander("Time travel (simulated clock)", expanded=True):
+    st.caption("Moves the agent's clock forward only. Real email sending stays blocked while the offset is not zero.")
+    b1, b2, b3, b4 = st.columns(4)
+    if b1.button("+15 min"):
+        _advance(timedelta(minutes=15), "+15 min")
+    if b2.button("+1 hour"):
+        _advance(timedelta(hours=1), "+1 hour")
+    if b3.button("+1 day"):
+        _advance(timedelta(days=1), "+1 day")
+    if b4.button("Reset to real time"):
+        before = clock.offset()
+        _clock_event("clock_reset", before, clock.reset(), "reset to real time")
+        _flash("info", "Clock reset to real time.")
+
+    now_local = clock.now()
+    j1, j2, j3 = st.columns([2, 2, 1])
+    jump_date = j1.date_input("Jump to date", value=now_local.date())
+    jump_time = j2.time_input("Jump to time", value=now_local.time().replace(second=0, microsecond=0),
+                              step=timedelta(minutes=15))
+    if j3.button("Jump"):
+        target = datetime.combine(jump_date, jump_time, tzinfo=tz)
+        delta = target - clock.now()
+        if delta < timedelta(0):
+            _flash("warning", "That time is in the simulated past. Reset to real time first, then jump.")
+        else:
+            _advance(delta, f"jump to {target.isoformat()}")
+
+# --- pause --------------------------------------------------------------------
+
+with Session(engine) as s:
+    paused = is_paused(s)
+
+with st.expander("Global pause", expanded=paused):
+    st.caption("While paused, no task is READY: tasks that could start are listed as 'held by pause'.")
+    p1, p2 = st.columns([4, 1])
+    pause_reason = p1.text_input("Reason (required)", key="pause_reason")
+    if p2.button("Resume agent" if paused else "Pause agent", type="primary" if not paused else "secondary"):
+        try:
+            with Session(engine) as s, s.begin():
+                set_paused(s, not paused, actor=ACTOR, reason=pause_reason, sim_utc=to_naive_utc(clock.now()))
+            _flash("info", "Resumed." if paused else "Agent paused.")
+        except ValueError as exc:
+            _flash("warning", str(exc))
+
+# --- status override ------------------------------------------------------------
+
+with Session(engine) as s:
+    task_views = load_task_views(s, tz)
+
+with st.expander("Status override (Cutover Manager)"):
+    if not task_views:
+        st.info("No tasks. Import the plan on the Plan & Validation page.")
+    else:
+        with st.form("override", clear_on_submit=True):
+            o1, o2 = st.columns([3, 2])
+            pick = o1.selectbox("Task", list(task_views),
+                                format_func=lambda i: f"{i} — {task_views[i].name} [{task_views[i].status}]")
+            new_status = o2.selectbox("New status", ALL_STATUSES)
+            reason = st.text_input("Reason (required)")
+            if st.form_submit_button("Save status"):
+                try:
+                    with Session(engine) as s, s.begin():
+                        rel = set_task_status(s, pick, new_status, reason, actor=ACTOR, clock=clock)
+                    released = [t.task_id for t in rel.ready + rel.unassigned_ready]
+                    msg = f"{pick} set to {new_status}."
+                    if released:
+                        msg += " Released successors: " + ", ".join(released)
+                    _flash("success", msg)
+                except (ValueError, KeyError) as exc:
+                    _flash("warning", f"Not saved: {exc}")
+
+# --- evaluation -----------------------------------------------------------------
+
+now = clock.now()
+result: ReadinessResult = evaluate(task_views, now, paused)
+
+with header:
+    offset = clock.offset()
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Simulated now", now.strftime("%Y-%m-%d %H:%M"), help=settings.timezone)
+    c2.metric("Clock offset", f"+{offset}" if offset else "0 (real time)")
+    c3.metric("Global pause", "ON" if paused else "off")
+    if paused:
+        st.error("Global pause is ON: no task is ready and no outbound action will be taken.")
+    if "readiness_flash" in st.session_state:
+        kind, msg = st.session_state.pop("readiness_flash")
+        getattr(st, kind)(msg)
+
+m = st.columns(5)
+for col, (label, items) in zip(m, [
+    ("Ready", result.ready), ("Unassigned ready", result.unassigned_ready),
+    ("Held by pause", result.held_by_pause), ("Waiting", result.waiting), ("Overdue", result.overdue),
+], strict=True):
+    col.metric(label, len(items))
+
+
+def _task_df(items: list[TaskView]) -> pd.DataFrame:
+    return pd.DataFrame([{"Task ID": t.task_id, "Task Name": t.name, "Primary Email": t.primary_email,
+                          "Planned start": _fmt(t.planned_start), "Planned end": _fmt(t.planned_end)}
+                         for t in items])
+
+
+tabs = st.tabs(["Ready", "Unassigned ready", "Held by pause", "Waiting", "Overdue"])
+with tabs[0]:
+    st.caption("Would be emailed by FR-03 (not implemented yet: nothing is sent).")
+    st.dataframe(_task_df(result.ready), hide_index=True, width="stretch")
+with tabs[1]:
+    st.caption("Could start, but have no primary email. The Cutover Manager must assign someone.")
+    st.dataframe(_task_df(result.unassigned_ready), hide_index=True, width="stretch")
+with tabs[2]:
+    st.dataframe(_task_df(result.held_by_pause), hide_index=True, width="stretch")
+with tabs[3]:
+    st.dataframe(pd.DataFrame([{
+        "Task ID": w.task_id, "Task Name": w.name,
+        "Blocking predecessors": ", ".join(f"{b.task_id} ({b.status or 'not in plan'})" for b in w.blockers),
+        "Starts at": _fmt(w.starts_at), "Why waiting": "; ".join(w.reasons),
+    } for w in result.waiting]), hide_index=True, width="stretch")
+with tabs[4]:
+    st.dataframe(pd.DataFrame([{
+        "Task ID": o.task_id, "Task Name": o.name, "Status": o.status, "Planned end": _fmt(o.planned_end),
+        "Minutes late": o.minutes_late,
+    } for o in result.overdue]), hide_index=True, width="stretch")
+
+st.caption(f"Evaluated at {now.astimezone(UTC):%Y-%m-%d %H:%M} UTC · {len(task_views)} tasks")

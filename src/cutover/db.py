@@ -10,8 +10,10 @@ convert to TIMEZONE only for display.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -226,3 +228,58 @@ def set_state(session: Session, key: str, value: str) -> None:
     else:
         row.value = value
         row.updated_utc = utcnow_naive()
+
+
+# --- audit -------------------------------------------------------------------
+
+
+def to_json(value: Any) -> str | None:
+    """JSON for event payloads; datetimes as ISO strings."""
+    if value is None:
+        return None
+    return json.dumps(value, default=lambda o: o.isoformat() if isinstance(o, date | datetime) else str(o))
+
+
+def record_event(
+    session: Session,
+    *,
+    actor: str,
+    event_type: str,
+    sim_utc: datetime,
+    entity_type: str | None = None,
+    entity_id: str | None = None,
+    before: Any = None,
+    after: Any = None,
+    reason: str | None = None,
+    real_utc: datetime | None = None,
+) -> Event:
+    """Append one audit event (caller commits). sim_utc = simulated time, naive UTC."""
+    ev = Event(real_utc=real_utc or utcnow_naive(), sim_utc=sim_utc, actor=actor, event_type=event_type,
+               entity_type=entity_type, entity_id=entity_id, before_json=to_json(before),
+               after_json=to_json(after), reason=reason)
+    session.add(ev)
+    return ev
+
+
+# --- global pause flag (golden rule 4) ---------------------------------------
+
+PAUSED_KEY = "paused"
+
+
+def is_paused(session: Session) -> bool:
+    """Absent key = not paused."""
+    return get_state(session, PAUSED_KEY, "false") == "true"
+
+
+def set_paused(session: Session, paused: bool, *, actor: str, reason: str, sim_utc: datetime) -> bool:
+    """Set the pause flag with an audit event; returns True if it changed. Caller commits."""
+    if not reason or not reason.strip():
+        raise ValueError("a reason is required to pause or resume")
+    before = is_paused(session)
+    if before == paused:
+        return False
+    set_state(session, PAUSED_KEY, "true" if paused else "false")
+    record_event(session, actor=actor, event_type="pause_on" if paused else "pause_off", sim_utc=sim_utc,
+                 entity_type="control", entity_id=PAUSED_KEY, before={"paused": before},
+                 after={"paused": paused}, reason=reason.strip())
+    return True
