@@ -221,3 +221,16 @@ def test_failed_escalation_above_backup_can_be_resent(env, kind, to):
                         reason="mail server back")
     [m] = mails(engine, to, "A")
     assert "ESCALATION" in m.subject
+
+
+def test_hourly_cap_counts_recipients_of_one_step(env):
+    """Regression: a step to several people reserved them all before delivering any, so
+    the cap only counted already-sent rows and let the whole batch through."""
+    engine, _, _ = env
+    for when in (at(10, 20), at(10, 50), at(11, 20), at(11, 50)):
+        run(env, when)  # mock: no cap
+    fake = FakeRealProvider()
+    run(env, at(12, 20), settings(dry_run=False, max_outbound_per_hour=1), mailer=fake)
+    assert len(fake.sent) == 1  # manager step has two recipients (MGR, CM2)
+    with Session(engine) as s:
+        assert is_paused(s)

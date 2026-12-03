@@ -35,6 +35,7 @@ from cutover.adapters.mail_mock import AGENT_ADDRESS, new_message_id
 from cutover.clock import Clock
 from cutover.config import Settings
 from cutover.db import (
+    ChatPost,
     Message,
     Notification,
     Person,
@@ -299,6 +300,10 @@ def render_notification(s: Session, n: Notification, settings: Settings) -> Outb
 
     if n.kind in FOLLOWUP_KINDS:  # incl. workstream_lead_escalation / leadership_escalation (FR-11)
         return followup_emails.render_for_notification(s, n, settings)
+    if n.kind == "dashboard_digest":  # FR-13: the stored point-in-time report
+        from cutover.engine import dashboard_email
+
+        return dashboard_email.render_for_notification(s, n)
     return reply_emails.render_for_notification(s, n, settings)
 
 
@@ -410,6 +415,25 @@ def _offset(clock: Clock) -> timedelta:
 
 
 def _sent_last_hour(s: Session, provider: MailProvider) -> int:
+    """Real outbound in the last REAL hour: this provider's emails plus real chat posts (FR-14).
+
+    One MAX_OUTBOUND_PER_HOUR budget for everything that reaches real people. Reserved
+    (in-flight) rows count too: a step or digest for several recipients reserves them all
+    before the first is delivered, and each must use up the budget.
+    """
     since = utcnow_naive() - timedelta(hours=1)
+    mails = s.scalar(select(func.count()).select_from(Notification).where(
+        Notification.provider == provider.name, Notification.state.in_((SENT, RESERVED)),
+        Notification.updated_utc >= since)) or 0
+    return mails + real_chats_last_hour(s, since)
+
+
+def real_chats_last_hour(s: Session, since) -> int:  # noqa: ANN001 - naive UTC datetime
+    return s.scalar(select(func.count()).select_from(ChatPost).where(
+        ChatPost.provider != "mock", ChatPost.state.in_((SENT, RESERVED)), ChatPost.updated_utc >= since)) or 0
+
+
+def real_mails_last_hour(s: Session, since) -> int:  # noqa: ANN001 - naive UTC datetime
     return s.scalar(select(func.count()).select_from(Notification).where(
-        Notification.provider == provider.name, Notification.state == SENT, Notification.updated_utc >= since)) or 0
+        Notification.provider != "mock", Notification.state.in_((SENT, RESERVED)),
+        Notification.updated_utc >= since)) or 0

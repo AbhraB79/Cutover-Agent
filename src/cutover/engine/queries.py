@@ -310,3 +310,60 @@ def completion_curve(rows: list[TaskRow]) -> dict[str, list[tuple[datetime, int]
     actual = sorted(r.actual_end for r in rows if r.actual_end and r.group == "completed")
     return {"planned": [(t, i + 1) for i, t in enumerate(planned)],
             "actual": [(t, i + 1) for i, t in enumerate(actual)]}
+
+
+# --- FR-14 Simulated Teams (read-only, role-scoped) -----------------------------------------
+
+
+@dataclass(frozen=True)
+class ChatView:
+    chat_id: str
+    task_id: str | None
+    topic: str
+    members: tuple[str, ...]
+    created: datetime  # simulated, aware
+    messages: tuple[tuple[datetime, str], ...]  # (simulated time, body) - body is untrusted text
+
+
+@dataclass(frozen=True)
+class ChatPostView:
+    """The agent's record of one FR-14 chat (incl. skipped / dry-run / failed ones)."""
+
+    task_id: str
+    episode: int
+    state: str
+    reason: str | None
+    members: tuple[str, ...]
+    excluded: dict
+    when: datetime
+
+
+def visible_chats(s: Session, principal: Principal, tz: tzinfo) -> list[ChatView]:
+    """Mock Teams chats the viewer may see: everything for Cutover Manager / Leadership;
+    otherwise chats about a task in the viewer's scope, or chats the viewer is a member of.
+    Newest first."""
+    from cutover.db import MockChat, MockChatMessage
+
+    visible = visible_task_ids(s, principal)
+    me = (principal.email or "").lower()
+    out = []
+    for c in s.scalars(select(MockChat).order_by(MockChat.sim_utc.desc(), MockChat.chat_id)):
+        members = tuple(json.loads(c.members_json or "[]"))
+        if not (principal.sees_everything or c.task_id in visible or (me and me in members)):
+            continue
+        msgs = tuple((_aware(m.sim_utc, tz), m.body) for m in s.scalars(
+            select(MockChatMessage).where(MockChatMessage.chat_id == c.chat_id).order_by(MockChatMessage.sim_utc)))
+        out.append(ChatView(c.chat_id, c.task_id, c.topic, members, _aware(c.sim_utc, tz), msgs))
+    return out
+
+
+def chat_posts(s: Session, principal: Principal, tz: tzinfo) -> list[ChatPostView]:
+    """The agent's FR-14 decisions (sent / skipped / dry run / failed), for Cutover Manager and
+    Leadership only: they show excluded members and reasons across all tasks."""
+    from cutover.db import ChatPost
+
+    if not principal.sees_everything:
+        return []
+    return [ChatPostView(p.task_id, p.episode, p.state, p.reason, tuple(json.loads(p.members_json or "[]")),
+                         json.loads(p.excluded_json) if p.excluded_json else {}, _aware(p.sim_utc, tz))
+            for p in s.scalars(select(ChatPost).order_by(ChatPost.sim_utc.desc(), ChatPost.id.desc()))]

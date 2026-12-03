@@ -1,0 +1,28 @@
+Cutover status at $now ($timezone) - automatic summary every $interval min (FR-13)
+
+Agent:            $paused
+
+PROGRESS
+  Tasks:            $total   ($pct% complete, $completed completed)
+  Ready:            $ready
+  In progress:      $in_progress
+  Waiting:          $waiting
+  Blocked:          $blocked
+  On hold:          $on_hold
+  Overdue:          $overdue   (critical overdue: $critical_overdue)
+
+SCHEDULE FORECAST (computed by the agent's code, FR-11)
+$forecast
+
+OVERDUE TASKS (worst first)
+$overdue_lines
+
+TASKS AT RISK (largest slip first)
+$at_risk_lines
+
+ESCALATION CONTACTS MISSING
+$gaps
+
+$link
+
+-- SAP Cutover Agent (automatic message)

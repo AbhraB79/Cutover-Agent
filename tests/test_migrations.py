@@ -8,7 +8,7 @@ from sqlalchemy import inspect, text
 
 from cutover.db import Base, init_db, make_engine
 
-HEAD = "0004_phase7_forecast"
+HEAD = "0005_phase8_chat_digest"
 
 
 def version(engine) -> str:
@@ -153,4 +153,24 @@ def test_0003_db_upgrades_and_backfills_actual_start(tmp_path):
     assert str(starts["A"]).startswith("2026-12-05 03:00:00") and starts["B"] is None
     assert kept == "a@x.com"
     assert "stream" in {col["name"] for col in inspect(engine).get_columns("people")}
+    engine.dispose()
+
+
+def test_0004_db_upgrades_keeping_data(tmp_path):
+    from alembic import command
+
+    from cutover.migrate import alembic_config
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'p7.db'}")
+    with engine.begin() as c:
+        command.upgrade(alembic_config(c), "0004_phase7_forecast")
+        c.execute(text("INSERT INTO tasks (task_id, name, critical, quarantined, removed, status, created_utc, "
+                       "updated_utc, followup_episode) VALUES ('A', 'x', 0, 0, 0, 'In Progress', :t, :t, 2)"),
+                  {"t": "2026-12-01 00:00:00"})
+    init_db(engine)
+    assert version(engine) == HEAD
+    with engine.connect() as c:
+        assert c.execute(text("SELECT followup_episode FROM tasks WHERE task_id = 'A'")).scalar_one() == 2
+    names = set(inspect(engine).get_table_names())
+    assert {"chat_posts", "mock_chats", "mock_chat_messages", "dashboard_digests"} <= names
     engine.dispose()

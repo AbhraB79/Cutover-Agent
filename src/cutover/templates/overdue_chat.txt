@@ -1,0 +1,23 @@
+OVERDUE TASK (more than $threshold min past its planned end)
+
+Task:          $task_id - $task_name
+Stream:        $stream
+System:        $system
+Phase:         $phase
+Status:        $status
+Primary:       $primary
+Backup:        $backup
+Planned end:   $planned_end
+Overdue by:    $late
+
+Follow-ups so far:
+$history
+
+Schedule forecast:
+$forecast
+
+Please agree here who finishes the task and when. The task status is NOT taken
+from this chat: the assignee or backup replies to the task email (subject with
+$tag) with DONE or BLOCKED: <what is wrong>.
+
+-- SAP Cutover Agent (automatic message)

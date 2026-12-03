@@ -17,5 +17,6 @@ nav = st.navigation([
     st.Page("views/plan.py", title="Plan & Validation", icon=":material/fact_check:"),
     st.Page("views/readiness.py", title="Readiness", icon=":material/play_circle:"),
     st.Page("views/inbox.py", title="Simulated Inbox", icon=":material/mail:"),
+    st.Page("views/teams.py", title="Simulated Teams", icon=":material/forum:"),
 ])
 nav.run()

@@ -74,7 +74,8 @@ src/cutover/
   migrate.py         # runs Alembic at startup (init_db); migrations/ holds the revisions
   logging_setup.py   # JSON-lines logging
   agent/main.py      # agent loop (python -m cutover.agent.main)
-  ui/app.py          # Streamlit UI (Dashboard, Chat, Status, Plan, Readiness, Simulated Inbox)
+  ui/app.py          # Streamlit UI (Dashboard, Chat, Status, Plan, Readiness, Simulated Inbox,
+                     #   Simulated Teams)
   ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
   ui/charts.py       # Plotly builders; colours from the validated dataviz palette
   engine/            # deterministic cutover logic (readiness, states, escalation)
@@ -85,10 +86,12 @@ src/cutover/
     forecast.py      # FR-11 CPM schedule forecast (pure): baseline vs forecast, slip, critical path,
                      #   "cannot forecast" reasons; CUTOVER_START anchors undated plans
     forecast_alert.py # one audit event when the forecast slip crosses/clears the threshold
+    overdue_chat.py  # FR-14 group chat per task+episode when > TEAMS_CHAT_OVERDUE_MIN overdue
+    dashboard_email.py # FR-13 digest every DASHBOARD_EMAIL_INTERVAL_MIN (one per clock-aligned slot)
     access.py        # roles + visible_task_ids(): THE access gate for dashboard and chat
     queries.py       # read-only snapshot shared by dashboard and chatbot (FR-10/12/13)
     chat.py          # chatbot: read-only scoped tools, loop, answer check/redaction
-  adapters/          # PlanSource, MailProvider, ChatProvider, Directory, LLMClient
+  adapters/          # PlanSource, MailProvider, ChatProvider (chat_base/chat_mock), Directory, LLMClient
   tools/             # CLIs: simulate_reply, eval_replies (real model, run manually)
 tests/               # pytest; engine code test-first; fixtures/replies.json = labelled replies
 ```

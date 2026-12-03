@@ -71,6 +71,7 @@ class Settings(BaseSettings):
     forecast_min_remaining_min: int = Field(15, ge=0)
     escalation_step_min: int = Field(30, gt=0)
     dashboard_email_interval_min: int = Field(60, gt=0)
+    dashboard_url: str = ""  # optional link in the FR-13 dashboard email
     # FR-11 forecast anchor: a root task (no planned start, no predecessors) starts here.
     # Local time in TIMEZONE, e.g. 2026-12-05T08:00. Empty = such tasks "cannot forecast".
     cutover_start: datetime | None = None

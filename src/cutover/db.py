@@ -282,6 +282,83 @@ class Interpretation(Base):
     sim_utc: Mapped[datetime] = mapped_column(DateTime)
 
 
+class ChatPost(Base):
+    """FR-14 overdue group chat: one row per (task, episode, kind) - the idempotency key.
+
+    Reserved (committed) BEFORE the provider is called, like notifications: a restart
+    finds the row and never creates the chat twice. state: reserved -> sent | failed;
+    or skipped (nobody allow-listed / guard refused) | dry_run.
+    members_json: who was asked into the chat; excluded_json: who was left out and why.
+    """
+
+    __tablename__ = "chat_posts"
+    __table_args__ = (UniqueConstraint("task_id", "episode", "kind", name="uq_chat_post_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.task_id"), index=True)
+    episode: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(30))  # overdue_chat
+    members_json: Mapped[str] = mapped_column(Text)
+    excluded_json: Mapped[str | None] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(20), index=True)
+    reason: Mapped[str | None] = mapped_column(Text)
+    provider: Mapped[str | None] = mapped_column(String(20))
+    chat_id: Mapped[str | None] = mapped_column(String(255))
+    message_id: Mapped[str | None] = mapped_column(String(255))
+    topic: Mapped[str | None] = mapped_column(Text)
+    body: Mapped[str | None] = mapped_column(Text)  # what was (or would be) posted
+    sim_utc: Mapped[datetime] = mapped_column(DateTime)
+    created_utc: Mapped[datetime] = mapped_column(DateTime)
+    updated_utc: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class MockChat(Base):
+    """The mock 'Teams' (ChatProvider=mock): a group chat. Shown on the Simulated Teams page."""
+
+    __tablename__ = "mock_chats"
+
+    chat_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    topic: Mapped[str] = mapped_column(Text)
+    members_json: Mapped[str] = mapped_column(Text)
+    task_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    external_key: Mapped[str] = mapped_column(String(255), unique=True)
+    real_utc: Mapped[datetime] = mapped_column(DateTime)
+    sim_utc: Mapped[datetime] = mapped_column(DateTime)
+
+
+class MockChatMessage(Base):
+    """One message in a mock chat. Body text is data, displayed as plain text."""
+
+    __tablename__ = "mock_chat_messages"
+
+    message_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    chat_id: Mapped[str] = mapped_column(ForeignKey("mock_chats.chat_id"), index=True)
+    body: Mapped[str] = mapped_column(Text)
+    real_utc: Mapped[datetime] = mapped_column(DateTime)
+    sim_utc: Mapped[datetime] = mapped_column(DateTime)
+
+
+class DashboardDigest(Base):
+    """FR-13 scheduled dashboard email: one row per slot (the idempotency key).
+
+    slot_key is 'slot:<UTC slot start>' for the DASHBOARD_EMAIL_INTERVAL_MIN schedule, or
+    'manual:<sim time>' for the Cutover Manager's 'send now'. The rendered body is stored
+    so a Resend reproduces the same point-in-time report. Emails go through the normal
+    notifications (kind dashboard_digest, sequence = this id, task_id NULL).
+    """
+
+    __tablename__ = "dashboard_digests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    slot_key: Mapped[str] = mapped_column(String(64), unique=True)
+    trigger: Mapped[str] = mapped_column(String(20))  # scheduled | manual
+    subject: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    recipients_json: Mapped[str] = mapped_column(Text)
+    sim_utc: Mapped[datetime] = mapped_column(DateTime)
+    real_utc: Mapped[datetime] = mapped_column(DateTime)
+
+
 def utcnow_naive() -> datetime:
     """Real wall-clock UTC for row bookkeeping (not engine logic: use Clock there)."""
     return datetime.now(UTC).replace(tzinfo=None)

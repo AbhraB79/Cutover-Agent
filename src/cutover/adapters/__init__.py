@@ -1,4 +1,4 @@
 """Adapters behind interfaces (PlanSource, MailProvider, ChatProvider, Directory, LLMClient).
 
-Placeholder: implemented in later phases so PoC providers can be swapped for Azure/Graph.
+PoC: Excel plan, mock mail, mock chat (Simulated Teams), Anthropic API. Graph adapters come later.
 """
