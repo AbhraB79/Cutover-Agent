@@ -178,3 +178,35 @@ backup is away too, the task goes On Hold - Manager. Other automatic mail is rec
 **Back to safe mode:** `MAIL_PROVIDER=mock` (or `DRY_RUN=true`) → `docker compose up -d`.
 To stop everything at once, use the global pause (section 3).
 
+## 13. Reset test state (tests and rehearsals only)
+
+Brings the system back to "plan freshly imported" so a rehearsal can start again. **Never on a
+real cutover.**
+
+```bash
+docker compose stop agent
+docker compose run --rm agent python -m cutover.tools.reset_test_state
+docker compose start agent
+```
+
+- **Refuses** (exit 2, nothing changed) when `DRY_RUN=false` or `MAIL_PROVIDER` / `CHAT_PROVIDER`
+  is not `mock`, unless you add `--i-know-this-is-poc`; while an agent holds the lease, unless
+  `--force`; on PostgreSQL; or when the database or plan file is missing.
+- **Backs up first** into `data/backups`: `reset-<UTC>.db` (integrity-checked) and
+  `reset-<UTC>-<plan>.xlsx`. Regular `cutover-*.db` backups are not pruned.
+- **Clears** notifications, follow-ups, replies and interpretations, the Simulated Inbox and
+  Simulated Teams, chat posts, digests, the IMAP read cursor and the audit events (the
+  append-only trigger is dropped and recreated in the same transaction; the old trail is only
+  in the backup). The new trail starts with one `test_state_reset` event.
+- **Resets** every task to Not Started (no % complete, actual dates, follow-ups or agent notes),
+  the plan Excel (Status, % Complete 0, agent notes removed from Comments; planned dates kept)
+  and the simulated clock offset to 0.
+- **Keeps** migrations, People, SupportTeams, the imported plan and its dependencies, the
+  agent lease and the **pause flag** (resume in the UI yourself).
+- Never reads `.env` and never connects to the mailbox. With a real mailbox the next poll
+  starts after the mail already in `IMAP_FOLDER`, so old replies are not processed again.
+- **Undo:** `python -m cutover.tools.backup_db --restore /data/backups/reset-<UTC>.db` and copy the
+  `reset-<UTC>-*.xlsx` back to `PLAN_PATH` (agent stopped).
+- If it prints "database was reset but the plan Excel was not": close the plan in Excel and run
+  it again (it is safe to repeat).
+

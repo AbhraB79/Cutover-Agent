@@ -107,6 +107,7 @@ src/cutover/
     mail_parse.py    # pure: Authentication-Results, auto-reply detection, body cleaning (4000 cap)
   tools/             # CLIs: simulate_reply, eval_replies (real model, run manually),
                      #   backup_db (online backup/restore), healthcheck (docker health),
-                     #   test_mailbox (one real email to MAIL_USER and back, PASS/FAIL)
+                     #   test_mailbox (one real email to MAIL_USER and back, PASS/FAIL),
+                     #   reset_test_state (TEST-ONLY: backup, clear runtime tables, plan -> Not Started)
 tests/               # pytest; engine code test-first; fixtures/replies.json = labelled replies
 ```

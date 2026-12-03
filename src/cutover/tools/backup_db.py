@@ -45,17 +45,22 @@ def _integrity_ok(path: Path) -> bool:
         con.close()
 
 
-def backup(src: Path, dest_dir: Path, keep: int, now: datetime | None = None) -> Path:
+def backup(src: Path, dest_dir: Path, keep: int, now: datetime | None = None, prefix: str = PREFIX) -> Path:
+    """Consistent, integrity-checked copy. keep > 0 prunes old `cutover-*` backups (only
+    those: a different prefix, e.g. reset_test_state's `reset-`, is never pruned)."""
     if not src.exists():
         raise SystemExit(f"database not found: {src}")
     dest_dir.mkdir(parents=True, exist_ok=True)
     stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
-    target = dest_dir / f"{PREFIX}{stamp}.db"
+    target = dest_dir / f"{prefix}{stamp}.db"
     tmp = target.with_suffix(".tmp")
     source = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
     copy = sqlite3.connect(tmp)
     try:
         source.backup(copy)
+        # The copy inherits WAL mode: switch it back so a backup is ONE self-contained file
+        # (no stray -wal / -shm files left next to it).
+        copy.execute("PRAGMA journal_mode=DELETE")
     finally:
         copy.close()
         source.close()

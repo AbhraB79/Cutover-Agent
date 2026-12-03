@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -109,29 +109,46 @@ class ExcelPlanSource(PlanSource):
     # --- writing ----------------------------------------------------------------
 
     def update_task(self, task_id: str, fields: Mapping[str, Any]) -> None:
-        bad = set(fields) - WRITABLE_KEYS
-        if bad:
-            raise ValueError(f"fields not writable to the plan: {sorted(bad)}")
+        self.update_tasks({task_id: fields})
+
+    def update_tasks(self, changes: Mapping[str, Mapping[str, Any]] | Callable[[str, dict[str, Any]],
+                     Mapping[str, Any] | None]) -> int:
+        """Write agent-owned fields of several tasks in ONE load/save (atomic). Returns rows written.
+
+        changes is either {task_id: fields} (every id must exist) or a function
+        (task_id, current writable values) -> fields or None, applied to every row with a Task ID.
+        """
         wb = openpyxl.load_workbook(self.path)  # not data_only: keep formulas intact
         try:
             located = _locate_task_sheet(wb)
             if located is None:
-                raise KeyError(task_id)
+                raise KeyError("no task sheet in the plan")
             ws, header_row, cols = located
-            missing = [KEY_TO_HEADER[k] for k in fields if k not in cols]
-            if missing:
-                raise ValueError(f"plan has no column(s) {missing}")
             id_col = cols["task_id"]
-            target = next(
-                (r for r in range(header_row + 1, ws.max_row + 1)
-                 if _str(ws.cell(row=r, column=id_col).value) == task_id),
-                None,
-            )
-            if target is None:
-                raise KeyError(task_id)
-            for key, value in fields.items():
-                ws.cell(row=target, column=cols[key]).value = value
-            self._atomic_save(wb)
+            rows = {_str(ws.cell(row=r, column=id_col).value): r for r in range(header_row + 1, ws.max_row + 1)}
+            rows.pop(None, None)
+            if callable(changes):
+                current = {tid: {k: ws.cell(row=r, column=cols[k]).value for k in WRITABLE_KEYS if k in cols}
+                           for tid, r in rows.items()}
+                plan = {tid: f for tid in rows if (f := changes(tid, current[tid]))}
+            else:
+                plan = dict(changes)
+                unknown = [tid for tid in plan if tid not in rows]
+                if unknown:
+                    raise KeyError(unknown[0] if len(unknown) == 1 else unknown)
+            for fields in plan.values():
+                bad = set(fields) - WRITABLE_KEYS
+                if bad:
+                    raise ValueError(f"fields not writable to the plan: {sorted(bad)}")
+                missing = [KEY_TO_HEADER[k] for k in fields if k not in cols]
+                if missing:
+                    raise ValueError(f"plan has no column(s) {missing}")
+            for tid, fields in plan.items():
+                for key, value in fields.items():
+                    ws.cell(row=rows[tid], column=cols[key]).value = value
+            if plan:
+                self._atomic_save(wb)
+            return len(plan)
         finally:
             wb.close()
 

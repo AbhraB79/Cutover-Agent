@@ -95,7 +95,7 @@ docker run --rm -v "$PWD/src:/app/src" -v "$PWD/tests:/app/tests" \
   python -m pytest -q -p no:cacheprovider --cov --cov-report=term
 ```
 
-The suite has about 665 tests. Notable ones:
+The suite has about 680 tests. Notable ones:
 
 - **End-to-end:** `tests/test_e2e_scenario.py` runs a whole cutover on a generated plan through the real agent loop with time travel.
 - **Coverage:** about 93% of `src/cutover`, measured with branch coverage. The Streamlit view scripts are tested with AppTest and are not counted in that figure.
@@ -110,4 +110,5 @@ See the folder list in `CLAUDE.md`. Main entry points:
 - `python -m cutover.agent.import_plan`: import the plan from the command line;
 - `python -m cutover.tools.backup_db`: back up or restore the database;
 - `python -m cutover.tools.healthcheck agent|ui`: container health checks;
-- `python -m cutover.tools.test_mailbox`: real mailbox self-test (one email to yourself, PASS/FAIL).
+- `python -m cutover.tools.test_mailbox`: real mailbox self-test (one email to yourself, PASS/FAIL);
+- `python -m cutover.tools.reset_test_state`: TEST-ONLY reset between rehearsals (backs up first; RUNBOOK §13).
