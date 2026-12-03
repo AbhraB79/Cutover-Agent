@@ -1,0 +1,107 @@
+# SAP Neuro Cutover Manager Agent (PoC)
+
+An agent that coordinates an SAP S/4HANA go-live cutover. It reads the cutover plan,
+emails assignees when their task is ready, reads their replies, follows up on overdue
+tasks up the hierarchy, forecasts the cutover end, opens a Teams-style group chat for
+overdue tasks and keeps leadership informed through a dashboard, a chatbot and a
+scheduled email.
+
+Requirements: `docs/Cutover_Agent_Req.docx` (FR-01..FR-14). Engineering rules: `CLAUDE.md`.
+Operations: [`docs/RUNBOOK.md`](docs/RUNBOOK.md). Moving to Azure:
+[`docs/AZURE_READINESS.md`](docs/AZURE_READINESS.md).
+
+## How it works
+
+```
+ Excel plan ──► import / reload ──► SQLite (tasks, events, notifications, ...)
+                                        ▲          │
+          agent container (one loop every POLL_INTERVAL_SECONDS)
+          plan reload → replies (LLM classifies) → follow-up ladder → overdue chats
+          → forecast alert → ready emails → dashboard email
+                                        │          ▼
+          ui container (Streamlit): Dashboard · Chat · Status · Plan · Readiness ·
+                                    Simulated Inbox · Simulated Teams
+```
+
+**Code decides, the LLM only reads and writes text.** Readiness, status changes, reminders,
+escalation, forecasts and access rules are deterministic Python with tests. The LLM
+(Anthropic API) only:
+
+1. classifies reply emails into a fixed schema;
+2. answers chat questions through read-only tools.
+
+Anything unclear goes "On Hold - Manager".
+
+| FR | What | Where |
+|---|---|---|
+| FR-01/02 | Read plan, readiness | `engine/plan_import.py`, `engine/readiness.py` |
+| FR-03 | Email the assignee of a ready task | `engine/notifier.py` |
+| FR-04/05 | Reminders, backup, escalation ladder | `engine/followups.py` |
+| FR-06..08 | Reply handling, no action on ambiguity | `engine/interpreter.py`, `engine/handlers.py` |
+| FR-09 | Pause, status override | Readiness page, `db.set_paused`, `engine/task_repo.py` |
+| FR-10/12/13 | Role-based chatbot and dashboard | `engine/chat.py`, `engine/queries.py`, `ui/views/` |
+| FR-11 | Forecast + hierarchical escalation to Leadership | `engine/forecast.py`, `engine/followups.py` |
+| FR-13 | Scheduled dashboard email | `engine/dashboard_email.py` |
+| FR-14 | Overdue group chat (mock Teams) | `engine/overdue_chat.py`, `adapters/chat_*.py` |
+
+## Quick start
+
+```bash
+cp .env.example .env            # then edit .env (never commit it)
+#   ALLOWLIST_EMAILS=...        exact addresses that may receive mail
+#   CUTOVER_MANAGER_EMAIL=...
+#   UI_ADMIN_PASSWORD=...       long random value; needed for every UI write action
+#   CUTOVER_START=2026-12-05T08:00   anchors a plan without dates
+#   ANTHROPIC_API_KEY=...       optional; without it replies go On Hold for the manager
+mkdir -p data/plan && cp data/sample/Cutover_Sample_File.xlsx data/plan/cutover_plan.xlsx
+docker compose up --build -d
+```
+
+- **Open the UI** at http://localhost:8501. It binds to this machine only.
+- **Run actions:** pick "Cutover Manager" under "Viewing as" in the sidebar, then unlock with `UI_ADMIN_PASSWORD`.
+- **Load the plan:** the agent imports the plan file by itself within one loop.
+
+**Safe by default.** `MAIL_PROVIDER=mock` and `CHAT_PROVIDER=mock` mean nothing leaves the machine:
+emails and chats appear on the Simulated Inbox and Simulated Teams pages. Every send passes
+all of these checks:
+
+- the global pause;
+- the allow-list;
+- `DRY_RUN`;
+- the zero-clock-offset check;
+- the hourly cap `MAX_OUTBOUND_PER_HOUR`, which auto-pauses the agent;
+- a last check right before the provider call.
+
+## Configuration
+
+All settings are environment variables, validated at start-up (`src/cutover/config.py`).
+`.env.example` lists every one with its safe default. Secrets live only in `.env` / the
+environment, are masked on the Status page and redacted in logs.
+
+## Tests
+
+The host has no Python dependencies; tests run in the image:
+
+```bash
+docker compose build agent
+docker run --rm -v "$PWD/src:/app/src" -v "$PWD/tests:/app/tests" \
+  -v "$PWD/data/sample:/data/sample:ro" -v "$PWD/pyproject.toml:/app/pyproject.toml:ro" \
+  -e COVERAGE_FILE=/tmp/.coverage -w /app cutover-agent-agent \
+  python -m pytest -q -p no:cacheprovider --cov --cov-report=term
+```
+
+The suite has about 540 tests. Notable ones:
+
+- **End-to-end:** `tests/test_e2e_scenario.py` runs a whole cutover on a generated plan through the real agent loop with time travel.
+- **Coverage:** about 93% of `src/cutover`, measured with branch coverage. The Streamlit view scripts are tested with AppTest and are not counted in that figure.
+- **Real model:** `python -m cutover.tools.eval_replies` checks the reply classifier against the real model. Run it manually; it needs an API key.
+
+## Layout
+
+See the folder list in `CLAUDE.md`. Main entry points:
+
+- `python -m cutover.agent.main`: the agent loop;
+- `streamlit run src/cutover/ui/app.py`: the UI;
+- `python -m cutover.agent.import_plan`: import the plan from the command line;
+- `python -m cutover.tools.backup_db`: back up or restore the database;
+- `python -m cutover.tools.healthcheck agent|ui`: container health checks.

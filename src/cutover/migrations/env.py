@@ -19,7 +19,14 @@ def _run(connection) -> None:  # noqa: ANN001
 
 
 connection = context.config.attributes.get("connection")
-if connection is not None:
+if context.is_offline_mode():
+    # `--sql` / sql=True: write the SQL instead of running it (Phase 9 PostgreSQL check,
+    # and a DBA can review the DDL before an Azure deployment). No database needed.
+    context.configure(url=context.config.get_main_option("sqlalchemy.url"), target_metadata=target_metadata,
+                      literal_binds=True, dialect_opts={"paramstyle": "named"})
+    with context.begin_transaction():
+        context.run_migrations()
+elif connection is not None:
     _run(connection)
 else:
     from cutover.config import get_settings

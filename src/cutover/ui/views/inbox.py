@@ -8,6 +8,10 @@ notifications and lets the Cutover Manager Resend ones left 'reserved' (agent
 stopped mid-send) or 'failed'.
 
 Email bodies are untrusted text: shown as plain text only, never as markdown/HTML.
+
+Access (Phase 9): the Cutover Manager sees every mailbox; an Assignee sees only their
+own; other viewers see the interpretations and notifications of tasks in their view.
+Every button (run now, simulated reply, Resend) needs the unlocked Cutover Manager.
 """
 
 from __future__ import annotations
@@ -26,9 +30,10 @@ from cutover.adapters.plan_excel import ExcelPlanSource
 from cutover.db import Interpretation, Message, Notification, Person, Task
 from cutover.engine import handlers
 from cutover.engine.notifier import RESENDABLE, resend_notification, run_now
-from cutover.ui.common import get_engine, local
-
-ACTOR = "ui"  # no login yet
+from cutover.engine.access import Role, visible_task_ids
+from cutover.ui.common import get_engine, local, md_escape
+from cutover.ui.guard import actor, can_write, locked_note
+from cutover.ui.viewer import viewer_sidebar
 REPLY_KINDS = ["DONE", "BLOCKED", "UNAVAILABLE", "(free text only)"]
 
 settings = get_settings()
@@ -37,6 +42,15 @@ clock = SimulatedClock(engine, settings.tz)
 is_mock = settings.mail_provider == "mock"
 
 st.title("Simulated Inbox")
+principal = viewer_sidebar()
+if principal is None:
+    st.info("Pick a valid viewer in the sidebar.")
+    st.stop()
+WRITE = can_write(principal)
+ACTOR = actor(principal)
+ME = (principal.email or "").lower()
+with Session(engine) as _s:
+    VISIBLE = visible_task_ids(_s, principal)
 if "inbox_flash" in st.session_state:
     kind, msg = st.session_state.pop("inbox_flash")
     getattr(st, kind)(msg)
@@ -51,38 +65,40 @@ def _flash(kind: str, msg: str) -> None:
 
 # --- manual notifier run ------------------------------------------------------------
 
-st.caption(f"The agent emails ready tasks automatically every {settings.poll_interval_seconds}s. "
-           "Use the button to run it now (same rules: pause, allow-list, one email per task).")
-if st.button("Run notifier now", key="run_notifier"):
-    try:
-        rep = run_now(engine, make_mail_provider(settings, engine, clock), settings, clock, actor=ACTOR)
-    except ValueError as exc:  # e.g. MAIL_PROVIDER not available
-        _flash("warning", f"Notifier not run: {exc}")
-    if rep.paused:
-        _flash("warning", "Global pause is on: nothing was sent.")
-    parts = [f"sent {len(rep.sent)}" + (f" ({', '.join(rep.sent)})" if rep.sent else "")]
-    if rep.skipped:
-        parts.append(f"skipped {len(rep.skipped)} ({', '.join(t for t, _ in rep.skipped)})")
-    if rep.dry_run:
-        parts.append(f"dry run {len(rep.dry_run)}")
-    if rep.failed:
-        parts.append(f"failed {len(rep.failed)} ({', '.join(rep.failed)})")
-    if rep.auto_paused:
-        parts.append("hourly cap reached: agent auto-paused")
-    _flash("success", "Notifier run: " + "; ".join(parts))
+if WRITE:
+    st.caption(f"The agent emails ready tasks automatically every {settings.poll_interval_seconds}s. "
+               "Use the button to run it now (same rules: pause, allow-list, one email per task).")
+    if st.button("Run notifier now", key="run_notifier"):
+        try:
+            rep = run_now(engine, make_mail_provider(settings, engine, clock), settings, clock, actor=ACTOR)
+        except ValueError as exc:  # e.g. MAIL_PROVIDER not available
+            _flash("warning", f"Notifier not run: {exc}")
+        if rep.paused:
+            _flash("warning", "Global pause is on: nothing was sent.")
+        parts = [f"sent {len(rep.sent)}" + (f" ({', '.join(rep.sent)})" if rep.sent else "")]
+        if rep.skipped:
+            parts.append(f"skipped {len(rep.skipped)} ({', '.join(t for t, _ in rep.skipped)})")
+        if rep.dry_run:
+            parts.append(f"dry run {len(rep.dry_run)}")
+        if rep.failed:
+            parts.append(f"failed {len(rep.failed)} ({', '.join(rep.failed)})")
+        if rep.auto_paused:
+            parts.append("hourly cap reached: agent auto-paused")
+        _flash("success", "Notifier run: " + "; ".join(parts))
 
-if st.button("Process replies now", key="run_replies"):
-    try:
-        rr = handlers.run_now(engine, make_mail_provider(settings, engine, clock), make_llm_client(settings),
-                              settings, clock, ExcelPlanSource(settings.plan_path), actor=ACTOR)
-    except ValueError as exc:
-        _flash("warning", f"Replies not processed: {exc}")
-    if rr.paused:
-        _flash("warning", "Global pause is on: replies were not processed.")
-    done = ", ".join(f"{t or '(no task)'} → {a}" for t, a in rr.processed) or "nothing new"
-    extra = f"; plan update failed for {', '.join(rr.plan_errors)}" if rr.plan_errors else ""
-    _flash("success", f"Replies processed: {done} (LLM calls: {rr.llm_calls}){extra}")
-
+    if st.button("Process replies now", key="run_replies"):
+        try:
+            rr = handlers.run_now(engine, make_mail_provider(settings, engine, clock), make_llm_client(settings),
+                                  settings, clock, ExcelPlanSource(settings.plan_path), actor=ACTOR)
+        except ValueError as exc:
+            _flash("warning", f"Replies not processed: {exc}")
+        if rr.paused:
+            _flash("warning", "Global pause is on: replies were not processed.")
+        done = ", ".join(f"{t or '(no task)'} → {a}" for t, a in rr.processed) or "nothing new"
+        extra = f"; plan update failed for {', '.join(rr.plan_errors)}" if rr.plan_errors else ""
+        _flash("success", f"Replies processed: {done} (LLM calls: {rr.llm_calls}){extra}")
+else:
+    locked_note("Run notifier / Process replies now")
 
 with Session(engine) as s:
     recipients = set(s.scalars(select(Message.to_addr).where(Message.direction == "out")))
@@ -90,11 +106,15 @@ with Session(engine) as s:
     assignees = set(s.scalars(select(Task.primary_email).where(Task.primary_email.is_not(None))))
     task_names = dict(s.execute(select(Task.task_id, Task.name)).all())
 options = sorted({e for e in recipients | people | assignees | set(settings.allowlist_emails) if e})
+if principal.role != Role.CUTOVER_MANAGER:  # nobody else may read other people's mail
+    options = [ME] if ME else []
 
 # --- mailbox ----------------------------------------------------------------------
 
 if not options:
-    st.info("Nobody to show yet: import a plan with Primary Email addresses (or a People sheet).")
+    st.info("Nobody to show yet: import a plan with Primary Email addresses (or a People sheet)."
+            if principal.role == Role.CUTOVER_MANAGER else
+            "Mailboxes are personal: view as an Assignee to see your own, or as the Cutover Manager.")
 else:
     person = st.selectbox("Person", options, key="inbox_person")
     with Session(engine) as s:
@@ -109,7 +129,7 @@ else:
         st.caption("No emails sent to this person yet.")
     for m in received:
         flag = " · DRY RUN (not delivered)" if m.dry_run else ""
-        with st.expander(f"{local(m.sim_utc)} · {m.subject}{flag}"):
+        with st.expander(f"{local(m.sim_utc)} · {md_escape(m.subject)}{flag}"):  # subject = untrusted
             st.caption(f"From {m.from_addr} · provider {m.provider} · id {m.message_id}")
             st.text(m.body)
 
@@ -127,24 +147,27 @@ else:
             "Summary": interp[m.message_id].summary if m.message_id in interp else None,
         } for m in replies]), hide_index=True, width="stretch")
 
-    st.subheader("Reply as this person")
-    emailed = list(dict.fromkeys(m.task_id for m in received if m.task_id))
-    others = sorted(t for t in task_names if t not in emailed)
-    with st.form("reply_form", clear_on_submit=True):
-        r1, r2 = st.columns([3, 2])
-        task_id = r1.selectbox("Task", emailed + others, key="reply_task",
-                               format_func=lambda t: f"{t} — {task_names.get(t, '')}"
-                               + ("" if t in emailed else "  (not emailed to this person)"))
-        kind = r2.selectbox("Reply", REPLY_KINDS, key="reply_kind")
-        text = st.text_area("Message", key="reply_text", placeholder="e.g. BLOCKED: interface IF-12 not responding")
-        submitted = st.form_submit_button("Send reply", disabled=not is_mock)
-    if submitted:
-        body = text.strip() if kind == REPLY_KINDS[-1] else f"{kind}\n\n{text.strip()}".strip()
-        try:
-            msg = simulate_reply(engine, clock, task_id, person, body)
-            _flash("success", f"Reply stored for {msg.task_id}: {msg.subject}")
-        except ValueError as exc:
-            _flash("warning", f"Not stored: {exc}")
+    if WRITE:
+        st.subheader("Reply as this person")
+        emailed = list(dict.fromkeys(m.task_id for m in received if m.task_id))
+        others = sorted(t for t in task_names if t not in emailed)
+        with st.form("reply_form", clear_on_submit=True):
+            r1, r2 = st.columns([3, 2])
+            task_id = r1.selectbox("Task", emailed + others, key="reply_task",
+                                   format_func=lambda t: f"{t} — {task_names.get(t, '')}"
+                                   + ("" if t in emailed else "  (not emailed to this person)"))
+            kind = r2.selectbox("Reply", REPLY_KINDS, key="reply_kind")
+            text = st.text_area("Message", key="reply_text", placeholder="e.g. BLOCKED: interface IF-12 not responding")
+            submitted = st.form_submit_button("Send reply", disabled=not is_mock)
+        if submitted:
+            body = text.strip() if kind == REPLY_KINDS[-1] else f"{kind}\n\n{text.strip()}".strip()
+            try:
+                msg = simulate_reply(engine, clock, task_id, person, body)
+                _flash("success", f"Reply stored for {msg.task_id}: {msg.subject}")
+            except ValueError as exc:
+                _flash("warning", f"Not stored: {exc}")
+    else:
+        locked_note("Reply as this person (simulation)")
 
 # --- interpretations (all senders) ------------------------------------------------------
 
@@ -154,12 +177,14 @@ st.caption("How the agent read each reply. The LLM only fills Intent/Confidence/
            "release it with a status override on the Readiness page.")
 with Session(engine) as s:
     interps = list(s.scalars(select(Interpretation).order_by(Interpretation.id.desc()).limit(200)))
+if not principal.sees_everything:
+    interps = [i for i in interps if i.task_id in VISIBLE or (ME and (i.sender or "").lower() == ME)]
 if not interps:
     st.caption("No replies processed yet.")
 for i in interps:
     conf = f"{i.confidence:.2f}" if i.confidence is not None else "-"
-    with st.expander(f"{local(i.sim_utc)} · {i.task_id or '(no task)'} · {i.sender} · "
-                     f"{i.intent or 'not classified'} ({conf}) → {i.decision}"):
+    with st.expander(md_escape(f"{local(i.sim_utc)} · {i.task_id or '(no task)'} · {i.sender} · "
+                               f"{i.intent or 'not classified'} ({conf}) → {i.decision}")):
         # st.text: untrusted text is never rendered as markdown/HTML
         st.text("\n".join([
             f"Decision:      {i.decision}",
@@ -180,15 +205,17 @@ for i in interps:
 st.subheader("Notifications")
 with Session(engine) as s:
     notes = list(s.scalars(select(Notification).order_by(Notification.id.desc())))
+if not principal.sees_everything:
+    notes = [n for n in notes if n.task_id in VISIBLE or (ME and n.recipient == ME)]
 
-for n in (n for n in notes if n.state in RESENDABLE):
+for n in (n for n in notes if WRITE and n.state in RESENDABLE):
     if n.state == "reserved":
         why = ("the agent stopped in the middle of sending; the email may or may not have been delivered. "
                "Check with the assignee before resending.")
     else:
         why = f"sending failed: {n.reason}"
-    st.warning(f"{n.task_id or '(no task)'} → {n.recipient or '(no address)'}: {n.kind} notification is "
-               f"'{n.state}' — {why}")
+    st.warning(md_escape(f"{n.task_id or '(no task)'} → {n.recipient or '(no address)'}: {n.kind} notification "
+                         f"is '{n.state}' — {why}"))
     c1, c2 = st.columns([4, 1])
     reason = c1.text_input("Reason for resend (required)", key=f"resend_reason_{n.id}")
     if c2.button("Resend", key=f"resend_{n.id}"):

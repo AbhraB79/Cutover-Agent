@@ -231,6 +231,20 @@ def test_hourly_cap_counts_recipients_of_one_step(env):
         run(env, when)  # mock: no cap
     fake = FakeRealProvider()
     run(env, at(12, 20), settings(dry_run=False, max_outbound_per_hour=1), mailer=fake)
-    assert len(fake.sent) == 1  # manager step has two recipients (MGR, CM2)
+    # manager step has two recipients (MGR, CM2): the 2nd hits the cap and auto-pauses,
+    # and the send-time guard then holds back the 1st too: nothing leaves while paused
+    assert fake.sent == []
     with Session(engine) as s:
         assert is_paused(s)
+
+
+def test_simulated_reply_after_escalations_keeps_the_task_tag(env):
+    """Regression (found by the Phase 9 end-to-end run): the simulated reply threaded onto the
+    last email about the task - the untagged Leadership escalation - so 'DONE' lost its task."""
+    from cutover.adapters.mail_mock import simulate_reply
+
+    engine, clock, _ = env
+    for when in (at(10, 20), at(10, 50), at(11, 20), at(11, 50), at(12, 20), at(12, 50)):
+        run(env, when)
+    msg = simulate_reply(engine, clock, "A", A1, "DONE")
+    assert msg.task_id == "A" and "[CUT:A]" in msg.subject and "Reminder 2" in msg.subject

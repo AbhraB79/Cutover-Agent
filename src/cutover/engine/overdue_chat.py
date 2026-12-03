@@ -51,6 +51,8 @@ from cutover.db import (
 )
 from cutover.engine import followups
 from cutover.engine.followup_emails import duration_text, forecast_text, local_time
+from cutover.redact import safe_error
+from cutover.engine.outbound_guard import check_at_send, clock_offset
 from cutover.engine.notifier import real_chats_last_hour, real_mails_last_hour
 from cutover.engine.send_guard import check_real_send, is_allowlisted
 from cutover.engine.status import BLOCKED, IN_PROGRESS, READY_NOTIFIED, canonical
@@ -226,7 +228,7 @@ def _post(engine: Engine, provider: ChatProvider, settings: Settings, clock: Clo
                 since = utcnow_naive() - timedelta(hours=1)
                 sent = real_mails_last_hour(s, since) + real_chats_last_hour(s, since)
                 for m in [m for m in wanted if m not in excluded]:
-                    d = check_real_send(m, settings=settings, paused=False, clock_offset=_offset(clock),
+                    d = check_real_send(m, settings=settings, paused=False, clock_offset=clock_offset(clock),
                                         sent_last_hour=sent)
                     if d.auto_pause:
                         set_paused(s, True, actor=AGENT, reason=d.reason, sim_utc=sim)
@@ -247,6 +249,17 @@ def _post(engine: Engine, provider: ChatProvider, settings: Settings, clock: Clo
         log.info("chat raced", extra={"fields": {"event": "chat_race", "task_id": f.task_id}})
         return
 
+    with Session(engine) as s, s.begin():  # OutboundGuard: last check right before the provider call
+        refused = check_at_send(s, is_real=provider.is_real, recipients=included, settings=settings, clock=clock)
+        if refused is not None:
+            r = s.get(ChatPost, row_id)
+            r.state, r.reason, r.updated_utc = SKIPPED, f"not posted: {refused}", utcnow_naive()
+            record_event(s, actor=AGENT, event_type="chat_skipped", sim_utc=sim, entity_type="task",
+                         entity_id=f.task_id, after={"chat_post_id": row_id, "episode": f.episode}, reason=r.reason)
+    if refused is not None:
+        report.paused |= refused.startswith("global pause")
+        report.skipped.append((f.task_id, refused))
+        return
     names = _names(engine, included)
     chat = OutboundChat(topic=topic, members=tuple(ChatMember(m, names.get(m)) for m in included), body=body,
                         external_key=f"{KIND}:{f.task_id}:{f.episode}", task_id=f.task_id)
@@ -256,7 +269,7 @@ def _post(engine: Engine, provider: ChatProvider, settings: Settings, clock: Clo
     except Exception as exc:  # we believe nothing usable was posted; never retried automatically
         with Session(engine) as s, s.begin():
             r = s.get(ChatPost, row_id)
-            r.state, r.reason, r.updated_utc = FAILED, f"{type(exc).__name__}: {exc}", utcnow_naive()
+            r.state, r.reason, r.updated_utc = FAILED, safe_error(exc), utcnow_naive()
             record_event(s, actor=AGENT, event_type="chat_failed", sim_utc=sim, entity_type="task",
                          entity_id=f.task_id, after={"chat_post_id": row_id, "episode": f.episode}, reason=r.reason)
         log.error("chat failed", extra={"fields": {"event": "chat_failed", "task_id": f.task_id,
@@ -301,6 +314,3 @@ def _names(engine: Engine, emails: list[str]) -> dict[str, str | None]:
         return {p.email: p.name for p in s.scalars(select(Person).where(Person.email.in_(emails)))}
 
 
-def _offset(clock: Clock) -> timedelta:
-    get = getattr(clock, "offset", None)
-    return get() if callable(get) else timedelta(0)

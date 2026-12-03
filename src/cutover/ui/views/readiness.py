@@ -23,9 +23,10 @@ from cutover.engine.readiness import ReadinessResult, TaskView, evaluate
 from cutover.engine.status import ALL_STATUSES, COMPLETED, is_status
 from cutover.engine import followups
 from cutover.engine.task_repo import load_task_views, override_status
+from cutover.engine.access import visible_task_ids
 from cutover.ui.common import get_engine
-
-ACTOR = "ui"  # no login yet; becomes the authenticated Cutover Manager later
+from cutover.ui.guard import actor, can_write, locked_note
+from cutover.ui.viewer import viewer_sidebar
 
 settings = get_settings()
 engine = get_engine()
@@ -33,6 +34,12 @@ tz = settings.tz
 clock = SimulatedClock(engine, tz)
 
 st.title("Readiness")
+principal = viewer_sidebar()
+if principal is None:
+    st.info("Pick a valid viewer in the sidebar.")
+    st.stop()
+WRITE = can_write(principal)  # Phase 9: Cutover Manager + admin password for every control below
+ACTOR = actor(principal)
 header = st.container()  # filled at the end, after any control changed the state
 
 
@@ -64,84 +71,97 @@ def _advance(delta: timedelta, reason: str) -> None:
 
 # --- time travel --------------------------------------------------------------
 
-with st.expander("Time travel (simulated clock)", expanded=True):
-    st.caption("Moves the agent's clock forward only. Real email sending stays blocked while the offset is not zero.")
-    b1, b2, b3, b4 = st.columns(4)
-    if b1.button("+15 min"):
-        _advance(timedelta(minutes=15), "+15 min")
-    if b2.button("+1 hour"):
-        _advance(timedelta(hours=1), "+1 hour")
-    if b3.button("+1 day"):
-        _advance(timedelta(days=1), "+1 day")
-    if b4.button("Reset to real time"):
-        before = clock.offset()
-        _clock_event("clock_reset", before, clock.reset(), "reset to real time")
-        _flash("info", "Clock reset to real time.")
+if WRITE:
+    with st.expander("Time travel (simulated clock)", expanded=True):
+        st.caption("Moves the agent's clock forward only. Real email sending stays blocked while the offset is not zero.")
+        b1, b2, b3, b4 = st.columns(4)
+        if b1.button("+15 min"):
+            _advance(timedelta(minutes=15), "+15 min")
+        if b2.button("+1 hour"):
+            _advance(timedelta(hours=1), "+1 hour")
+        if b3.button("+1 day"):
+            _advance(timedelta(days=1), "+1 day")
+        if b4.button("Reset to real time"):
+            before = clock.offset()
+            _clock_event("clock_reset", before, clock.reset(), "reset to real time")
+            _flash("info", "Clock reset to real time.")
 
-    now_local = clock.now()
-    j1, j2, j3 = st.columns([2, 2, 1])
-    jump_date = j1.date_input("Jump to date", value=now_local.date())
-    jump_time = j2.time_input("Jump to time", value=now_local.time().replace(second=0, microsecond=0),
-                              step=timedelta(minutes=15))
-    if j3.button("Jump"):
-        target = datetime.combine(jump_date, jump_time, tzinfo=tz)
-        delta = target - clock.now()
-        if delta < timedelta(0):
-            _flash("warning", "That time is in the simulated past. Reset to real time first, then jump.")
-        else:
-            _advance(delta, f"jump to {target.isoformat()}")
+        now_local = clock.now()
+        j1, j2, j3 = st.columns([2, 2, 1])
+        jump_date = j1.date_input("Jump to date", value=now_local.date())
+        jump_time = j2.time_input("Jump to time", value=now_local.time().replace(second=0, microsecond=0),
+                                  step=timedelta(minutes=15))
+        if j3.button("Jump"):
+            target = datetime.combine(jump_date, jump_time, tzinfo=tz)
+            delta = target - clock.now()
+            if delta < timedelta(0):
+                _flash("warning", "That time is in the simulated past. Reset to real time first, then jump.")
+            else:
+                _advance(delta, f"jump to {target.isoformat()}")
+else:
+    locked_note("Time travel")
 
 # --- pause --------------------------------------------------------------------
 
 with Session(engine) as s:
     paused = is_paused(s)
 
-with st.expander("Global pause", expanded=paused):
-    st.caption("While paused, no task is READY (listed as 'held by pause'), no reply is processed and no "
-               "follow-up is sent. After Resume, each overdue task gets only its next follow-up step.")
-    p1, p2 = st.columns([4, 1])
-    pause_reason = p1.text_input("Reason (required)", key="pause_reason")
-    if p2.button("Resume agent" if paused else "Pause agent", type="primary" if not paused else "secondary"):
-        try:
-            with Session(engine) as s, s.begin():
-                set_paused(s, not paused, actor=ACTOR, reason=pause_reason, sim_utc=to_naive_utc(clock.now()))
-            _flash("info", "Resumed." if paused else "Agent paused.")
-        except ValueError as exc:
-            _flash("warning", str(exc))
+if WRITE:
+    with st.expander("Global pause", expanded=paused):
+        st.caption("While paused, no task is READY (listed as 'held by pause'), no reply is processed and no "
+                   "follow-up is sent. After Resume, each overdue task gets only its next follow-up step.")
+        p1, p2 = st.columns([4, 1])
+        pause_reason = p1.text_input("Reason (required)", key="pause_reason")
+        if p2.button("Resume agent" if paused else "Pause agent", type="primary" if not paused else "secondary"):
+            try:
+                with Session(engine) as s, s.begin():
+                    set_paused(s, not paused, actor=ACTOR, reason=pause_reason, sim_utc=to_naive_utc(clock.now()))
+                _flash("info", "Resumed." if paused else "Agent paused.")
+            except ValueError as exc:
+                _flash("warning", str(exc))
+else:
+    locked_note("Pause / resume")
 
 # --- status override ------------------------------------------------------------
 
 with Session(engine) as s:
     task_views = load_task_views(s, tz)
 
-with st.expander("Status override (Cutover Manager)"):
-    if not task_views:
-        st.info("No tasks. Import the plan on the Plan & Validation page.")
-    else:
-        with st.form("override", clear_on_submit=True):
-            o1, o2 = st.columns([3, 2])
-            pick = o1.selectbox("Task", list(task_views),
-                                format_func=lambda i: f"{i} — {task_views[i].name} [{task_views[i].status}]")
-            new_status = o2.selectbox("New status", ALL_STATUSES)
-            reason = st.text_input("Reason (required)")
-            if st.form_submit_button("Save status"):
-                try:
-                    rel, plan_err = override_status(engine, ExcelPlanSource(settings.plan_path), pick, new_status,
-                                                    reason, actor=ACTOR, clock=clock)
-                    released = [t.task_id for t in rel.ready + rel.unassigned_ready]
-                    msg = f"{pick} set to {new_status}. Follow-ups restart from reminder 1 if it is still overdue."
-                    if released:
-                        msg += " Released successors (emailed on the agent's next tick): " + ", ".join(released)
-                    if plan_err:
-                        _flash("warning", msg + f" Plan file NOT updated: {plan_err}")
-                    _flash("success", msg)
-                except (ValueError, KeyError) as exc:
-                    _flash("warning", f"Not saved: {exc}")
+if WRITE:
+    with st.expander("Status override (Cutover Manager)"):
+        if not task_views:
+            st.info("No tasks. Import the plan on the Plan & Validation page.")
+        else:
+            with st.form("override", clear_on_submit=True):
+                o1, o2 = st.columns([3, 2])
+                pick = o1.selectbox("Task", list(task_views),
+                                    format_func=lambda i: f"{i} — {task_views[i].name} [{task_views[i].status}]")
+                new_status = o2.selectbox("New status", ALL_STATUSES)
+                reason = st.text_input("Reason (required)")
+                if st.form_submit_button("Save status"):
+                    try:
+                        rel, plan_err = override_status(engine, ExcelPlanSource(settings.plan_path), pick, new_status,
+                                                        reason, actor=ACTOR, clock=clock)
+                        released = [t.task_id for t in rel.ready + rel.unassigned_ready]
+                        msg = f"{pick} set to {new_status}. Follow-ups restart from reminder 1 if it is still overdue."
+                        if released:
+                            msg += " Released successors (emailed on the agent's next tick): " + ", ".join(released)
+                        if plan_err:
+                            _flash("warning", msg + f" Plan file NOT updated: {plan_err}")
+                        _flash("success", msg)
+                    except (ValueError, KeyError) as exc:
+                        _flash("warning", f"Not saved: {exc}")
+else:
+    locked_note("Status override")
 
 # --- evaluation -----------------------------------------------------------------
 
 now = clock.now()
-result: ReadinessResult = evaluate(task_views, now, paused)
+result: ReadinessResult = evaluate(task_views, now, paused)  # all tasks: predecessors may be outside the view
+with Session(engine) as s:
+    visible = visible_task_ids(s, principal)
+result = ReadinessResult(**{f: [x for x in getattr(result, f) if x.task_id in visible]
+                            for f in ("ready", "unassigned_ready", "held_by_pause", "waiting", "overdue")})
 
 with header:
     offset = clock.offset()
@@ -181,7 +201,8 @@ with tabs[2]:
 with tabs[3]:
     st.dataframe(pd.DataFrame([{
         "Task ID": w.task_id, "Task Name": w.name,
-        "Blocking predecessors": ", ".join(f"{b.task_id} ({b.status or 'not in plan'})" for b in w.blockers),
+        "Blocking predecessors": ", ".join(f"{b.task_id} ({b.status or 'not in plan'})" if b.task_id in visible
+                                           else "hidden task" for b in w.blockers),
         "Starts at": _fmt(w.starts_at), "Why waiting": "; ".join(w.reasons),
     } for w in result.waiting]), hide_index=True, width="stretch")
 with tabs[4]:
@@ -197,7 +218,9 @@ with tabs[5]:
                f"{settings.escalation_step_min} min (a level with nobody to contact is recorded as no_contact and "
                "the next level follows at once). One step per task per run; an assignee reply delays the next "
                "step. Times are simulated. Tasks without a planned end use the end derived from CUTOVER_START.")
-    if st.button("Run follow-ups now", key="run_followups"):
+    if not WRITE:
+        locked_note("Run follow-ups now")
+    elif st.button("Run follow-ups now", key="run_followups"):
         try:
             fr = followups.run_now(engine, make_mail_provider(settings, engine, clock), settings, clock, actor=ACTOR)
         except ValueError as exc:
@@ -210,6 +233,8 @@ with tabs[5]:
         all_facts = followups.load_facts(s, tz, settings=settings)
     rows = []
     for tid, f in all_facts.items():
+        if tid not in visible:
+            continue
         why = followups.ineligible_reason(f)
         late = int((now - f.planned_end).total_seconds() // 60) if f.planned_end and now > f.planned_end else 0
         if not f.done and not (late and not is_status(f.status, COMPLETED)):

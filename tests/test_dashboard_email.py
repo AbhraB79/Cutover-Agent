@@ -168,9 +168,13 @@ def test_hourly_cap_auto_pauses(env):
     engine, _, _ = env
     fake = FakeRealProvider()
     rep = run(env, at(10, 30), settings(dry_run=False, max_outbound_per_hour=1), mailer=fake)
-    assert len(fake.sent) == 1 and rep.notify.auto_paused
+    # the 2nd reservation hits the cap and auto-pauses; the OutboundGuard then holds back the
+    # 1st as well (nothing leaves while paused). It stays 'skipped' and goes out after resume.
+    assert fake.sent == [] and rep.notify.auto_paused
     with Session(engine) as s:
         assert is_paused(s)
+        first = s.scalars(select(Notification).where(Notification.recipient == MGR)).one()
+    assert first.state == "skipped" and "global pause" in first.reason
 
 
 def test_manual_send_is_audited_and_separate_from_schedule(env):

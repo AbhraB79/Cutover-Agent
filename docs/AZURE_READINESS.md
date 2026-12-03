@@ -1,0 +1,74 @@
+# Azure readiness checklist
+
+Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardening review.
+☐ = open, ☑ = done in the PoC. Each item names where the code change goes.
+
+## Identity and access
+- ☐ **Sign-in with Microsoft Entra ID** in place of the "Viewing as" picker. Options are App Service Easy Auth or MSAL in Streamlit.
+  - Map the signed-in user to a `Principal` in `ui/viewer.py`.
+  - Roles come from Entra groups: Cutover Manager, Workstream Lead (per stream), Leadership.
+  - Remove `UI_ADMIN_PASSWORD` once SSO is in place.
+- ☑ Role-based access is enforced in code (`engine/access.py`, `ui/guard.py`). Tools take the user from the session, never from LLM arguments.
+- ☐ Put the UI behind a private endpoint or VNet integration. Never expose it publicly without SSO.
+
+## Secrets
+- ☐ Move `ANTHROPIC_API_KEY`, the mail credentials and the database password to **Azure Key Vault**. Load them through managed identity into environment variables; the code reads only the environment.
+- ☑ Secrets are masked in the UI and redacted in logs (`redact.py`), and `.env` is never committed or built into the image (`.gitignore`, `.dockerignore`).
+- ☐ Set a key-rotation calendar (RUNBOOK §9).
+
+## Mail and chat (Microsoft Graph)
+- ☐ **Graph `MailProvider`:**
+  - set `is_real = True` (mandatory: there is no default);
+  - send with `/users/{id}/sendMail` and read with a delta query on a dedicated folder;
+  - **store the inbound message, then mark it read** (a crash must not lose a reply);
+  - read SPF/DKIM results from the headers.
+- ☐ **Graph `ChatProvider`:**
+  - `POST /chats` with `chatType: group`;
+  - `POST /chats/{id}/messages`;
+  - `is_real = True`;
+  - application permissions Chat.Create and ChatMessage.Send, approved by the tenant admin.
+- ☑ Every send goes through reservation (idempotency) + `send_guard` + `OutboundGuard` (`engine/outbound_guard.py`), so a new adapter cannot bypass pause, DRY_RUN, the allow-list, the clock-offset check or the hourly cap.
+- ☐ Replace `ALLOWLIST_EMAILS` with a curated Entra group, or keep the allow-list for the first live go-live.
+
+## Plan source
+- ☐ A `PlanSource` for SharePoint / Smartsheet (FR-01 names Smartsheet on SharePoint). The status write-back must use the API's concurrency control (eTag), not overwrite the file.
+- ☑ Plan reload on change, with own write-backs ignored (`engine/plan_watch.py`). With an API source, change detection becomes a version or eTag check.
+
+## Database
+- ☐ **Azure Database for PostgreSQL Flexible Server.**
+  - Set `DATABASE_URL=postgresql+psycopg://…` and add the `psycopg` driver (a new dependency, to be approved).
+  - Run the migrations: `init_db()` at start-up does it.
+  - Do one real test run of `pytest` against PostgreSQL. The PoC only checks offline (`tests/test_postgres_compat.py`).
+- ☑ The audit table is append-only on PostgreSQL too (migration 0006 triggers).
+  - ☐ Also grant the app role only `INSERT, SELECT` on `events`.
+- ☐ Revisit migration 0002. It uses `batch_alter_table(recreate="always")`, which on PostgreSQL rebuilds `notifications` by reflection. That works, but check it on a copy first.
+- ☐ Backups: rely on point-in-time restore (PITR, at least 7 days) instead of `tools/backup_db.py`, and test a restore before go-live.
+- ☐ Read-only role for the UI. `make_readonly_engine` already sets `postgresql_readonly`.
+
+## Runtime
+- ☐ **Containers:** Azure Container Apps or App Service. Run the agent with **exactly one replica**. The database lease (`agent/lease.py`) also protects against a second one.
+- ☑ Health probes: `python -m cutover.tools.healthcheck agent|ui` (exit code 0 or 1).
+- ☐ Configure liveness and readiness probes to use them; the UI probe is `/_stcore/health`.
+- ☐ Clock: real time only in production. Time travel blocks real sends, so keep the offset at 0. Consider hiding time travel in production.
+
+## Observability
+- ☐ Ship the stdout JSON lines to **Log Analytics / Application Insights**. Alert on these events:
+  - `step_failed`;
+  - `standby` lasting more than 5 min;
+  - `auto_pause`;
+  - `plan_reload_failed`;
+  - `forecast_slip_detected`;
+  - `ui_unlock_failed` (until SSO replaces the password).
+- ☑ Logs never contain email or chat text, prompts, secrets or SQL parameters, and email addresses are masked.
+
+## Data protection
+- ☐ Agree a retention period with data protection for `messages`, `interpretations` and `events`. These hold email text and personal data. Then add a purge job (append-only `events`: archive and drop by partition).
+- ☐ Check the LLM data-processing terms for reply text sent to the model. Only the reply text and the task ID and name are sent, inside delimited data sections.
+
+## Go-live gates
+- ☐ Eval of the real model on the labelled replies (`python -m cutover.tools.eval_replies`) meets the agreed accuracy, with zero wrong COMPLETED decisions.
+- ☐ Full rehearsal on the real plan:
+  - DRY_RUN on;
+  - an allow-list of the core team only;
+  - a check of the backup and restore;
+  - pause and override drills (RUNBOOK §3–4).

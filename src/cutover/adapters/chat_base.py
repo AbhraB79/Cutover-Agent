@@ -42,7 +42,12 @@ class OutboundChat:
 
 class ChatProvider(ABC):
     name: str = "base"
-    is_real: bool = False
+    is_real: bool  # no default on purpose: see MailProvider.is_real
+
+    def __init_subclass__(cls, **kw) -> None:  # noqa: ANN003
+        super().__init_subclass__(**kw)
+        if not any("is_real" in vars(k) for k in cls.__mro__ if k is not ChatProvider):
+            raise TypeError(f"{cls.__name__} must declare is_real = True/False")
 
     @abstractmethod
     def create_chat(self, chat: OutboundChat) -> str:

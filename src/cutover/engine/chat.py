@@ -30,7 +30,7 @@ from cutover.clock import Clock
 from cutover.config import Settings
 from cutover.db import Task, record_event, to_naive_utc
 from cutover.engine.access import Principal
-from cutover.engine.interpreter import neutralise
+from cutover.engine.interpreter import clip, neutralise
 from cutover.engine.queries import GROUP_LABEL, Snapshot, TaskRow, kpis, progress_by, snapshot
 
 log = logging.getLogger("cutover.chat")
@@ -179,7 +179,7 @@ class ToolBox:
 
     def _blocker(self, b) -> dict:  # noqa: ANN001
         if b.task_id is None:
-            return {"task_id": "(outside your view)", "status": b.status}
+            return {"task_id": "(outside your view)"}
         self.returned_ids.add(b.task_id)
         return {"task_id": b.task_id, "name": _txt(b.name), "status": b.status}
 
@@ -190,7 +190,7 @@ class ToolBox:
         path = []
         for p in fv.critical_path:
             if p.task_id is None:
-                path.append({"task_id": "(outside your view)", "forecast_end": _when(p.forecast_end, self.settings)})
+                path.append({"task_id": "(outside your view)"})
             else:
                 self.returned_ids.add(p.task_id)
                 path.append({"task_id": p.task_id, "name": _txt(p.name),
@@ -290,15 +290,20 @@ class ChatResult:
     error: str | None = None
 
 
-def _escape_tags(text: str) -> str:
-    return neutralise(text).replace("<user_question", "[user_question").replace("</user_question", "[/user_question")
+MAX_QUESTION_CHARS = 2000
+
+
+def _escape_tags(text: str, limit: int = MAX_QUESTION_CHARS) -> str:
+    """Neutralise every tag-like text (incl. <user_question>) and cap the length."""
+    return neutralise(clip(text, limit))
 
 
 def build_messages(question: str, history: list[tuple[str, str]]) -> list[dict]:
+    """Earlier answers are replayed neutralised too: they may quote plan text (Phase 9, L3)."""
     msgs: list[dict] = []
     for q, a in history[-HISTORY_TURNS:]:
         msgs.append({"role": "user", "content": f"<user_question>\n{_escape_tags(q)}\n</user_question>"})
-        msgs.append({"role": "assistant", "content": a or "(no answer)"})
+        msgs.append({"role": "assistant", "content": _escape_tags(a or "(no answer)")})
     msgs.append({"role": "user", "content": f"<user_question>\n{_escape_tags(question)}\n</user_question>"})
     return msgs
 

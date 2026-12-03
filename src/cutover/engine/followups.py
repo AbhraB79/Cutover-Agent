@@ -434,8 +434,8 @@ def _fire(engine: Engine, mailer: MailProvider, settings: Settings, clock: Clock
         return None
 
     if to_send:
-        sent = [deliver(engine, mailer, clock, n_id, email, actor=AGENT, report=report.notify) is not None
-                for n_id, email in to_send]
+        sent = [deliver(engine, mailer, clock, n_id, email, actor=AGENT, report=report.notify,
+                        settings=settings) is not None for n_id, email in to_send]
         outcome = "sent" if any(sent) else _combined(states + ["failed"])
         with Session(engine) as s, s.begin():
             s.get(Followup, f_id).outcome = outcome

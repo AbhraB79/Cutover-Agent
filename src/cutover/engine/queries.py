@@ -200,7 +200,7 @@ def _forecast_view(fc: CutoverForecast, visible: set[str], s: Session, principal
                    settings: Settings) -> ForecastView:
     path = tuple(
         PathStep(tid, fc.tasks[tid].name, fc.tasks[tid].forecast_end, fc.tasks[tid].slip_min) if tid in visible
-        else PathStep(None, None, fc.tasks[tid].forecast_end, None)
+        else PathStep(None, None, None, None)  # hidden: only its position on the path
         for tid in fc.critical_path)
     return ForecastView(
         available=fc.available, planned_end=fc.planned_end, forecast_end=fc.forecast_end, slip_min=fc.slip_min,
@@ -236,7 +236,7 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
         late = int((now - v.planned_end).total_seconds() // 60) if overdue else 0
         blockers = tuple(
             Blocker(p, views[p].name, views[p].status) if p in visible and p in views
-            else Blocker(None, None, views[p].status if p in views else None)
+            else Blocker(None, None, None)  # hidden: not even its status (Phase 9, L1)
             for p in v.predecessors if p not in views or canonical(views[p].status) != COMPLETED)
         changed_to, why = reasons.get(tid, ("", ""))
         stage, nxt, nxt_at = _ladder(facts[tid], settings, overdue) if tid in facts else (None, None, None)

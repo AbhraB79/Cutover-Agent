@@ -205,7 +205,7 @@ def send_digest(engine: Engine, mailer: MailProvider, settings: Settings, clock:
         log.info("digest raced", extra={"fields": {"event": "digest_race", "slot": key}})
         return report
     for n_id, email in to_send:
-        deliver(engine, mailer, clock, n_id, email, actor=actor, report=report.notify)
+        deliver(engine, mailer, clock, n_id, email, actor=actor, report=report.notify, settings=settings)
     if report.created:
         log.info("dashboard digest", extra={"fields": {"event": "dashboard_digest", "slot": key,
                                                        "sent": len(report.notify.sent)}})

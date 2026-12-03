@@ -1,0 +1,131 @@
+# Runbook: SAP Cutover Agent (PoC)
+
+For the person operating the agent during a cutover rehearsal or go-live. Commands are run
+from the repository folder. "Simulated" times come from the agent's clock (time travel on
+the Readiness page); "real" times are wall-clock.
+
+## 1. Start, stop, status
+
+| Task | Command / where |
+|---|---|
+| Start (build if needed) | `docker compose up --build -d` |
+| Stop (keeps data) | `docker compose stop` |
+| Restart the agent only | `docker compose restart agent` (safe: no duplicate emails or chats) |
+| Logs (JSON lines) | `docker compose logs -f agent` / `docker compose logs -f ui` |
+| Health | `docker compose ps` (healthy / unhealthy), Status page |
+
+**Healthy agent:** it wrote a heartbeat in the last 3 × `POLL_INTERVAL_SECONDS`.
+
+- **Agent unhealthy:**
+  1. Read `docker compose logs agent`.
+  2. Look for `standby`. It means another agent instance holds the lease, which is normal for up to about 90 s after a crash.
+  3. Look for `tick_error` / `step_failed`. The Status page and the audit trail show which step failed and its error class.
+- **UI unhealthy:** restart the UI with `docker compose restart ui`. The UI waits for a healthy agent.
+
+**Only one agent may run.** A database lease (`app_state.agent_lease`) makes any second
+instance wait in standby. Never use `--scale agent=2`. After a hard crash, the lease
+expires after 3 × poll interval (real time) and a restarted agent takes over.
+
+## 2. Access to the UI
+
+- The UI listens on `127.0.0.1:8501` only. To reach it from another machine, use an SSH tunnel: `ssh -L 8501:localhost:8501 host`. Never open the port publicly: the PoC has **no login**.
+- Reading pages:
+  - "Viewing as" in the sidebar decides what a page shows.
+  - Assignees see only their own tasks and mail.
+  - A Workstream Lead sees their stream.
+  - The Cutover Manager and Leadership see everything.
+- Every **write action** needs the viewer "Cutover Manager" plus `UI_ADMIN_PASSWORD`. That covers:
+  - time travel;
+  - pause;
+  - status override;
+  - run-now buttons;
+  - simulated replies;
+  - Resend;
+  - plan import;
+  - sending the digest.
+- With an empty `UI_ADMIN_PASSWORD`, every write action is disabled.
+- Failed unlock attempts are audited (`ui_unlock_failed`). Audit rows name the viewer, e.g. `ui:Cutover Manager`.
+
+## 3. Pause and resume (FR-09)
+
+Readiness page → "Global pause" → enter a reason → **Pause agent**. While paused:
+- no ready emails;
+- no reply processing;
+- no follow-ups, chats or digests;
+- a message already queued is held back at the last moment.
+
+**Resume** continues with only the *next* step of each overdue task (no burst). The
+agent also pauses itself when `MAX_OUTBOUND_PER_HOUR` is reached (`pause_on` event with
+actor `agent`). Check what was sent before resuming.
+
+## 4. Status override (FR-09)
+
+Readiness page → "Status override" → task, new status, reason → **Save status**.
+- It is audited (`task_status_override`) and written back to the Excel plan.
+- It starts a new follow-up round: one new reminder ladder and one new FR-14 chat if the task is still overdue.
+- Completed releases successors; they are emailed on the next loop.
+- Use it to release tasks that are "On Hold - Manager". These are unclear replies, replies from the wrong sender, or an LLM outage.
+
+## 5. Plan changes
+
+- **Edit the plan:** edit `data/plan/cutover_plan.xlsx` and save. Within about 10 s plus one loop, the agent re-imports it (`plan_reloaded` event).
+  - Runtime status, % complete and comments stay as the agent recorded them.
+  - Plan fields (names, dates, durations, assignees, predecessors) are refreshed.
+- **A broken file** is reported once (`plan_reload_failed`) and the previous plan stays in force. Fix the file and save again.
+- **Manual import:** Plan & Validation page (Validate, then Import), or `docker compose exec agent python -m cutover.agent.import_plan`.
+
+## 6. Messages that failed or were interrupted
+
+Simulated Inbox → Notifications.
+- **"reserved":** the agent stopped mid-send, so the email may or may not have arrived. Check with the recipient first, then **Resend** with a reason.
+- **"failed":** the provider refused it. The reason shows the error class only.
+- **"skipped":** it was not allowed: allow-list, pause or DRY_RUN. It is retried automatically once the cause is gone.
+- **Follow-up steps are not re-sent.** If one was skipped because of an auto-pause, the ladder continues with the next step. Use **Resend** for the skipped one if needed.
+
+## 7. Time travel (tests and rehearsals only)
+
+Readiness page → +15 min / +1 h / +1 day / Jump / Reset.
+- Real email is impossible while the offset is not zero.
+- Time travel never affects the agent lease or health checks, which use real time.
+
+## 8. Backup and restore
+
+| Task | Command |
+|---|---|
+| Back up (online, while running) | `docker compose exec agent python -m cutover.tools.backup_db` → `data/backups/cutover-<UTC>.db`, keeps 14 |
+| Back up before a rehearsal | the same, plus copy `data/backups/` off the host |
+| Restore | `docker compose stop agent ui` → `docker compose run --rm agent python -m cutover.tools.backup_db --restore /data/backups/cutover-<UTC>.db` → `docker compose up -d` |
+
+- Restore refuses while an agent holds the lease (use `--force` only if you are sure it is stopped).
+- Every backup is integrity-checked.
+- Schedule a backup with cron on the host, e.g. hourly during go-live: `0 * * * * cd /path && docker compose exec -T agent python -m cutover.tools.backup_db`.
+
+## 9. Rotate a secret
+
+1. Create the new key or password at the provider (Anthropic console, mail account).
+2. Edit `.env` (never commit it). Change `ANTHROPIC_API_KEY`, `MAIL_PASSWORD` or `UI_ADMIN_PASSWORD`.
+3. Run `docker compose up -d` (this recreates both containers with the new environment).
+4. Revoke the old key or password at the provider.
+5. Check that the Status page shows `****` and the agent log shows no `llm_not_configured` warning.
+
+Changing `UI_ADMIN_PASSWORD` logs out every UI session that was unlocked.
+
+## 10. LLM outage
+
+- **Symptoms:** replies show intent "not classified" with an error class in Simulated Inbox → Interpretations, and tasks go "On Hold - Manager".
+- **What happens:** nothing is decided by guesswork (FR-08). The agent keeps sending ready emails, follow-ups, chats and digests.
+- **What to do:**
+  1. Wait for the API, or check the key (section 9).
+  2. Release the held tasks with status overrides after checking each reply.
+
+## 11. What is logged
+
+- **Format:** JSON lines on stdout.
+- **What a line contains:** metadata only (event, task IDs, counts, error class).
+- **What it never contains:**
+  - email or chat text;
+  - LLM prompts;
+  - secrets;
+  - SQL parameter values.
+- **Email addresses** are shortened to `ab****@domain`.
+- **The full record** is in the audit table `events` (append-only), viewable on the Plan & Validation page.

@@ -17,6 +17,7 @@ from cutover.db import Event, Message, Notification, init_db, make_engine
 from cutover.engine.notifier import notify_ready
 from cutover.engine.plan_store import run_import
 from plan_helpers import write_plan
+from ui_helpers import as_viewer, manager
 
 PAGE = str(Path(__file__).resolve().parents[1] / "src" / "cutover" / "ui" / "views" / "inbox.py")
 T1 = "tester1@example.com"
@@ -47,10 +48,10 @@ def ui_engine(tmp_path, monkeypatch):
 
 
 def test_inbox_shows_mail_and_sends_reply(ui_engine):
-    at = AppTest.from_file(PAGE, default_timeout=30).run()
+    at = manager(PAGE).run()
     assert not at.exception
     at.selectbox(key="inbox_person").select(T1).run()
-    assert any("[CUT:A]" in e.label for e in at.expander)
+    assert any("[CUT:A]" in e.label.replace("\\", "") for e in at.expander)  # labels are md-escaped
 
     at.selectbox(key="reply_task").select("A")
     at.selectbox(key="reply_kind").select("DONE")
@@ -70,7 +71,7 @@ def test_resend_reserved_from_inbox(ui_engine):
         n.state = "reserved"
         n_id = n.id
         s.execute(Message.__table__.delete().where(Message.task_id == "B"))
-    at = AppTest.from_file(PAGE, default_timeout=30).run()
+    at = manager(PAGE).run()
     assert not at.exception
     assert any("reserved" in w.value for w in at.warning)
     at.text_input(key=f"resend_reason_{n_id}").input("assignee says nothing arrived")
@@ -79,7 +80,7 @@ def test_resend_reserved_from_inbox(ui_engine):
     with Session(ui_engine) as s:
         assert s.get(Notification, n_id).state == "sent"
         ev = s.scalars(select(Event).where(Event.event_type == "notification_resend")).one()
-    assert ev.actor == "ui" and ev.reason == "assignee says nothing arrived"
+    assert ev.actor == "ui:Cutover Manager" and ev.reason == "assignee says nothing arrived"
 
 
 def test_run_notifier_now_button(ui_engine):
@@ -88,14 +89,14 @@ def test_run_notifier_now_button(ui_engine):
     with Session(ui_engine) as s, s.begin():  # a new ready task appears after the fixture's run
         s.add(Task(task_id="C", name="Third", primary_email=T1, status="Not Started",
                    created_utc=datetime(2026, 12, 5), updated_utc=datetime(2026, 12, 5)))
-    at = AppTest.from_file(PAGE, default_timeout=30).run()
+    at = manager(PAGE).run()
     at.button(key="run_notifier").click().run()
     assert not at.exception
     assert any("sent 1" in s.value and "C" in s.value for s in at.success)
     with Session(ui_engine) as s:
         assert s.scalars(select(Message).where(Message.task_id == "C")).one().to_addr == T1
         ev = s.scalars(select(Event).where(Event.event_type == "notifier_run_manual")).one()
-    assert ev.actor == "ui"
+    assert ev.actor == "ui:Cutover Manager"
 
 
 def test_process_replies_now_shows_interpretation(ui_engine, tmp_path, monkeypatch):
@@ -111,12 +112,25 @@ def test_process_replies_now_shows_interpretation(ui_engine, tmp_path, monkeypat
     clock = SimulatedClock(ui_engine, get_settings().tz)
     simulate_reply(ui_engine, clock, "A", T1, "WHAT?!")
 
-    at = AppTest.from_file(PAGE, default_timeout=30).run()
+    at = manager(PAGE).run()
     at.button(key="run_replies").click().run()
     assert not at.exception
     assert any("A → HOLD" in s.value and "LLM calls: 1" in s.value for s in at.success)
-    assert any("UNCLEAR (0.90) → HOLD" in e.label for e in at.expander)
+    assert any("UNCLEAR (0.90) → HOLD" in e.label.replace("\\", "") for e in at.expander)
     assert len(fake.calls) == 1
     with Session(ui_engine) as s:
         ev = s.scalars(select(Event).where(Event.event_type == "replies_run_manual")).one()
-    assert ev.actor == "ui"
+    assert ev.actor == "ui:Cutover Manager"
+
+
+def test_inbox_is_personal_and_buttons_need_the_unlocked_manager(ui_engine):
+    """Phase 9 H1: an Assignee sees only their own mail; nobody else gets the write buttons."""
+    at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Assignee", email=T1, unlocked=True).run()
+    assert not at.exception
+    assert at.selectbox(key="inbox_person").options == [T1]
+    assert not {"Run notifier now", "Process replies now", "Send reply"} & {b.label for b in at.button}
+    at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Leadership", unlocked=True).run()
+    assert not at.exception and not [s for s in at.selectbox if s.key == "inbox_person"]
+    assert any("Mailboxes are personal" in i.value for i in at.info)
+    at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Cutover Manager").run()  # not unlocked
+    assert "Run notifier now" not in {b.label for b in at.button}

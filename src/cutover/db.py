@@ -378,7 +378,7 @@ def make_engine(url: str) -> Engine:
     if is_sqlite and parsed.database and parsed.database != ":memory:":
         Path(parsed.database).parent.mkdir(parents=True, exist_ok=True)
 
-    engine = create_engine(url, future=True)
+    engine = create_engine(url, future=True, hide_parameters=True)  # no message text in error logs
 
     if is_sqlite:
 
@@ -403,12 +403,13 @@ def make_readonly_engine(url: str) -> Engine:
     """
     parsed = make_url(url)
     if parsed.get_backend_name() != "sqlite":
-        return create_engine(url, future=True, execution_options={"postgresql_readonly": True})
+        return create_engine(url, future=True, hide_parameters=True,
+                             execution_options={"postgresql_readonly": True})
     if parsed.database and parsed.database != ":memory:":
         path = Path(parsed.database).resolve().as_posix()
-        engine = create_engine(f"sqlite:///file:{path}?mode=ro&uri=true", future=True)
+        engine = create_engine(f"sqlite:///file:{path}?mode=ro&uri=true", future=True, hide_parameters=True)
     else:
-        engine = create_engine(url, future=True)
+        engine = create_engine(url, future=True, hide_parameters=True)
 
     @event.listens_for(engine, "connect")
     def _readonly_pragmas(dbapi_conn, _record) -> None:  # noqa: ANN001

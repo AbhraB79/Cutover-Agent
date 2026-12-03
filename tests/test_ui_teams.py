@@ -16,6 +16,8 @@ from cutover.engine.access import make_principal
 from cutover.engine.overdue_chat import process_overdue_chats
 from cutover.engine.queries import chat_posts, visible_chats
 
+from ui_helpers import manager
+
 VIEWS = Path(__file__).resolve().parents[1] / "src" / "cutover" / "ui" / "views"
 
 
@@ -63,7 +65,7 @@ def test_teams_page_scopes_and_shows_plain_text(ui):
     labels = [e.label for e in at.expander]
     assert len(labels) == 2 and any("Open client" in x for x in labels)
     assert not any("Run overdue chats now" in b.label for b in at.button)
-    at.selectbox(key="viewer_role_w").select("Cutover Manager").run()
+    at = manager(str(VIEWS / "teams.py")).run()
     labels = [e.label for e in at.expander]
     assert len(labels) == 4
     injected = next(x for x in labels if "Payroll check" in x)
@@ -78,10 +80,17 @@ def test_status_page_send_now_only_for_cutover_manager(ui):
     at = AppTest.from_file(str(VIEWS / "status.py"), default_timeout=30).run()
     assert not at.exception
     assert not any(b.label == "Send dashboard email now" for b in at.button)  # default viewer: Assignee
-    at.selectbox(key="viewer_role_w").select("Cutover Manager").run()
+    assert "Configuration (secrets masked)" not in [h.value for h in at.subheader]
+    at.selectbox(key="viewer_role_w").select("Cutover Manager").run()  # chosen but not unlocked
+    assert not any(b.label == "Send dashboard email now" for b in at.button)
+    at = manager(str(VIEWS / "status.py")).run()
     at.button(key="send_digest").click().run()
     assert not at.exception
     with Session(engine) as s:
         d = s.scalars(select(DashboardDigest)).one()
         sent = s.scalars(select(Message).where(Message.to_addr == T2, Message.task_id.is_(None))).all()
     assert d.trigger == "manual" and len(sent) == 1
+    with Session(engine) as s:
+        from cutover.db import Event
+        ev = s.scalars(select(Event).where(Event.event_type == "dashboard_digest_created")).one()
+    assert ev.actor == "ui:Cutover Manager"

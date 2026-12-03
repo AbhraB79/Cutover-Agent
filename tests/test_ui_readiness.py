@@ -14,6 +14,7 @@ from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.db import Event, Task, is_paused, make_engine
 from cutover.engine.plan_store import run_import
+from ui_helpers import as_viewer, manager
 
 PAGE = str(Path(__file__).resolve().parents[1] / "src" / "cutover" / "ui" / "views" / "readiness.py")
 
@@ -44,7 +45,7 @@ def _metrics(at):
 
 
 def test_readiness_page_controls(ui_engine):
-    at = AppTest.from_file(PAGE, default_timeout=30).run()
+    at = manager(PAGE).run()
     assert not at.exception
     m = _metrics(at)
     assert m["Ready"] == "0" and m["Global pause"] == "off"
@@ -120,7 +121,7 @@ def followup_engine(tmp_path, monkeypatch):
 def test_followups_tab_and_run_button(followup_engine):
     from cutover.db import Followup
 
-    at = AppTest.from_file(PAGE, default_timeout=30).run()
+    at = manager(PAGE).run()
     assert not at.exception
     df = at.dataframe[-1].value
     row = df[df["Task ID"] == "A"].iloc[0]
@@ -139,4 +140,31 @@ def test_followups_tab_and_run_button(followup_engine):
     with Session(followup_engine) as s:
         assert s.scalars(select(Followup)).one().outcome == "sent"
         ev = s.scalars(select(Event).where(Event.event_type == "followups_run_manual")).all()
-    assert len(ev) == 2 and ev[-1].actor == "ui"
+    assert len(ev) == 2 and ev[-1].actor == "ui:Cutover Manager"
+
+
+def test_controls_need_cutover_manager_and_admin_password(ui_engine):
+    """Phase 9 H1: no write control without the Cutover Manager viewer AND the admin password."""
+    labels = {"+15 min", "Pause agent", "Save status", "Run follow-ups now"}
+    for role, unlocked in (("Leadership", True), ("Cutover Manager", False)):
+        at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), role, unlocked=unlocked).run()
+        assert not at.exception
+        assert not labels & {b.label for b in at.button}, role
+        assert any("Cutover Manager only" in c.value for c in at.caption)
+    at = manager(PAGE).run()
+    assert {"+15 min", "Pause agent"} <= {b.label for b in at.button}
+
+
+def test_wrong_password_is_refused_and_audited(ui_engine):
+    at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Cutover Manager").run()
+    pw = next(t for t in at.sidebar.text_input if "Admin password" in t.label)
+    pw.input("wrong guess")
+    at.sidebar.button[-1].click().run()
+    assert any("Wrong password" in e.value for e in at.error)
+    assert "+15 min" not in {b.label for b in at.button}
+    with Session(ui_engine) as s:
+        assert s.scalars(select(Event).where(Event.event_type == "ui_unlock_failed")).first() is not None
+    pw = next(t for t in at.sidebar.text_input if "Admin password" in t.label)
+    pw.input("test-admin-password")
+    at.sidebar.button[-1].click().run()
+    assert "+15 min" in {b.label for b in at.button}

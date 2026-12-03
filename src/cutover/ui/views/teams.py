@@ -18,6 +18,7 @@ from cutover.config import get_settings
 from cutover.engine.overdue_chat import process_overdue_chats
 from cutover.engine.queries import chat_posts, visible_chats
 from cutover.ui.common import get_engine, get_readonly_engine, md_escape
+from cutover.ui.guard import can_write, locked_note
 from cutover.ui.viewer import viewer_sidebar
 
 settings = get_settings()
@@ -35,7 +36,9 @@ st.caption(f"Viewing as **{md_escape(principal.label)}** · CHAT_PROVIDER={setti
            f"leaves this machine) · a group chat opens once per task and follow-up episode when a task is more than "
            f"{settings.teams_chat_overdue_min} min overdue (FR-14).")
 
-if principal.sees_everything and st.button("Run overdue chats now", key="run_chats"):
+if not can_write(principal):
+    locked_note("Run overdue chats now")
+elif st.button("Run overdue chats now", key="run_chats"):
     try:
         rep = process_overdue_chats(engine, make_chat_provider(settings, engine, clock), settings, clock)
     except ValueError as exc:

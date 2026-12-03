@@ -1,3 +1,11 @@
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["cutover"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

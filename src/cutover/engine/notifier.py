@@ -49,6 +49,8 @@ from cutover.db import (
 )
 from cutover.engine import reply_emails
 from cutover.engine.readiness import evaluate
+from cutover.redact import safe_error
+from cutover.engine.outbound_guard import check_at_send, clock_offset
 from cutover.engine.send_guard import check_real_send, is_allowlisted
 from cutover.engine.status import NOT_STARTED, READY_NOTIFIED, is_status
 from cutover.engine.task_repo import load_task_views
@@ -183,7 +185,7 @@ def _notify_one(engine: Engine, provider: MailProvider, settings: Settings, cloc
         return
     if prepared is not None:
         n_id, email = prepared
-        deliver(engine, provider, clock, n_id, email, actor=AGENT, report=report)
+        deliver(engine, provider, clock, n_id, email, actor=AGENT, report=report, settings=settings)
 
 
 def _prepare(engine: Engine, provider: MailProvider, settings: Settings, clock: Clock, task_id: str,
@@ -231,7 +233,7 @@ def prepare_notification(s: Session, provider: MailProvider, settings: Settings,
                 _dry_run(s, n, key, provider, render(), sim, report)
             return None
         decision = check_real_send(key.recipient, settings=settings, paused=False,
-                                   clock_offset=_offset(clock), sent_last_hour=_sent_last_hour(s, provider))
+                                   clock_offset=clock_offset(clock), sent_last_hour=_sent_last_hour(s, provider))
         if decision.auto_pause:
             set_paused(s, True, actor=AGENT, reason=decision.reason, sim_utc=sim)
             log.warning("auto-paused", extra={"fields": {"event": "auto_pause", "reason": decision.reason}})
@@ -276,7 +278,7 @@ def resend_notification(engine: Engine, provider: MailProvider, settings: Settin
             raise ValueError("recipient not in ALLOWLIST_EMAILS")
         if provider.is_real:
             decision = check_real_send(n.recipient, settings=settings, paused=False,
-                                       clock_offset=_offset(clock), sent_last_hour=_sent_last_hour(s, provider))
+                                       clock_offset=clock_offset(clock), sent_last_hour=_sent_last_hour(s, provider))
             if not decision.allowed:
                 raise ValueError(f"refused by send guard: {decision.reason}")
         email = render_notification(s, n, settings)
@@ -285,7 +287,7 @@ def resend_notification(engine: Engine, provider: MailProvider, settings: Settin
                      after={"state": RESERVED}, reason=reason.strip())
         n.state, n.reason, n.provider, n.updated_utc = RESERVED, None, provider.name, utcnow_naive()
     report = NotifyReport()
-    mid = deliver(engine, provider, clock, notification_id, email, actor=actor, report=report)
+    mid = deliver(engine, provider, clock, notification_id, email, actor=actor, report=report, settings=settings)
     if mid is None:
         raise RuntimeError("resend failed; see the notification reason")
     return mid
@@ -324,15 +326,30 @@ def _reserve(s: Session, n: Notification | None, key: NoteKey, provider: MailPro
 
 
 def deliver(engine: Engine, provider: MailProvider, clock: Clock, n_id: int, email: OutboundEmail,
-             *, actor: str, report: NotifyReport) -> str | None:
+             *, actor: str, report: NotifyReport, settings: Settings) -> str | None:
     """Send a reserved notification and record the outcome. Returns the message id or None."""
     sim = to_naive_utc(clock.now())
+    with Session(engine) as s, s.begin():  # OutboundGuard: last check right before the provider call
+        n = s.get(Notification, n_id)
+        refused = (check_at_send(s, is_real=provider.is_real, recipients=[n.recipient], settings=settings,
+                                 clock=clock) if n is not None else "notification row missing")
+        if refused is not None and n is not None:
+            n.state, n.reason, n.updated_utc = SKIPPED, f"not sent: {refused}", utcnow_naive()
+            record_event(s, actor=actor, event_type="notification_skipped", sim_utc=sim, entity_type="notification",
+                         entity_id=n.task_id, after={"recipient": n.recipient, "kind": n.kind, "state": SKIPPED},
+                         reason=n.reason)
+    if refused is not None:
+        log.warning("send refused at send time", extra={"fields": {"event": "send_refused",
+                                                                   "task_id": email.task_id, "reason": refused}})
+        report.paused |= refused.startswith("global pause")
+        report.skipped.append((email.task_id or "(no task)", refused))
+        return None
     try:
         mid = provider.send(email)
     except Exception as exc:  # provider error: we believe nothing was sent; do not retry automatically
         with Session(engine) as s, s.begin():
             n = s.get(Notification, n_id)
-            n.state, n.reason, n.updated_utc = FAILED, f"{type(exc).__name__}: {exc}", utcnow_naive()
+            n.state, n.reason, n.updated_utc = FAILED, safe_error(exc), utcnow_naive()
             record_event(s, actor=actor, event_type="notification_failed", sim_utc=sim, entity_type="notification",
                          entity_id=n.task_id, after={"state": FAILED, "recipient": n.recipient}, reason=n.reason)
         log.error("notification failed", extra={"fields": {"event": "notification_failed", "task_id": email.task_id,
@@ -408,10 +425,6 @@ def _message_copy(email: OutboundEmail, provider: MailProvider, mid: str, sim, *
                    task_id=email.task_id, auto_submitted=True, dry_run=dry_run, real_utc=utcnow_naive(), sim_utc=sim)
 
 
-def _offset(clock: Clock) -> timedelta:
-    """SimulatedClock exposes offset(); a plain clock is real time."""
-    get = getattr(clock, "offset", None)
-    return get() if callable(get) else timedelta(0)
 
 
 def _sent_last_hour(s: Session, provider: MailProvider) -> int:

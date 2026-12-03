@@ -8,7 +8,7 @@ from sqlalchemy import inspect, text
 
 from cutover.db import Base, init_db, make_engine
 
-HEAD = "0005_phase8_chat_digest"
+HEAD = "0006_pg_append_only_events"
 
 
 def version(engine) -> str:

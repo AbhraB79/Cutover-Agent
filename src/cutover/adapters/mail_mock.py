@@ -96,11 +96,15 @@ def simulate_reply(engine: Engine, clock: Clock, task_id: str, from_email: str, 
         raise ValueError("reply text is empty")
     if not _TASK_ID_RE.match(task_id):
         raise ValueError(f"invalid task id: {task_id!r}")
+    tag = task_tag(task_id)
     with Session(engine) as s:
+        # Reply to the last email THIS person got about the task that carries the tag, as a
+        # real person would. (Escalations to managers / Leadership deliberately carry no tag.)
         last = s.scalars(select(Message)
                          .where(Message.direction == "out", Message.task_id == task_id,
-                                Message.dry_run.is_(False))
+                                Message.to_addr == from_email.lower(), Message.dry_run.is_(False),
+                                Message.subject.contains(tag))
                          .order_by(Message.id.desc()).limit(1)).first()
-    subject = f"Re: {last.subject}" if last else f"Re: {task_tag(task_id)}"
+    subject = f"Re: {last.subject}" if last else f"Re: {tag}"
     return MockMailProvider(engine, clock).inject_inbound(
         from_addr=from_email, subject=subject, body=text, in_reply_to=last.message_id if last else None)

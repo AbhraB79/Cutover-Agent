@@ -58,6 +58,11 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
 - Tests run in the Docker image (host python lacks the deps): mount src/, tests/ and
   data/sample into cutover-agent-agent and run `python -m pytest -q`.
 - Commands: `docker compose up --build`, `docker compose logs -f agent`, `pytest -q`.
+- Only notifier.deliver() and overdue_chat._post() may call a provider (send / create_chat /
+  post_message), after check_at_send(); tests/test_outbound_guard.py enforces this.
+- Every provider class declares is_real explicitly (no default). UI write actions use
+  ui/guard.can_write(). New log fields: metadata only (no message text).
+- Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
 
 ## Working agreement
 - Work on ONE phase at a time. Propose a plan first, wait for approval.
@@ -73,10 +78,13 @@ src/cutover/
   db.py              # SQLAlchemy engine (SQLite WAL), models, small helpers
   migrate.py         # runs Alembic at startup (init_db); migrations/ holds the revisions
   logging_setup.py   # JSON-lines logging
-  agent/main.py      # agent loop (python -m cutover.agent.main)
+  redact.py          # redact()/safe_error(): secrets + email addresses out of logs, reasons, UI
+  agent/main.py      # agent loop (python -m cutover.agent.main); each step isolated (run_step)
+  agent/lease.py     # single-instance DB lease; a second agent waits in standby
   ui/app.py          # Streamlit UI (Dashboard, Chat, Status, Plan, Readiness, Simulated Inbox,
                      #   Simulated Teams)
   ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
+  ui/guard.py        # write actions: Cutover Manager viewer + UI_ADMIN_PASSWORD (can_write)
   ui/charts.py       # Plotly builders; colours from the validated dataviz palette
   engine/            # deterministic cutover logic (readiness, states, escalation)
     interpreter.py   # reply classification schema + prompt (pure)
@@ -88,10 +96,13 @@ src/cutover/
     forecast_alert.py # one audit event when the forecast slip crosses/clears the threshold
     overdue_chat.py  # FR-14 group chat per task+episode when > TEAMS_CHAT_OVERDUE_MIN overdue
     dashboard_email.py # FR-13 digest every DASHBOARD_EMAIL_INTERVAL_MIN (one per clock-aligned slot)
+    outbound_guard.py # check_at_send(): last check before ANY provider call (pause, allow-list, DRY_RUN)
+    plan_watch.py    # re-import the plan when the Excel file changes (ignores own write-backs)
     access.py        # roles + visible_task_ids(): THE access gate for dashboard and chat
     queries.py       # read-only snapshot shared by dashboard and chatbot (FR-10/12/13)
     chat.py          # chatbot: read-only scoped tools, loop, answer check/redaction
   adapters/          # PlanSource, MailProvider, ChatProvider (chat_base/chat_mock), Directory, LLMClient
-  tools/             # CLIs: simulate_reply, eval_replies (real model, run manually)
+  tools/             # CLIs: simulate_reply, eval_replies (real model, run manually),
+                     #   backup_db (online backup/restore), healthcheck (docker health)
 tests/               # pytest; engine code test-first; fixtures/replies.json = labelled replies
 ```

@@ -49,7 +49,7 @@ def test_snapshot_groups_overdue_and_scope(env):
 def test_predecessors_outside_scope_are_hidden(env):
     _, ro, _, _ = env
     b = snap(ro, role="Workstream Lead", stream="Finance").by_id()["B"]
-    assert [(x.task_id, x.status) for x in b.blockers] == [(None, "Ready - Notified")]
+    assert [(x.task_id, x.status) for x in b.blockers] == [(None, None)]  # Phase 9: not even the status of a hidden task
     b_all = snap(ro, role="Leadership").by_id()["B"]
     assert [x.task_id for x in b_all.blockers] == ["A"]
 

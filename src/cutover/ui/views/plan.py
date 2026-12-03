@@ -3,6 +3,10 @@
 Lets the Cutover Manager validate or import the plan at PLAN_PATH and inspect
 the result: import report, tasks with sections, dependencies, quarantine,
 people / support teams and the import history.
+
+Access (Phase 9): People details, support teams and audit JSON are coordinator data, so
+the page is for the Cutover Manager and Leadership; Validate / Import need the unlocked
+Cutover Manager.
 """
 
 from __future__ import annotations
@@ -24,11 +28,18 @@ from cutover.db import Event, Person, PlanImport, SupportTeam, Task, TaskDep
 from cutover.engine.plan_import import ImportReport
 from cutover.engine.plan_store import latest_import, report_of, run_import, validate_plan
 from cutover.ui.common import get_engine, local
+from cutover.ui.guard import actor, can_write, locked_note
+from cutover.ui.viewer import viewer_sidebar
 
 settings = get_settings()
 engine = get_engine()
 
 st.title("Plan & Validation")
+principal = viewer_sidebar()
+if principal is None or not principal.sees_everything:
+    st.info("This page is for the Cutover Manager and Leadership. Your tasks are on the Dashboard.")
+    st.stop()
+WRITE = can_write(principal)
 
 # --- source and actions -------------------------------------------------------
 
@@ -47,11 +58,15 @@ strict = st.toggle(
 )
 run_settings = settings.model_copy(update={"import_strict": strict})
 
-c1, c2, _ = st.columns([1, 1, 4])
-do_validate = c1.button("Validate only", disabled=not plan_path.exists(),
-                        help="Apply all rules and show the report. The database is not changed.")
-do_import = c2.button("Import plan", type="primary", disabled=not plan_path.exists(),
-                      help="Validate and save tasks, dependencies and people. Agent-owned status is kept.")
+do_validate = do_import = False
+if WRITE:
+    c1, c2, _ = st.columns([1, 1, 4])
+    do_validate = c1.button("Validate only", disabled=not plan_path.exists(),
+                            help="Apply all rules and show the report. The database is not changed.")
+    do_import = c2.button("Import plan", type="primary", disabled=not plan_path.exists(),
+                          help="Validate and save tasks, dependencies and people. Agent-owned status is kept.")
+else:
+    locked_note("Validate / Import plan")
 
 if do_validate or do_import:
     try:
@@ -60,13 +75,15 @@ if do_validate or do_import:
             st.session_state["validation"] = validate_plan(source, run_settings).to_dict()
         else:
             st.session_state.pop("validation", None)
-            rep = run_import(engine, source, run_settings, SimulatedClock(engine, settings.tz), actor="ui")
+            rep = run_import(engine, source, run_settings, SimulatedClock(engine, settings.tz),
+                             actor=actor(principal))
             (st.success if rep.ok else st.error)(
                 f"Import {'saved' if rep.ok else 'FAILED, nothing changed'}: "
                 f"{rep.counts.get('tasks', 0)} tasks, {rep.counts.get('errors', 0)} errors, "
                 f"{rep.counts.get('warnings', 0)} warnings")
     except Exception as exc:  # unreadable file etc.: show it, don't crash the page
-        st.error(f"Could not read the plan: {type(exc).__name__}: {exc}")
+        st.error(f"Could not read the plan file ({type(exc).__name__}). Check that it is a valid .xlsx "
+                 "and not open with a lock; details are in the agent log.")
 
 
 # --- report rendering ---------------------------------------------------------

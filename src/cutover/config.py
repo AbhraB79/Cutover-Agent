@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     imap_folder: str = "cutover-poc"
     mail_user: str = ""
     mail_password: SecretStr = SecretStr("")
+    # Phase 9: shared password for Cutover Manager write actions in the PoC UI (no login yet).
+    # Empty = all UI write actions are disabled.
+    ui_admin_password: SecretStr = SecretStr("")
     mail_from_name: str = "SAP Cutover Agent (PoC)"
     email_subject_prefix: str = "[PoC] "
     max_outbound_per_hour: int = Field(20, ge=0)
@@ -135,6 +138,8 @@ class Settings(BaseSettings):
                 shown = _mask_email(value)
             elif name == "database_url":
                 shown = _mask_url_password(value)
+            elif name == "allowlist_emails":  # addresses are personal data: count + masked
+                shown = f"{len(value)} address(es): " + ", ".join(_mask_email(v) for v in value) if value else "(empty)"
             elif isinstance(value, list):
                 shown = ", ".join(value)
             elif value is None:

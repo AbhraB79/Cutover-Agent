@@ -290,7 +290,7 @@ def _process_one(engine: Engine, mailer: MailProvider, llm: LLMClient, settings:
         return None
 
     for n_id, email in to_send:
-        deliver(engine, mailer, clock, n_id, email, actor=AGENT, report=report.notify)
+        deliver(engine, mailer, clock, n_id, email, actor=AGENT, report=report.notify, settings=settings)
 
     if snap is not None and decision.action in _STATUS_ACTIONS:
         _sync_plan(engine, plan_source, snap.task_id, clock, report)

@@ -11,3 +11,4 @@ python-dotenv
 tenacity
 tzdata
 pytest
+pytest-cov

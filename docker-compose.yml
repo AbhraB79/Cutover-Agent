@@ -6,15 +6,31 @@ services:
     volumes:
       - ./data:/data
     restart: unless-stopped
+    # Phase 9: healthy = a heartbeat in the last 3 x POLL_INTERVAL_SECONDS
+    healthcheck:
+      test: ["CMD", "python", "-m", "cutover.tools.healthcheck", "agent"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    # Only ONE agent may run (DB lease); never `docker compose up --scale agent=2`.
 
   ui:
     build: .
     command: streamlit run src/cutover/ui/app.py --server.port=8501 --server.address=0.0.0.0
     env_file: .env
     ports:
-      - "8501:8501"
+      # Phase 9: reachable from this machine only. The PoC UI has no login (see docs/RUNBOOK.md).
+      - "127.0.0.1:8501:8501"
     volumes:
       - ./data:/data
     depends_on:
-      - agent
+      agent:
+        condition: service_healthy
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-m", "cutover.tools.healthcheck", "ui"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3

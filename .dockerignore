@@ -1,0 +1,14 @@
+# Phase 9: keep secrets, live data and local clutter out of the build context.
+.env
+*.env
+!.env.example
+data/
+.git/
+.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+htmlcov/
+.coverage
+*.log
+.claude/

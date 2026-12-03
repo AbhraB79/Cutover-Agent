@@ -60,9 +60,15 @@ class InboundEmail:
 
 class MailProvider(ABC):
     name: str = "base"
-    # True only for providers that deliver to real mailboxes. Real providers must call
-    # engine.send_guard.check_real_send() before every send.
-    is_real: bool = False
+    # True only for providers that deliver to real mailboxes. There is NO default
+    # (Phase 9): every provider class must declare it, so a real adapter can never
+    # skip DRY_RUN / clock-offset / hourly-cap checks by forgetting the flag.
+    is_real: bool
+
+    def __init_subclass__(cls, **kw) -> None:  # noqa: ANN003
+        super().__init_subclass__(**kw)
+        if not any("is_real" in vars(k) for k in cls.__mro__ if k is not MailProvider):
+            raise TypeError(f"{cls.__name__} must declare is_real = True/False")
 
     @abstractmethod
     def send(self, email: OutboundEmail) -> str:

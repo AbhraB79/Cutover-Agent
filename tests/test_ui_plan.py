@@ -7,6 +7,8 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
+from ui_helpers import as_viewer, manager
+
 from cutover.config import get_settings
 
 PAGE = str(Path(__file__).resolve().parents[1] / "src" / "cutover" / "ui" / "views" / "plan.py")
@@ -29,7 +31,7 @@ def _button(at: AppTest, label: str):
 
 
 def test_plan_page_validate_then_import(ui_env):
-    at = AppTest.from_file(PAGE, default_timeout=30).run()
+    at = manager(PAGE).run()
     assert not at.exception
     assert any("No import yet" in i.value for i in at.info)
 
@@ -47,3 +49,10 @@ def test_plan_page_validate_then_import(ui_env):
 def test_app_router_runs(ui_env):
     at = AppTest.from_file(APP, default_timeout=30).run()
     assert not at.exception
+
+
+def test_plan_page_is_for_coordinators_and_import_needs_unlock(ui_env):
+    at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Workstream Lead", stream="Basis").run()
+    assert not at.exception and any("for the Cutover Manager and Leadership" in i.value for i in at.info)
+    at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Leadership", unlocked=True).run()
+    assert not at.exception and "Import plan" not in {b.label for b in at.button}
