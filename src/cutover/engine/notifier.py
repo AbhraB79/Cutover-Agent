@@ -294,9 +294,10 @@ def render_notification(s: Session, n: Notification, settings: Settings) -> Outb
     """Re-create the email of an existing notification (used by Resend)."""
     if n.kind == KIND_READY:
         return _email_for(s, s.get(Task, n.task_id), settings)
-    if n.kind in ("reminder", "backup_escalation", "manager_escalation"):
-        from cutover.engine import followup_emails  # local: followups imports this module
+    from cutover.engine import followup_emails  # local: followups imports this module
+    from cutover.engine.followups import FOLLOWUP_KINDS
 
+    if n.kind in FOLLOWUP_KINDS:  # incl. workstream_lead_escalation / leadership_escalation (FR-11)
         return followup_emails.render_for_notification(s, n, settings)
     return reply_emails.render_for_notification(s, n, settings)
 

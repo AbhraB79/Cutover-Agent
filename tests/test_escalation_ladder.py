@@ -195,3 +195,29 @@ def test_without_cutover_start_undated_tasks_get_no_followups(env):
     engine, _, _ = env
     assert run(env, at(23), settings(cutover_start="")).fired == []
     assert steps(engine, "A") == []
+
+
+@pytest.mark.parametrize("kind,to", [("workstream_lead_escalation", LEAD), ("leadership_escalation", BOSS1)])
+def test_failed_escalation_above_backup_can_be_resent(env, kind, to):
+    """Regression (Phase 7): Resend of the new kinds used the reply-email renderer and failed."""
+    from cutover.engine.notifier import resend_notification
+
+    engine, clock, _ = env
+
+    class Down(MockMailProvider):
+        def send(self, email):
+            raise ConnectionError("SMTP down")
+
+    for when in (at(10, 20), at(10, 50), at(11, 20)):
+        run(env, when)
+    run(env, at(11, 50), mailer=Down(engine, clock))
+    run(env, at(12, 20))
+    run(env, at(12, 50), mailer=Down(engine, clock))
+    with Session(engine) as s:
+        n = s.scalars(select(Notification).where(Notification.kind == kind, Notification.recipient == to,
+                                                 Notification.task_id == "A")).one()
+    assert n.state == "failed"
+    resend_notification(engine, MockMailProvider(engine, clock), settings(), clock, n.id, actor="manager",
+                        reason="mail server back")
+    [m] = mails(engine, to, "A")
+    assert "ESCALATION" in m.subject
