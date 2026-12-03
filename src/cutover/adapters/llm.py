@@ -1,0 +1,133 @@
+"""LLMClient interface and the Anthropic implementation (reply classification).
+
+WHY an interface: handler tests use a fake client (no network, deterministic),
+the agent uses Anthropic, and Azure OpenAI/Graph-era choices stay open.
+
+Safety (golden rules 1, 3, 6):
+- the model only fills engine.interpreter.ReplyClassification via structured
+  outputs (the API guarantees the JSON schema; Sonnet/Opus 5.5 reject forced
+  tool_choice, so structured outputs replace "forced tool use");
+- any failure (network, 4xx/5xx after retries, refusal, truncation, schema)
+  becomes ClassifierResult(error=...) and the handler puts the task On Hold;
+- logs carry model, request id, token counts and latency only: never the email
+  text and never the API key.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Protocol
+
+import anthropic
+from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
+
+from cutover.config import Settings
+from cutover.engine.interpreter import (
+    SYSTEM_PROMPT,
+    ClassifierResult,
+    ReplyClassification,
+    build_user_message,
+)
+
+log = logging.getLogger("cutover.llm")
+
+
+class LLMClient(Protocol):
+    def classify_reply(self, *, task_id: str | None, task_name: str | None, subject: str,
+                       body: str) -> ClassifierResult:
+        """Classify one reply. Must never raise: return ClassifierResult(error=...)."""
+        ...
+
+
+def is_retryable(exc: BaseException) -> bool:
+    """Rate limits, overload/5xx and network problems are worth retrying; a 4xx
+    (bad request, auth, not found) will fail the same way again."""
+    if isinstance(exc, anthropic.APIConnectionError):  # includes APITimeoutError
+        return True
+    if isinstance(exc, anthropic.APIStatusError):
+        return exc.status_code == 429 or exc.status_code >= 500
+    return False
+
+
+class AnthropicLLMClient:
+    def __init__(self, settings: Settings, *, client: anthropic.Anthropic | None = None,
+                 sleep=time.sleep) -> None:  # noqa: ANN001 - sleep injectable for tests
+        self._settings = settings
+        self._model = settings.anthropic_model
+        self._client = client
+        self._sleep = sleep
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    def _get_client(self) -> anthropic.Anthropic:
+        """Created lazily so a missing key only fails the call (-> On Hold), not startup.
+        max_retries=0: tenacity owns retries, so the attempt count is exactly ours."""
+        if self._client is None:
+            key = self._settings.anthropic_api_key.get_secret_value()
+            kwargs = {"api_key": key} if key else {}
+            self._client = anthropic.Anthropic(timeout=self._settings.llm_timeout_seconds, max_retries=0, **kwargs)
+        return self._client
+
+    def classify_reply(self, *, task_id: str | None, task_name: str | None, subject: str,
+                       body: str) -> ClassifierResult:
+        started = time.monotonic()
+        user = build_user_message(task_id=task_id, task_name=task_name, subject=subject, body=body)
+        attempts = 0
+        try:
+            for attempt in Retrying(
+                retry=retry_if_exception(is_retryable),
+                stop=stop_after_attempt(self._settings.llm_max_retries + 1),
+                wait=wait_exponential(multiplier=1, min=1, max=20),
+                sleep=self._sleep,
+                reraise=True,
+            ):
+                with attempt:
+                    attempts += 1
+                    response = self._get_client().messages.parse(
+                        model=self._model,
+                        max_tokens=self._settings.llm_max_tokens,
+                        system=SYSTEM_PROMPT,
+                        messages=[{"role": "user", "content": user}],
+                        output_format=ReplyClassification,
+                        output_config={"effort": "low"},  # simple classification: low effort is enough
+                    )
+        except Exception as exc:  # noqa: BLE001 - every failure must become "not understood"
+            self._log(task_id, started, attempts, error=type(exc).__name__)
+            return ClassifierResult(error=_describe(exc), model=self._model)
+
+        usage = getattr(response, "usage", None)
+        tokens = {"input_tokens": getattr(usage, "input_tokens", None),
+                  "output_tokens": getattr(usage, "output_tokens", None)}
+        error = None
+        parsed = None
+        if response.stop_reason == "refusal":
+            error = "model refused to classify"
+        elif response.stop_reason == "max_tokens":
+            error = "model output truncated (max_tokens)"
+        else:
+            parsed = getattr(response, "parsed_output", None)
+            if not isinstance(parsed, ReplyClassification):
+                error, parsed = "model returned no structured output", None
+        self._log(task_id, started, attempts, request_id=getattr(response, "_request_id", None),
+                  stop_reason=response.stop_reason, error=error, **tokens)
+        return ClassifierResult(classification=parsed, error=error, model=self._model, **tokens)
+
+    def _log(self, task_id: str | None, started: float, attempts: int, **fields) -> None:  # noqa: ANN003
+        level = logging.WARNING if fields.get("error") else logging.INFO
+        log.log(level, "llm classify", extra={"fields": {
+            "event": "llm_classify", "model": self._model, "task_id": task_id, "attempts": attempts,
+            "latency_ms": round((time.monotonic() - started) * 1000), **fields}})
+
+
+def _describe(exc: BaseException) -> str:
+    """Short, secret-free error text for the interpretations row."""
+    if isinstance(exc, anthropic.APIStatusError):
+        return f"{type(exc).__name__} (HTTP {exc.status_code})"
+    return type(exc).__name__
+
+
+def make_llm_client(settings: Settings) -> LLMClient:
+    return AnthropicLLMClient(settings)

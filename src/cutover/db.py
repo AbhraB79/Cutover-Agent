@@ -28,7 +28,6 @@ from sqlalchemy import (
     create_engine,
     event,
     select,
-    text,
 )
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -98,6 +97,7 @@ class Task(Base):
     status: Mapped[str] = mapped_column(String(50), default="Not Started", index=True)
     percent_complete: Mapped[float | None] = mapped_column(Float)
     comments: Mapped[str | None] = mapped_column(Text)
+    actual_end_utc: Mapped[datetime | None] = mapped_column(DateTime)  # set when a reply completes it (FR-06)
     created_utc: Mapped[datetime] = mapped_column(DateTime)
     updated_utc: Mapped[datetime] = mapped_column(DateTime)
 
@@ -195,30 +195,56 @@ class Notification(Base):
            skipped (not allow-listed / guard refused) and dry_run may later upgrade.
     A row left 'reserved' means the agent stopped mid-send: it is never resent
     automatically (at-most-once); the Cutover Manager can Resend from the inbox.
+
+    Reply-driven notifications (escalation, support, backup handover, manager info)
+    use sequence = interpretations.id and link the reply via inbound_message_id.
+    task_id is NULL only for escalations of replies that matched no task.
     """
 
     __tablename__ = "notifications"
     __table_args__ = (UniqueConstraint("task_id", "kind", "recipient", "sequence", name="uq_notification_key"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.task_id"), index=True)
-    kind: Mapped[str] = mapped_column(String(30))  # "ready" now; reminders/escalations later
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.task_id"), index=True)
+    kind: Mapped[str] = mapped_column(String(30))  # ready | escalation | support | backup_handover | manager_info
     recipient: Mapped[str] = mapped_column(String(320))
     sequence: Mapped[int] = mapped_column(Integer, default=1)
     state: Mapped[str] = mapped_column(String(20), index=True)
     reason: Mapped[str | None] = mapped_column(Text)
     provider: Mapped[str | None] = mapped_column(String(20))
     message_id: Mapped[str | None] = mapped_column(String(255))  # provider id once sent / dry-run copy
+    inbound_message_id: Mapped[str | None] = mapped_column(String(255), index=True)  # the reply that caused it
     created_utc: Mapped[datetime] = mapped_column(DateTime)
     updated_utc: Mapped[datetime] = mapped_column(DateTime)
 
 
-_APPEND_ONLY_TRIGGERS = (
-    "CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events "
-    "BEGIN SELECT RAISE(ABORT, 'events is append-only'); END",
-    "CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events "
-    "BEGIN SELECT RAISE(ABORT, 'events is append-only'); END",
-)
+class Interpretation(Base):
+    """One row per processed inbound message (FR-06..08): what the LLM read (if it was
+    asked at all) and what deterministic code decided. The unique message_id is what
+    makes reply processing happen once, even across restarts."""
+
+    __tablename__ = "interpretations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    message_id: Mapped[str] = mapped_column(String(255), unique=True)  # messages.message_id (inbound)
+    task_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    sender: Mapped[str] = mapped_column(String(320))
+    intent: Mapped[str | None] = mapped_column(String(30))  # None when the LLM was not called
+    confidence: Mapped[float | None] = mapped_column(Float)
+    summary: Mapped[str | None] = mapped_column(Text)
+    evidence_quote: Mapped[str | None] = mapped_column(Text)
+    issue_description: Mapped[str | None] = mapped_column(Text)
+    suggested_support_team: Mapped[str | None] = mapped_column(String(255))
+    available_from: Mapped[str | None] = mapped_column(String(255))
+    evidence_ok: Mapped[bool | None] = mapped_column(Boolean)
+    model: Mapped[str | None] = mapped_column(String(100))
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    error: Mapped[str | None] = mapped_column(Text)
+    decision: Mapped[str] = mapped_column(String(30), index=True)
+    decision_reason: Mapped[str | None] = mapped_column(Text)
+    real_utc: Mapped[datetime] = mapped_column(DateTime, index=True)
+    sim_utc: Mapped[datetime] = mapped_column(DateTime)
 
 
 def utcnow_naive() -> datetime:
@@ -256,13 +282,15 @@ def make_engine(url: str) -> Engine:
 
 
 def init_db(engine: Engine) -> None:
-    """Create missing tables. Safe to call from both containers (idempotent).
-    Schema migrations (Alembic) come later when tables start changing."""
-    Base.metadata.create_all(engine)
-    if engine.dialect.name == "sqlite":
-        with engine.begin() as conn:
-            for ddl in _APPEND_ONLY_TRIGGERS:
-                conn.execute(text(ddl))
+    """Bring the schema to the latest Alembic revision. Safe to call from both containers.
+
+    WHY Alembic: create_all() only adds missing tables, never columns, so an existing
+    /data/cutover.db would silently miss new fields. Imported lazily so plain model
+    imports stay light.
+    """
+    from cutover.migrate import upgrade_to_head
+
+    upgrade_to_head(engine)
 
 
 def latest_heartbeat(session: Session) -> Heartbeat | None:

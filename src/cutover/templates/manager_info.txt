@@ -1,0 +1,18 @@
+Hello,
+
+For your information: $headline
+
+Task:             $task_line
+Task status now:  $status
+Reply from:       $sender
+Agent's reading:  $reading
+$details
+Action taken by the agent: $action
+
+----- ORIGINAL MESSAGE (untrusted text, shown exactly as received) -----
+Subject: $orig_subject
+
+$orig_body
+----- END OF ORIGINAL MESSAGE -----
+
+-- SAP Cutover Agent (automatic message)

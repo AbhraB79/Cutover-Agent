@@ -1,0 +1,20 @@
+Hello $team,
+
+A cutover task is BLOCKED and needs your team's help.
+
+Task:      $task_id - $task_name
+System:    $system
+Phase:     $phase
+Assignee:  $sender
+Issue:     $issue
+
+Please investigate and contact the assignee directly. The Cutover Manager has
+been informed. The task stays Blocked until the assignee reports it done.
+
+----- ORIGINAL MESSAGE (untrusted text, shown exactly as received) -----
+Subject: $orig_subject
+
+$orig_body
+----- END OF ORIGINAL MESSAGE -----
+
+-- SAP Cutover Agent (automatic message)

@@ -11,6 +11,10 @@ Order of checks for each ready task (from engine.readiness):
 WHY reserve before sending: if the process dies after the provider accepted
 the mail but before we recorded it, a restart finds the 'reserved' row and does
 NOT send again (at-most-once, golden rule 5). The Cutover Manager can Resend.
+
+prepare_notification() and deliver() are shared with reply handling
+(engine/handlers.py): escalations, support and backup emails pass exactly the
+same pause / allow-list / DRY_RUN / send-guard checks as ready notifications.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, timedelta
+from functools import cache
 from pathlib import Path
 from string import Template
 
@@ -41,6 +46,7 @@ from cutover.db import (
     to_naive_utc,
     utcnow_naive,
 )
+from cutover.engine import reply_emails
 from cutover.engine.readiness import evaluate
 from cutover.engine.send_guard import check_real_send, is_allowlisted
 from cutover.engine.status import NOT_STARTED, READY_NOTIFIED, is_status
@@ -58,6 +64,21 @@ FINAL_STATES = {RESERVED, SENT, FAILED}  # never retried automatically
 RESENDABLE = {RESERVED, FAILED}
 
 
+@dataclass(frozen=True)
+class NoteKey:
+    """The idempotency key of one notification (uq_notification_key) plus its origin."""
+
+    task_id: str | None
+    kind: str
+    recipient: str
+    sequence: int = 1
+    inbound_message_id: str | None = None  # the reply that caused it (reply-driven kinds)
+
+    @property
+    def label(self) -> str:
+        return self.task_id or "(no task)"
+
+
 @dataclass
 class NotifyReport:
     paused: bool = False
@@ -70,6 +91,14 @@ class NotifyReport:
 
     def anything_new(self) -> bool:
         return bool(self.sent or self.skipped or self.dry_run or self.failed or self.auto_paused)
+
+    def merge(self, other: NotifyReport) -> None:
+        self.paused |= other.paused
+        self.auto_paused |= other.auto_paused
+        self.sent += other.sent
+        self.skipped += other.skipped
+        self.dry_run += other.dry_run
+        self.failed += other.failed
 
 
 # --- rendering ------------------------------------------------------------------
@@ -153,7 +182,7 @@ def _notify_one(engine: Engine, provider: MailProvider, settings: Settings, cloc
         return
     if prepared is not None:
         n_id, email = prepared
-        _deliver(engine, provider, clock, n_id, email, actor=AGENT, report=report)
+        deliver(engine, provider, clock, n_id, email, actor=AGENT, report=report)
 
 
 def _prepare(engine: Engine, provider: MailProvider, settings: Settings, clock: Clock, task_id: str,
@@ -162,38 +191,56 @@ def _prepare(engine: Engine, provider: MailProvider, settings: Settings, clock: 
     with Session(engine) as s, s.begin():
         if is_paused(s):  # someone paused while we were looping
             report.paused = True
-            return
-        n = s.scalars(select(Notification).where(
-            Notification.task_id == task_id, Notification.kind == KIND_READY,
-            Notification.recipient == recipient, Notification.sequence == 1)).one_or_none()
-        if n is not None and n.state in FINAL_STATES:
-            return
+            return None
+        key = NoteKey(task_id=task_id, kind=KIND_READY, recipient=recipient)
+        render = cache(lambda: _email_for(s, s.get(Task, task_id), settings))
+        n_id = prepare_notification(s, provider, settings, clock, key, render, sim, report)
+        return None if n_id is None else (n_id, render())
 
-        if not is_allowlisted(recipient, settings):
-            _skip(s, n, task_id, recipient, "recipient not in ALLOWLIST_EMAILS; not sent", sim, report)
-            return
 
-        task = s.get(Task, task_id)
-        email = _email_for(s, task, settings)
+def find_notification(s: Session, key: NoteKey) -> Notification | None:
+    task_cond = Notification.task_id.is_(None) if key.task_id is None else Notification.task_id == key.task_id
+    return s.scalars(select(Notification).where(
+        task_cond, Notification.kind == key.kind, Notification.recipient == key.recipient,
+        Notification.sequence == key.sequence)).one_or_none()
 
-        if provider.is_real:
-            if settings.dry_run:
-                if n is None or n.state != DRY_RUN:
-                    _dry_run(s, n, task_id, recipient, provider, email, sim, report)
-                return
-            decision = check_real_send(recipient, settings=settings, paused=False,
-                                       clock_offset=_offset(clock), sent_last_hour=_sent_last_hour(s, provider))
-            if decision.auto_pause:
-                set_paused(s, True, actor=AGENT, reason=decision.reason, sim_utc=sim)
-                log.warning("auto-paused", extra={"fields": {"event": "auto_pause", "reason": decision.reason}})
-                report.auto_paused = True
-                return
-            if not decision.allowed:
-                _skip(s, n, task_id, recipient, decision.reason, sim, report)
-                return
 
-        n = _reserve(s, n, task_id, recipient, provider)
-        return n.id, email
+def prepare_notification(s: Session, provider: MailProvider, settings: Settings, clock: Clock, key: NoteKey,
+                         render, sim, report: NotifyReport) -> int | None:  # noqa: ANN001 - render: () -> OutboundEmail
+    """Checks + reservation inside the caller's transaction (the caller checked the pause flag).
+
+    Returns the reserved notification id to deliver after commit, or None when nothing
+    must be sent now (already handled, skipped, dry run, guard refused, auto-paused).
+    render is only called when an email is actually needed.
+    """
+    n = find_notification(s, key)
+    if n is not None and n.state in FINAL_STATES:
+        return None
+
+    if not key.recipient:
+        _skip(s, n, key, "no recipient address (for the Cutover Manager: set CUTOVER_MANAGER_EMAIL)", sim, report)
+        return None
+    if not is_allowlisted(key.recipient, settings):
+        _skip(s, n, key, "recipient not in ALLOWLIST_EMAILS; not sent", sim, report)
+        return None
+
+    if provider.is_real:
+        if settings.dry_run:
+            if n is None or n.state != DRY_RUN:
+                _dry_run(s, n, key, provider, render(), sim, report)
+            return None
+        decision = check_real_send(key.recipient, settings=settings, paused=False,
+                                   clock_offset=_offset(clock), sent_last_hour=_sent_last_hour(s, provider))
+        if decision.auto_pause:
+            set_paused(s, True, actor=AGENT, reason=decision.reason, sim_utc=sim)
+            log.warning("auto-paused", extra={"fields": {"event": "auto_pause", "reason": decision.reason}})
+            report.auto_paused = True
+            return None
+        if not decision.allowed:
+            _skip(s, n, key, decision.reason, sim, report)
+            return None
+
+    return _reserve(s, n, key, provider).id
 
 
 def run_now(engine: Engine, provider: MailProvider, settings: Settings, clock: Clock, *, actor: str) -> NotifyReport:
@@ -231,26 +278,34 @@ def resend_notification(engine: Engine, provider: MailProvider, settings: Settin
                                        clock_offset=_offset(clock), sent_last_hour=_sent_last_hour(s, provider))
             if not decision.allowed:
                 raise ValueError(f"refused by send guard: {decision.reason}")
-        email = _email_for(s, s.get(Task, n.task_id), settings)
+        email = render_notification(s, n, settings)
         record_event(s, actor=actor, event_type="notification_resend", sim_utc=sim, entity_type="notification",
                      entity_id=n.task_id, before={"state": n.state, "notification_id": n.id},
                      after={"state": RESERVED}, reason=reason.strip())
         n.state, n.reason, n.provider, n.updated_utc = RESERVED, None, provider.name, utcnow_naive()
     report = NotifyReport()
-    mid = _deliver(engine, provider, clock, notification_id, email, actor=actor, report=report)
+    mid = deliver(engine, provider, clock, notification_id, email, actor=actor, report=report)
     if mid is None:
         raise RuntimeError("resend failed; see the notification reason")
     return mid
 
 
+def render_notification(s: Session, n: Notification, settings: Settings) -> OutboundEmail:
+    """Re-create the email of an existing notification (used by Resend)."""
+    if n.kind == KIND_READY:
+        return _email_for(s, s.get(Task, n.task_id), settings)
+    return reply_emails.render_for_notification(s, n, settings)
+
+
 # --- steps --------------------------------------------------------------------------
 
 
-def _reserve(s: Session, n: Notification | None, task_id: str, recipient: str, provider: MailProvider) -> Notification:
+def _reserve(s: Session, n: Notification | None, key: NoteKey, provider: MailProvider) -> Notification:
     now = utcnow_naive()
     if n is None:
-        n = Notification(task_id=task_id, kind=KIND_READY, recipient=recipient, sequence=1, state=RESERVED,
-                         provider=provider.name, created_utc=now, updated_utc=now)
+        n = Notification(task_id=key.task_id, kind=key.kind, recipient=key.recipient, sequence=key.sequence,
+                         state=RESERVED, provider=provider.name, inbound_message_id=key.inbound_message_id,
+                         created_utc=now, updated_utc=now)
         s.add(n)
     else:
         n.state, n.reason, n.provider, n.updated_utc = RESERVED, None, provider.name, now
@@ -258,7 +313,7 @@ def _reserve(s: Session, n: Notification | None, task_id: str, recipient: str, p
     return n
 
 
-def _deliver(engine: Engine, provider: MailProvider, clock: Clock, n_id: int, email: OutboundEmail,
+def deliver(engine: Engine, provider: MailProvider, clock: Clock, n_id: int, email: OutboundEmail,
              *, actor: str, report: NotifyReport) -> str | None:
     """Send a reserved notification and record the outcome. Returns the message id or None."""
     sim = to_naive_utc(clock.now())
@@ -272,7 +327,7 @@ def _deliver(engine: Engine, provider: MailProvider, clock: Clock, n_id: int, em
                          entity_id=n.task_id, after={"state": FAILED, "recipient": n.recipient}, reason=n.reason)
         log.error("notification failed", extra={"fields": {"event": "notification_failed", "task_id": email.task_id,
                                                            "error": type(exc).__name__}})
-        report.failed.append(email.task_id)
+        report.failed.append(email.task_id or "(no task)")
         return None
 
     with Session(engine) as s, s.begin():
@@ -283,52 +338,56 @@ def _deliver(engine: Engine, provider: MailProvider, clock: Clock, n_id: int, em
         record_event(s, actor=actor, event_type="notification_sent", sim_utc=sim, entity_type="notification",
                      entity_id=n.task_id, after={"recipient": n.recipient, "kind": n.kind, "message_id": mid,
                                                  "provider": provider.name})
-        task = s.get(Task, n.task_id)
-        if is_status(task.status, NOT_STARTED):
+        task = s.get(Task, n.task_id) if n.kind == KIND_READY else None
+        if task is not None and is_status(task.status, NOT_STARTED):
             record_event(s, actor=actor, event_type="task_status_changed", sim_utc=sim, entity_type="task",
                          entity_id=task.task_id, before={"status": task.status},
                          after={"status": READY_NOTIFIED}, reason="ready notification sent")
             task.status, task.updated_utc = READY_NOTIFIED, utcnow_naive()
     log.info("notification sent", extra={"fields": {"event": "notification_sent", "task_id": email.task_id,
                                                     "provider": provider.name}})
-    report.sent.append(email.task_id)
+    report.sent.append(email.task_id or "(no task)")
     return mid
 
 
-def _skip(s: Session, n: Notification | None, task_id: str, recipient: str, reason: str, sim,
-          report: NotifyReport) -> None:
+def _skip(s: Session, n: Notification | None, key: NoteKey, reason: str, sim, report: NotifyReport) -> None:
     """Record a skip once per (key, reason): no new rows or events on every loop."""
     now = utcnow_naive()
     if n is not None and n.state == SKIPPED and n.reason == reason:
         return
     if n is None:
-        s.add(Notification(task_id=task_id, kind=KIND_READY, recipient=recipient, sequence=1, state=SKIPPED,
-                           reason=reason, created_utc=now, updated_utc=now))
+        s.add(Notification(task_id=key.task_id, kind=key.kind, recipient=key.recipient, sequence=key.sequence,
+                           state=SKIPPED, reason=reason, inbound_message_id=key.inbound_message_id,
+                           created_utc=now, updated_utc=now))
     else:
         n.state, n.reason, n.updated_utc = SKIPPED, reason, now
     record_event(s, actor=AGENT, event_type="notification_skipped", sim_utc=sim, entity_type="notification",
-                 entity_id=task_id, after={"recipient": recipient, "state": SKIPPED}, reason=reason)
-    log.warning("notification skipped", extra={"fields": {"event": "notification_skipped", "task_id": task_id,
-                                                          "reason": reason}})
-    report.skipped.append((task_id, reason))
+                 entity_id=key.task_id, after={"recipient": key.recipient, "kind": key.kind, "state": SKIPPED},
+                 reason=reason)
+    log.warning("notification skipped", extra={"fields": {"event": "notification_skipped", "task_id": key.task_id,
+                                                          "kind": key.kind, "reason": reason}})
+    report.skipped.append((key.label, reason))
 
 
-def _dry_run(s: Session, n: Notification | None, task_id: str, recipient: str, provider: MailProvider,
-             email: OutboundEmail, sim, report: NotifyReport) -> None:
+def _dry_run(s: Session, n: Notification | None, key: NoteKey, provider: MailProvider, email: OutboundEmail, sim,
+             report: NotifyReport) -> None:
     """Store what WOULD be sent, once per notification key. Task status is not changed."""
     now = utcnow_naive()
     copy = _message_copy(email, provider, new_message_id(provider.name), sim, dry_run=True)
     s.add(copy)
     if n is None:
-        s.add(Notification(task_id=task_id, kind=KIND_READY, recipient=recipient, sequence=1, state=DRY_RUN,
-                           reason="DRY_RUN is on", provider=provider.name, message_id=copy.message_id,
+        s.add(Notification(task_id=key.task_id, kind=key.kind, recipient=key.recipient, sequence=key.sequence,
+                           state=DRY_RUN, reason="DRY_RUN is on", provider=provider.name,
+                           message_id=copy.message_id, inbound_message_id=key.inbound_message_id,
                            created_utc=now, updated_utc=now))
     else:
         n.state, n.reason, n.message_id, n.updated_utc = DRY_RUN, "DRY_RUN is on", copy.message_id, now
     record_event(s, actor=AGENT, event_type="notification_dry_run", sim_utc=sim, entity_type="notification",
-                 entity_id=task_id, after={"recipient": recipient, "state": DRY_RUN}, reason="DRY_RUN is on")
-    log.info("notification dry run", extra={"fields": {"event": "notification_dry_run", "task_id": task_id}})
-    report.dry_run.append(task_id)
+                 entity_id=key.task_id, after={"recipient": key.recipient, "kind": key.kind, "state": DRY_RUN},
+                 reason="DRY_RUN is on")
+    log.info("notification dry run", extra={"fields": {"event": "notification_dry_run", "task_id": key.task_id,
+                                                       "kind": key.kind}})
+    report.dry_run.append(key.label)
 
 
 def _message_copy(email: OutboundEmail, provider: MailProvider, mid: str, sim, *, dry_run: bool) -> Message:

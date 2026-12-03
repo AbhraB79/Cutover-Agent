@@ -2,8 +2,10 @@
 
 Pick a person, read the emails the agent sent them, and reply as that person:
 the reply is stored as an inbound message with the [CUT:<ID>] subject tag, just
-like a real reply would arrive over IMAP. Also lists all notifications and lets
-the Cutover Manager Resend ones left 'reserved' (agent stopped mid-send) or 'failed'.
+like a real reply would arrive over IMAP. Shows how the agent read each reply
+(interpretations: LLM intent + the deterministic decision). Also lists all
+notifications and lets the Cutover Manager Resend ones left 'reserved' (agent
+stopped mid-send) or 'failed'.
 
 Email bodies are untrusted text: shown as plain text only, never as markdown/HTML.
 """
@@ -15,11 +17,14 @@ import streamlit as st
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from cutover.adapters.llm import make_llm_client
 from cutover.adapters.mail_factory import make_mail_provider
 from cutover.adapters.mail_mock import simulate_reply
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
-from cutover.db import Message, Notification, Person, Task
+from cutover.adapters.plan_excel import ExcelPlanSource
+from cutover.db import Interpretation, Message, Notification, Person, Task
+from cutover.engine import handlers
 from cutover.engine.notifier import RESENDABLE, resend_notification, run_now
 from cutover.ui.common import get_engine, local
 
@@ -66,6 +71,18 @@ if st.button("Run notifier now", key="run_notifier"):
         parts.append("hourly cap reached: agent auto-paused")
     _flash("success", "Notifier run: " + "; ".join(parts))
 
+if st.button("Process replies now", key="run_replies"):
+    try:
+        rr = handlers.run_now(engine, make_mail_provider(settings, engine, clock), make_llm_client(settings),
+                              settings, clock, ExcelPlanSource(settings.plan_path), actor=ACTOR)
+    except ValueError as exc:
+        _flash("warning", f"Replies not processed: {exc}")
+    if rr.paused:
+        _flash("warning", "Global pause is on: replies were not processed.")
+    done = ", ".join(f"{t or '(no task)'} → {a}" for t, a in rr.processed) or "nothing new"
+    extra = f"; plan update failed for {', '.join(rr.plan_errors)}" if rr.plan_errors else ""
+    _flash("success", f"Replies processed: {done} (LLM calls: {rr.llm_calls}){extra}")
+
 
 with Session(engine) as s:
     recipients = set(s.scalars(select(Message.to_addr).where(Message.direction == "out")))
@@ -98,9 +115,16 @@ else:
 
     if replies:
         st.subheader(f"Replies from {person} ({len(replies)})")
+        with Session(engine) as s:
+            interp = {i.message_id: i for i in s.scalars(select(Interpretation).where(
+                Interpretation.message_id.in_([m.message_id for m in replies])))}
         st.dataframe(pd.DataFrame([{
             "When (sim)": local(m.sim_utc), "Task": m.task_id, "Subject": m.subject, "Body": m.body,
-            "Read by agent": m.fetched,
+            "Intent": interp[m.message_id].intent if m.message_id in interp else None,
+            "Confidence": interp[m.message_id].confidence if m.message_id in interp else None,
+            "Decision": interp[m.message_id].decision if m.message_id in interp else "(not processed yet)",
+            "Evidence ok": interp[m.message_id].evidence_ok if m.message_id in interp else None,
+            "Summary": interp[m.message_id].summary if m.message_id in interp else None,
         } for m in replies]), hide_index=True, width="stretch")
 
     st.subheader("Reply as this person")
@@ -122,6 +146,35 @@ else:
         except ValueError as exc:
             _flash("warning", f"Not stored: {exc}")
 
+# --- interpretations (all senders) ------------------------------------------------------
+
+st.subheader("Interpretations")
+st.caption("How the agent read each reply. The LLM only fills Intent/Confidence/Summary/Evidence; "
+           "the Decision is made by fixed rules. Anything doubtful goes 'On Hold - Manager': "
+           "release it with a status override on the Readiness page.")
+with Session(engine) as s:
+    interps = list(s.scalars(select(Interpretation).order_by(Interpretation.id.desc()).limit(200)))
+if not interps:
+    st.caption("No replies processed yet.")
+for i in interps:
+    conf = f"{i.confidence:.2f}" if i.confidence is not None else "-"
+    with st.expander(f"{local(i.sim_utc)} · {i.task_id or '(no task)'} · {i.sender} · "
+                     f"{i.intent or 'not classified'} ({conf}) → {i.decision}"):
+        # st.text: untrusted text is never rendered as markdown/HTML
+        st.text("\n".join([
+            f"Decision:      {i.decision}",
+            f"Why:           {i.decision_reason or '-'}",
+            f"Intent:        {i.intent or '-'}   confidence {conf}",
+            f"Summary:       {i.summary or '-'}",
+            f"Evidence:      {i.evidence_quote or '-'}   (found in reply: {i.evidence_ok})",
+            f"Issue:         {i.issue_description or '-'}",
+            f"Support team:  {i.suggested_support_team or '-'}",
+            f"Available:     {i.available_from or '-'}",
+            f"Model:         {i.model or '-'}   tokens in/out {i.input_tokens}/{i.output_tokens}",
+            f"Error:         {i.error or '-'}",
+            f"Message id:    {i.message_id}",
+        ]))
+
 # --- notifications --------------------------------------------------------------------
 
 st.subheader("Notifications")
@@ -134,7 +187,8 @@ for n in (n for n in notes if n.state in RESENDABLE):
                "Check with the assignee before resending.")
     else:
         why = f"sending failed: {n.reason}"
-    st.warning(f"{n.task_id} → {n.recipient}: notification is '{n.state}' — {why}")
+    st.warning(f"{n.task_id or '(no task)'} → {n.recipient or '(no address)'}: {n.kind} notification is "
+               f"'{n.state}' — {why}")
     c1, c2 = st.columns([4, 1])
     reason = c1.text_input("Reason for resend (required)", key=f"resend_reason_{n.id}")
     if c2.button("Resend", key=f"resend_{n.id}"):

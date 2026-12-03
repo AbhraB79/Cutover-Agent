@@ -402,12 +402,12 @@ def test_race_with_other_process_never_double_sends(engine, monkeypatch):
 
     original = notifier._reserve
 
-    def other_process_wins(s, n, task_id, recipient, provider):
+    def other_process_wins(s, n, key, provider):
         with Session(engine) as other, other.begin():
-            other.add(Notification(task_id=task_id, kind="ready", recipient=recipient, sequence=1,
+            other.add(Notification(task_id=key.task_id, kind="ready", recipient=key.recipient, sequence=1,
                                    state="sent", provider="mock", created_utc=NOW.replace(tzinfo=None),
                                    updated_utc=NOW.replace(tzinfo=None)))
-        return original(s, n, task_id, recipient, provider)
+        return original(s, n, key, provider)
 
     monkeypatch.setattr(notifier, "_reserve", other_process_wins)
     rep = run(engine)

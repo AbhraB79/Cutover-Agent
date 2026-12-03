@@ -70,6 +70,18 @@ class Settings(BaseSettings):
     forecast_min_remaining_min: int = Field(15, ge=0)
     escalation_step_min: int = Field(30, gt=0)
     dashboard_email_interval_min: int = Field(60, gt=0)
+    # Escalations (FR-08), blocked/backup copies go here; must also be in ALLOWLIST_EMAILS.
+    cutover_manager_email: str = ""
+
+    # --- LLM (reply classification) ---
+    llm_timeout_seconds: float = Field(30, gt=0)
+    llm_max_retries: int = Field(3, ge=0, le=10)
+    llm_max_tokens: int = Field(2048, ge=256)
+
+    @field_validator("cutover_manager_email")
+    @classmethod
+    def _lower_email(cls, value: str) -> str:
+        return value.strip().lower()
 
     @field_validator("allowlist_emails", mode="before")
     @classmethod
@@ -100,7 +112,7 @@ class Settings(BaseSettings):
             value = getattr(self, name)
             if isinstance(value, SecretStr):
                 shown = MASK if value.get_secret_value() else "(not set)"
-            elif name == "mail_user":
+            elif name in ("mail_user", "cutover_manager_email"):
                 shown = _mask_email(value)
             elif name == "database_url":
                 shown = _mask_url_password(value)

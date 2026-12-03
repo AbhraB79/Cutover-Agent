@@ -1,0 +1,24 @@
+Hello $greeting,
+
+You are the backup for the cutover task below. The primary assignee ($primary)
+replied that they are unavailable$available_clause. Please take over the task.
+
+Task:           $task_id - $task_name
+System:         $system
+Phase:          $phase
+Stream:         $stream
+Planned start:  $planned_start
+Planned end:    $planned_end
+Comments:       $comments
+
+When you have finished, reply to this email and keep $tag in the subject,
+for example:  DONE
+If you cannot complete it, reply with:  BLOCKED: <what is wrong>
+
+----- ORIGINAL MESSAGE (untrusted text, shown exactly as received) -----
+Subject: $orig_subject
+
+$orig_body
+----- END OF ORIGINAL MESSAGE -----
+
+-- SAP Cutover Agent (automatic message)

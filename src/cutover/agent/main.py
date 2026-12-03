@@ -1,7 +1,9 @@
 """Agent entry point: `python -m cutover.agent.main`.
 
-Every POLL_INTERVAL_SECONDS: write a heartbeat row, then (FR-03) email the
-assignees of newly ready tasks through the configured MailProvider.
+Every POLL_INTERVAL_SECONDS: write a heartbeat row, then (FR-06..08) act on
+assignee replies, then (FR-03) email the assignees of newly ready tasks through
+the configured MailProvider. Replies come first so a completion releases its
+successors in the same tick.
 
 WHY threading.Event for shutdown: `docker compose stop` sends SIGTERM. Waiting
 on an Event (instead of time.sleep) lets the handler wake the loop at once, so we
@@ -19,11 +21,15 @@ import threading
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from cutover.adapters.llm import LLMClient, make_llm_client
 from cutover.adapters.mail_base import MailProvider
 from cutover.adapters.mail_factory import make_mail_provider
+from cutover.adapters.plan_base import PlanSource
+from cutover.adapters.plan_excel import ExcelPlanSource
 from cutover.clock import Clock, SimulatedClock
 from cutover.config import Settings, get_settings
 from cutover.db import Heartbeat, init_db, make_engine, to_naive_utc, utcnow_naive
+from cutover.engine.handlers import process_replies
 from cutover.engine.notifier import notify_ready
 from cutover.logging_setup import setup_logging
 
@@ -31,7 +37,8 @@ log = logging.getLogger("cutover.agent")
 
 
 def tick(
-    engine: Engine, clock: Clock, settings: Settings, loop_count: int, mailer: MailProvider | None = None
+    engine: Engine, clock: Clock, settings: Settings, loop_count: int, mailer: MailProvider | None = None,
+    llm: LLMClient | None = None, plan_source: PlanSource | None = None,
 ) -> Heartbeat:
     """One loop iteration. Kept separate from run() so tests can call it directly."""
     sim_now = clock.now()
@@ -57,6 +64,14 @@ def tick(
             }
         },
     )
+    if mailer is not None and llm is not None:
+        rr = process_replies(engine, mailer, llm, settings, clock, plan_source)
+        if rr.anything_new():
+            log.info("replies", extra={"fields": {
+                "event": "replies", "processed": rr.processed, "llm_calls": rr.llm_calls,
+                "plan_errors": rr.plan_errors, "sent": rr.notify.sent,
+                "skipped": [t for t, _ in rr.notify.skipped], "failed": rr.notify.failed,
+            }})
     if mailer is not None:
         rep = notify_ready(engine, mailer, settings, clock)
         if rep.anything_new():  # quiet when nothing happened: no log line every loop
@@ -74,6 +89,12 @@ def run() -> None:
     init_db(engine)
     clock = SimulatedClock(engine, settings.tz)
     mailer = make_mail_provider(settings, engine, clock)
+    llm = make_llm_client(settings)
+    plan_source = ExcelPlanSource(settings.plan_path)
+    if not settings.anthropic_api_key.get_secret_value():
+        log.warning("no ANTHROPIC_API_KEY", extra={"fields": {
+            "event": "llm_not_configured",
+            "effect": "replies that need reading cannot be classified and go On Hold - Manager"}})
 
     stop = threading.Event()
 
@@ -100,7 +121,7 @@ def run() -> None:
     while not stop.is_set():
         loop_count += 1
         try:
-            tick(engine, clock, settings, loop_count, mailer)
+            tick(engine, clock, settings, loop_count, mailer, llm, plan_source)
         except Exception:  # keep the agent alive; next tick may succeed (e.g. DB busy)
             log.exception("tick failed", extra={"fields": {"event": "tick_error", "loop": loop_count}})
         stop.wait(settings.poll_interval_seconds)

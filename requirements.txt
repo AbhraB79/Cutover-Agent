@@ -4,6 +4,7 @@ plotly
 pandas
 openpyxl
 sqlalchemy
+alembic
 pydantic
 pydantic-settings
 python-dotenv

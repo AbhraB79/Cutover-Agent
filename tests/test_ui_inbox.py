@@ -96,3 +96,27 @@ def test_run_notifier_now_button(ui_engine):
         assert s.scalars(select(Message).where(Message.task_id == "C")).one().to_addr == T1
         ev = s.scalars(select(Event).where(Event.event_type == "notifier_run_manual")).one()
     assert ev.actor == "ui"
+
+
+def test_process_replies_now_shows_interpretation(ui_engine, tmp_path, monkeypatch):
+    import cutover.adapters.llm as llm_mod
+    from cutover.adapters.mail_mock import simulate_reply
+    from llm_fakes import FakeLLM, result
+
+    monkeypatch.setenv("PLAN_PATH", str(tmp_path / "p.xlsx"))
+    monkeypatch.setenv("CUTOVER_MANAGER_EMAIL", T1)
+    get_settings.cache_clear()
+    fake = FakeLLM(result("UNCLEAR", 0.9, evidence_quote="WHAT?!", summary="No status given."))
+    monkeypatch.setattr(llm_mod, "make_llm_client", lambda _settings: fake)
+    clock = SimulatedClock(ui_engine, get_settings().tz)
+    simulate_reply(ui_engine, clock, "A", T1, "WHAT?!")
+
+    at = AppTest.from_file(PAGE, default_timeout=30).run()
+    at.button(key="run_replies").click().run()
+    assert not at.exception
+    assert any("A → HOLD" in s.value and "LLM calls: 1" in s.value for s in at.success)
+    assert any("UNCLEAR (0.90) → HOLD" in e.label for e in at.expander)
+    assert len(fake.calls) == 1
+    with Session(ui_engine) as s:
+        ev = s.scalars(select(Event).where(Event.event_type == "replies_run_manual")).one()
+    assert ev.actor == "ui"

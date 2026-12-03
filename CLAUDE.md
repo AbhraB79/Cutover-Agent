@@ -42,6 +42,8 @@ leadership through a chatbot and dashboard. Requirements: docs/Cutover_Agent_Req
 - Time comes from an injectable Clock (never call datetime.now() in engine code).
 - Config only via environment variables (pydantic-settings). No hard-coded paths/keys.
 - DB via SQLAlchemy (SQLite WAL now, PostgreSQL later). Two containers: agent + ui.
+- Schema changes only via a new Alembic revision in src/cutover/migrations/versions
+  (never edit an applied one); tests/test_migrations.py checks models == migrations.
 - Never read or print the .env file.
 
 ## Conventions
@@ -64,10 +66,14 @@ src/cutover/
   config.py          # Settings from env vars (pydantic-settings), masked_dict() for display
   clock.py           # Clock protocol, SystemClock, SimulatedClock (offset in app_state)
   db.py              # SQLAlchemy engine (SQLite WAL), models, small helpers
+  migrate.py         # runs Alembic at startup (init_db); migrations/ holds the revisions
   logging_setup.py   # JSON-lines logging
   agent/main.py      # agent loop (python -m cutover.agent.main)
   ui/app.py          # Streamlit UI
   engine/            # deterministic cutover logic (readiness, states, escalation)
+    interpreter.py   # reply classification schema + prompt (pure)
+    handlers.py      # reply rules decide() + process_replies() (FR-06..08)
   adapters/          # PlanSource, MailProvider, ChatProvider, Directory, LLMClient
-tests/               # pytest; engine code test-first
+  tools/             # CLIs: simulate_reply, eval_replies (real model, run manually)
+tests/               # pytest; engine code test-first; fixtures/replies.json = labelled replies
 ```

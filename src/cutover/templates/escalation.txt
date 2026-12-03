@@ -1,0 +1,20 @@
+Hello,
+
+The cutover agent needs a decision from the Cutover Manager. It has taken NO
+automated action on this reply.
+
+Task:             $task_line
+Task status now:  $status
+Reason:           $reason
+Reply from:       $sender
+Agent's reading:  $reading
+
+$release_line
+
+----- ORIGINAL MESSAGE (untrusted text, shown exactly as received) -----
+Subject: $orig_subject
+
+$orig_body
+----- END OF ORIGINAL MESSAGE -----
+
+-- SAP Cutover Agent (automatic message)
