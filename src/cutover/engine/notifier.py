@@ -294,6 +294,10 @@ def render_notification(s: Session, n: Notification, settings: Settings) -> Outb
     """Re-create the email of an existing notification (used by Resend)."""
     if n.kind == KIND_READY:
         return _email_for(s, s.get(Task, n.task_id), settings)
+    if n.kind in ("reminder", "backup_escalation", "manager_escalation"):
+        from cutover.engine import followup_emails  # local: followups imports this module
+
+        return followup_emails.render_for_notification(s, n, settings)
     return reply_emails.render_for_notification(s, n, settings)
 
 
@@ -339,6 +343,8 @@ def deliver(engine: Engine, provider: MailProvider, clock: Clock, n_id: int, ema
                      entity_id=n.task_id, after={"recipient": n.recipient, "kind": n.kind, "message_id": mid,
                                                  "provider": provider.name})
         task = s.get(Task, n.task_id) if n.kind == KIND_READY else None
+        if task is not None and task.ready_notified_sim_utc is None:
+            task.ready_notified_sim_utc = sim  # FR-05 follow-ups count from here (simulated time)
         if task is not None and is_status(task.status, NOT_STARTED):
             record_event(s, actor=actor, event_type="task_status_changed", sim_utc=sim, entity_type="task",
                          entity_id=task.task_id, before={"status": task.status},

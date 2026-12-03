@@ -5,7 +5,8 @@ An autonomous agent that coordinates an SAP S/4HANA Go-Live cutover: it reads a
 cutover plan, finds tasks that are ready, emails assignees, reads their replies,
 updates task status, handles blocked/overdue tasks, escalates, and informs
 leadership through a chatbot and dashboard. Requirements: docs/Cutover_Agent_Req.docx
-(FR-01..FR-14). Overview: docs/Cutover_Agent_Reg.pptx.
+(FR-01..FR-14). Overview: docs/Cutover_Agent_Reg.pptx. Always cite FR numbers as in that
+document (e.g. FR-04 backup, FR-05 reminders, FR-09 pause/override).
 
 ## Golden rules (never break)
 1. CODE DECIDES, LLM READS/WRITES. Readiness, state transitions, reminders, escalation,
@@ -73,6 +74,7 @@ src/cutover/
   engine/            # deterministic cutover logic (readiness, states, escalation)
     interpreter.py   # reply classification schema + prompt (pure)
     handlers.py      # reply rules decide() + process_replies() (FR-06..08)
+    followups.py     # overdue ladder: reminders -> backup -> manager (FR-05, FR-04); pure next_step()
   adapters/          # PlanSource, MailProvider, ChatProvider, Directory, LLMClient
   tools/             # CLIs: simulate_reply, eval_replies (real model, run manually)
 tests/               # pytest; engine code test-first; fixtures/replies.json = labelled replies

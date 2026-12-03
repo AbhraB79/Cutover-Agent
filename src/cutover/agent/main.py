@@ -1,9 +1,10 @@
 """Agent entry point: `python -m cutover.agent.main`.
 
 Every POLL_INTERVAL_SECONDS: write a heartbeat row, then (FR-06..08) act on
-assignee replies, then (FR-03) email the assignees of newly ready tasks through
-the configured MailProvider. Replies come first so a completion releases its
-successors in the same tick.
+assignee replies, then (FR-05/FR-04) send due follow-ups for overdue tasks, then
+(FR-03) email the assignees of newly ready tasks through the configured
+MailProvider. Replies come first so a "DONE" stops a reminder in the same tick
+and a completion releases its successors in the same tick.
 
 WHY threading.Event for shutdown: `docker compose stop` sends SIGTERM. Waiting
 on an Event (instead of time.sleep) lets the handler wake the loop at once, so we
@@ -29,6 +30,7 @@ from cutover.adapters.plan_excel import ExcelPlanSource
 from cutover.clock import Clock, SimulatedClock
 from cutover.config import Settings, get_settings
 from cutover.db import Heartbeat, init_db, make_engine, to_naive_utc, utcnow_naive
+from cutover.engine.followups import process_followups
 from cutover.engine.handlers import process_replies
 from cutover.engine.notifier import notify_ready
 from cutover.logging_setup import setup_logging
@@ -73,6 +75,12 @@ def tick(
                 "skipped": [t for t, _ in rr.notify.skipped], "failed": rr.notify.failed,
             }})
     if mailer is not None:
+        fr = process_followups(engine, mailer, settings, clock)
+        if fr.anything_new():
+            log.info("followups", extra={"fields": {
+                "event": "followups", "fired": fr.fired, "skipped": [t for t, _ in fr.notify.skipped],
+                "failed": fr.notify.failed, "auto_paused": fr.notify.auto_paused,
+            }})
         rep = notify_ready(engine, mailer, settings, clock)
         if rep.anything_new():  # quiet when nothing happened: no log line every loop
             log.info("notifications", extra={"fields": {

@@ -1,6 +1,10 @@
-"""DB glue for readiness: build TaskViews and apply Cutover Manager status overrides.
+"""DB glue for readiness: build TaskViews and apply Cutover Manager status overrides (FR-09).
 
 Kept apart from engine/readiness.py so that module stays pure (no DB, no clock).
+
+An override is the Cutover Manager's word: it also starts a new follow-up episode
+(FR-05 ladder restarts if the task is still open and overdue), and Completed means
+100 % with an actual end time, exactly like a completion reply.
 """
 
 from __future__ import annotations
@@ -8,8 +12,10 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import UTC, datetime, tzinfo
 
-from sqlalchemy import select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
+
+from cutover.adapters.plan_base import PlanSource
 
 from cutover.clock import Clock
 from cutover.db import Task, TaskDep, is_paused, record_event, to_naive_utc, utcnow_naive
@@ -71,15 +77,41 @@ def set_task_status(
         return Release()
 
     now = clock.now()
-    before = task.status
+    sim = to_naive_utc(now)
+    before = {"status": task.status, "percent_complete": task.percent_complete,
+              "followup_episode": task.followup_episode or 0}
     task.status = status
+    task.followup_episode = (task.followup_episode or 0) + 1
+    if status == COMPLETED:
+        task.percent_complete = 100.0
+        task.actual_end_utc = sim
     task.updated_utc = utcnow_naive()
-    record_event(session, actor=actor, event_type="task_status_override", sim_utc=to_naive_utc(now),
-                 entity_type="task", entity_id=task_id, before={"status": before},
-                 after={"status": status}, reason=reason.strip())
+    after = {"status": status, "percent_complete": task.percent_complete, "followup_episode": task.followup_episode}
+    if status == COMPLETED:
+        after["actual_end_utc"] = sim
+    record_event(session, actor=actor, event_type="task_status_override", sim_utc=sim,
+                 entity_type="task", entity_id=task_id, before=before, after=after, reason=reason.strip())
     session.flush()
 
     if status != COMPLETED:
         return Release()
     views = load_task_views(session, now.tzinfo or UTC)  # Clock.now() is always aware
     return newly_ready_after(task_id, views, now, paused=is_paused(session))
+
+
+def override_status(engine: Engine, plan_source: PlanSource | None, task_id: str, new_status: str, reason: str,
+                    *, actor: str, clock: Clock) -> tuple[Release, str | None]:
+    """set_task_status in its own transaction, then write the result to the plan.
+
+    Returns (released successors, plan error text or None). Successors are emailed by
+    the agent's next tick (notify_ready), with all the usual safety checks.
+    """
+    from cutover.engine.plan_sync import sync_task_to_plan
+
+    with Session(engine) as s, s.begin():
+        task = s.get(Task, task_id)
+        unchanged = task is not None and not task.removed and task.status == canonical(new_status)
+        release = set_task_status(s, task_id, new_status, reason, actor=actor, clock=clock)
+    if unchanged:
+        return release, None
+    return release, sync_task_to_plan(engine, plan_source, task_id, clock, actor=actor)

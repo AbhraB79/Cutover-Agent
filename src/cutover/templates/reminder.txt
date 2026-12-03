@@ -1,0 +1,20 @@
+Hello $greeting,
+
+Reminder $number of $max: the cutover task below is past its planned end and has
+not been reported as completed yet.
+
+Task:          $task_id - $task_name
+System:        $system
+Phase:         $phase
+Status:        $status
+Planned end:   $planned_end
+Overdue by:    $late
+
+Please reply to this email and keep $tag in the subject:
+  DONE                       when the task is finished
+  BLOCKED: <what is wrong>   if something prevents it
+  UNAVAILABLE                if you cannot do it (your backup will be asked)
+
+$next_line
+
+-- SAP Cutover Agent (automatic message)

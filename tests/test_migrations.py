@@ -8,7 +8,7 @@ from sqlalchemy import inspect, text
 
 from cutover.db import Base, init_db, make_engine
 
-HEAD = "0002_phase4_replies"
+HEAD = "0003_followups"
 
 
 def version(engine) -> str:
@@ -96,4 +96,29 @@ def test_phase3_db_upgrades_in_place_keeping_data(tmp_path):
         assert c.execute(text("SELECT status FROM tasks")).scalar_one() == "Ready - Notified"
         assert c.execute(text("SELECT state FROM notifications")).scalar_one() == "sent"
     assert {uc["name"] for uc in insp.get_unique_constraints("notifications")} == {"uq_notification_key"}
+    engine.dispose()
+
+
+def test_0002_db_upgrades_and_backfills_notified_time(tmp_path):
+    from alembic import command
+
+    from cutover.migrate import alembic_config
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'p4.db'}")
+    with engine.begin() as c:
+        command.upgrade(alembic_config(c), "0002_phase4_replies")
+        c.execute(text("INSERT INTO tasks (task_id, name, critical, quarantined, removed, status, created_utc, "
+                       "updated_utc) VALUES ('A', 'x', 0, 0, 0, 'Ready - Notified', :t, :t)"),
+                  {"t": "2026-12-01 00:00:00"})
+        for sim, kind in (("2026-12-05 03:00:00", "ready"), ("2026-12-05 05:00:00", "escalation")):
+            c.execute(text("INSERT INTO events (real_utc, sim_utc, actor, event_type, entity_id, after_json) "
+                           "VALUES (:t, :sim, 'agent', 'notification_sent', 'A', :after)"),
+                      {"t": "2026-12-01 00:00:00", "sim": sim,
+                       "after": f'{{"recipient": "a@x.com", "kind": "{kind}", "message_id": "m"}}'})
+    init_db(engine)
+    assert version(engine) == HEAD
+    with engine.connect() as c:
+        row = c.execute(text("SELECT ready_notified_sim_utc, followup_episode FROM tasks")).one()
+    assert str(row[0]).startswith("2026-12-05 03:00:00") and row[1] == 0
+    assert "followups" in inspect(engine).get_table_names()
     engine.dispose()

@@ -1,0 +1,20 @@
+Hello $greeting,
+
+You are the backup for the cutover task below. It is overdue and the primary
+assignee ($primary) has not reported it completed after $reminders reminder(s).
+Please check with them or take over the task.
+
+Task:          $task_id - $task_name
+System:        $system
+Phase:         $phase
+Status:        $status
+Planned end:   $planned_end
+Overdue by:    $late
+
+When the task is finished, reply to this email and keep $tag in the subject,
+for example:  DONE
+If it cannot be done, reply with:  BLOCKED: <what is wrong>
+
+The Cutover Manager will be informed if the task is still open in $escalation_min minutes.
+
+-- SAP Cutover Agent (automatic message)

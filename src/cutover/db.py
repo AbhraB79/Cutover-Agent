@@ -98,6 +98,10 @@ class Task(Base):
     percent_complete: Mapped[float | None] = mapped_column(Float)
     comments: Mapped[str | None] = mapped_column(Text)
     actual_end_utc: Mapped[datetime | None] = mapped_column(DateTime)  # set when a reply completes it (FR-06)
+    # FR-05 follow-ups: when the agent emailed the assignee (simulated time), and the current
+    # follow-up episode (a Cutover Manager status override starts a new one).
+    ready_notified_sim_utc: Mapped[datetime | None] = mapped_column(DateTime)
+    followup_episode: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_utc: Mapped[datetime] = mapped_column(DateTime)
     updated_utc: Mapped[datetime] = mapped_column(DateTime)
 
@@ -216,6 +220,32 @@ class Notification(Base):
     inbound_message_id: Mapped[str | None] = mapped_column(String(255), index=True)  # the reply that caused it
     created_utc: Mapped[datetime] = mapped_column(DateTime)
     updated_utc: Mapped[datetime] = mapped_column(DateTime)
+
+
+class Followup(Base):
+    """One fired step of the FR-05/FR-04 follow-up ladder (reminder n, backup, manager).
+
+    The unique key (task_id, episode, step, number) is what makes follow-ups idempotent:
+    a restart, a second loop or the UI button can never fire the same step twice.
+    Times are SIMULATED time (naive UTC), so time travel drives the ladder.
+    outcome: reserved -> sent | failed; or skipped | dry_run | no_backup.
+    """
+
+    __tablename__ = "followups"
+    __table_args__ = (UniqueConstraint("task_id", "episode", "step", "number", name="uq_followup_step"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.task_id"), index=True)
+    episode: Mapped[int] = mapped_column(Integer)
+    step: Mapped[str] = mapped_column(String(20))  # reminder | backup | manager
+    number: Mapped[int] = mapped_column(Integer)
+    due_sim_utc: Mapped[datetime] = mapped_column(DateTime)
+    fired_sim_utc: Mapped[datetime] = mapped_column(DateTime)
+    recipient: Mapped[str | None] = mapped_column(String(320))
+    outcome: Mapped[str] = mapped_column(String(20))
+    notification_id: Mapped[int | None] = mapped_column(Integer)
+    reason: Mapped[str | None] = mapped_column(Text)
+    real_utc: Mapped[datetime] = mapped_column(DateTime)
 
 
 class Interpretation(Base):
