@@ -40,3 +40,53 @@ class ErrorLLM(FakeLLM):
 
     def __init__(self, error: str = "APIConnectionError"):
         super().__init__(ClassifierResult(error=error, model="fake-model"))
+
+
+# --- chat fakes ---------------------------------------------------------------------------
+
+from cutover.adapters.llm import ChatTurn, ToolCall  # noqa: E402
+
+_ids = iter(range(1, 10_000))
+
+
+def tool_turn(*calls: tuple[str, dict]) -> ChatTurn:
+    """A model turn that calls tools: tool_turn(("list_tasks", {...}), ...)."""
+    tcs = [ToolCall(f"toolu_{next(_ids)}", name, args) for name, args in calls]
+    return ChatTurn(content=[{"type": "tool_use", "id": c.id, "name": c.name, "input": c.input} for c in tcs],
+                    tool_calls=tcs, stop_reason="tool_use", model="fake-chat", input_tokens=50, output_tokens=10)
+
+
+def final_turn(answer: str, task_ids: list[str] | None = None) -> ChatTurn:
+    return tool_turn(("final_answer", {"answer": answer, "task_ids": task_ids or []}))
+
+
+class ScriptedChatLLM:
+    """Plays back turns in order. A turn may be a callable(messages) -> ChatTurn, so a
+    test can react to tool results (e.g. a 'fooled' model following injected text)."""
+
+    def __init__(self, *turns):
+        self.turns = list(turns)
+        self.requests: list[dict] = []
+
+    def create(self, *, system, messages, tools):  # noqa: ANN001
+        import copy
+
+        self.requests.append({"system": system, "messages": copy.deepcopy(messages), "tools": tools})
+        if not self.turns:
+            return ChatTurn(error="script exhausted", model="fake-chat")
+        t = self.turns.pop(0)
+        return t(messages) if callable(t) else t
+
+    def tool_results(self) -> list[dict]:
+        """Every tool_result block the model has been sent, parsed."""
+        out = []
+        for req in self.requests:
+            for m in req["messages"]:
+                if m["role"] == "user" and isinstance(m["content"], list):
+                    out.extend(m["content"])
+        seen, uniq = set(), []
+        for b in out:
+            if b["tool_use_id"] not in seen:
+                seen.add(b["tool_use_id"])
+                uniq.append(b)
+        return uniq

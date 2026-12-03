@@ -116,3 +116,64 @@ def test_logs_have_usage_but_no_body_or_key(caplog):
     assert "latency_ms" in f and f["model"] == "claude-sonnet-5-5"
     text = repr(rec.__dict__)
     assert "secret-body-text" not in text and KEY not in text
+
+
+# --- chat client ----------------------------------------------------------------------------
+
+
+class ChatStub:
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = []
+        self.messages = self
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        out = self.outcomes.pop(0)
+        if isinstance(out, BaseException):
+            raise out
+        return out
+
+
+def chat_response(stop_reason="tool_use"):
+    blocks = [SimpleNamespace(type="text", text="Let me check."),
+              SimpleNamespace(type="tool_use", id="toolu_1", name="get_task", input={"task_id": "A"})]
+    return SimpleNamespace(content=blocks, stop_reason=stop_reason, _request_id="req_9",
+                           usage=SimpleNamespace(input_tokens=500, output_tokens=60))
+
+
+def chat_client(*outcomes):
+    from cutover.adapters.llm import AnthropicChatLLM
+
+    stub = ChatStub(*outcomes)
+    s = Settings(database_url="sqlite://", anthropic_api_key=KEY, anthropic_model="claude-sonnet-5-5",
+                 llm_max_retries=1)
+    return AnthropicChatLLM(s, client=stub, sleep=lambda _s: None), stub
+
+
+def test_chat_request_shape_and_parsing():
+    c, stub = chat_client(chat_response())
+    tools = [{"name": "get_task", "strict": True, "input_schema": {"type": "object"}}]
+    turn = c.create(system="SYS", messages=[{"role": "user", "content": "q"}], tools=tools)
+    call = stub.calls[0]
+    assert call["tool_choice"] == {"type": "auto"} and call["tools"] is tools and call["system"] == "SYS"
+    assert call["model"] == "claude-sonnet-5-5" and "temperature" not in call
+    assert [(t.name, t.input) for t in turn.tool_calls] == [("get_task", {"task_id": "A"})]
+    assert turn.text == "Let me check." and len(turn.content) == 2 and turn.error is None
+    assert (turn.input_tokens, turn.output_tokens) == (500, 60)
+
+
+def test_chat_errors_and_refusal():
+    c, stub = chat_client(status_error(anthropic.RateLimitError, 429), status_error(anthropic.RateLimitError, 429))
+    assert c.create(system="s", messages=[], tools=[]).error == "RateLimitError (HTTP 429)" and len(stub.calls) == 2
+    c, _ = chat_client(chat_response(stop_reason="refusal"))
+    assert c.create(system="s", messages=[], tools=[]).error == "model refused"
+
+
+def test_chat_logs_metadata_only(caplog):
+    caplog.set_level(logging.INFO, logger="cutover.llm")
+    c, _ = chat_client(chat_response())
+    c.create(system="s", messages=[{"role": "user", "content": "zebra-question"}], tools=[])
+    [rec] = [r for r in caplog.records if r.fields.get("event") == "llm_chat"]
+    assert rec.fields["tool_calls"] == ["get_task"] and rec.fields["input_tokens"] == 500
+    assert "zebra" not in repr(rec.__dict__) and KEY not in repr(rec.__dict__)

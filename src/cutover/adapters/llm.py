@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import anthropic
@@ -131,3 +132,89 @@ def _describe(exc: BaseException) -> str:
 
 def make_llm_client(settings: Settings) -> LLMClient:
     return AnthropicLLMClient(settings)
+
+
+# --- chat (FR-10/12/13): tool-using turns -------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    input: dict
+
+
+@dataclass(frozen=True)
+class ChatTurn:
+    """One model response. `content` is appended to the history unchanged (it may hold
+    thinking blocks the API needs back); error set => the caller shows a fallback."""
+
+    content: list = field(default_factory=list)
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    text: str = ""
+    stop_reason: str | None = None
+    error: str | None = None
+    model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
+class ChatLLM(Protocol):
+    def create(self, *, system: str, messages: list, tools: list[dict]) -> ChatTurn:
+        """One request. Must never raise: return ChatTurn(error=...)."""
+        ...
+
+
+class AnthropicChatLLM:
+    """Messages API with client tools. tool_choice stays 'auto' (Sonnet/Opus 5.5 reject
+    forced tool use); every tool is strict, so arguments always match their schema."""
+
+    def __init__(self, settings: Settings, *, client: anthropic.Anthropic | None = None,
+                 sleep=time.sleep) -> None:  # noqa: ANN001
+        self._inner = AnthropicLLMClient(settings, client=client, sleep=sleep)
+        self._settings = settings
+
+    def create(self, *, system: str, messages: list, tools: list[dict]) -> ChatTurn:
+        started = time.monotonic()
+        model = self._inner.model
+        attempts = 0
+        try:
+            for attempt in Retrying(
+                retry=retry_if_exception(is_retryable),
+                stop=stop_after_attempt(self._settings.llm_max_retries + 1),
+                wait=wait_exponential(multiplier=1, min=1, max=20),
+                sleep=self._inner._sleep,
+                reraise=True,
+            ):
+                with attempt:
+                    attempts += 1
+                    response = self._inner._get_client().messages.create(
+                        model=model, max_tokens=self._settings.llm_max_tokens, system=system, messages=messages,
+                        tools=tools, tool_choice={"type": "auto"}, output_config={"effort": "low"})
+        except Exception as exc:  # noqa: BLE001
+            _log_chat(model, started, attempts, error=type(exc).__name__)
+            return ChatTurn(error=_describe(exc), model=model)
+
+        usage = getattr(response, "usage", None)
+        tokens = {"input_tokens": getattr(usage, "input_tokens", None),
+                  "output_tokens": getattr(usage, "output_tokens", None)}
+        calls = [ToolCall(b.id, b.name, dict(b.input or {})) for b in response.content if b.type == "tool_use"]
+        text = "".join(b.text for b in response.content if b.type == "text")
+        error = {"refusal": "model refused", "max_tokens": "response truncated (max_tokens)"}.get(
+            response.stop_reason)
+        _log_chat(model, started, attempts, request_id=getattr(response, "_request_id", None),
+                  stop_reason=response.stop_reason, tool_calls=[c.name for c in calls], error=error, **tokens)
+        return ChatTurn(content=list(response.content), tool_calls=calls, text=text, stop_reason=response.stop_reason,
+                        error=error, model=model, **tokens)
+
+
+def _log_chat(model: str, started: float, attempts: int, **fields) -> None:  # noqa: ANN003
+    """Metadata only: never the question, the answer or tool data."""
+    level = logging.WARNING if fields.get("error") else logging.INFO
+    log.log(level, "llm chat", extra={"fields": {"event": "llm_chat", "model": model, "attempts": attempts,
+                                                 "latency_ms": round((time.monotonic() - started) * 1000),
+                                                 **fields}})
+
+
+def make_chat_llm(settings: Settings) -> ChatLLM:
+    return AnthropicChatLLM(settings)

@@ -311,6 +311,33 @@ def make_engine(url: str) -> Engine:
     return engine
 
 
+def make_readonly_engine(url: str) -> Engine:
+    """An engine that physically cannot write (chatbot and dashboard, FR-10/12/13).
+
+    WHY at the database level: the read-only rule must not depend on our own code
+    being bug-free. SQLite opens the file with mode=ro plus PRAGMA query_only, so any
+    INSERT/UPDATE/DELETE fails. (PostgreSQL later: a read-only role / transaction.)
+    In-memory SQLite has no file to share, so it is only marked query_only.
+    """
+    parsed = make_url(url)
+    if parsed.get_backend_name() != "sqlite":
+        return create_engine(url, future=True, execution_options={"postgresql_readonly": True})
+    if parsed.database and parsed.database != ":memory:":
+        path = Path(parsed.database).resolve().as_posix()
+        engine = create_engine(f"sqlite:///file:{path}?mode=ro&uri=true", future=True)
+    else:
+        engine = create_engine(url, future=True)
+
+    @event.listens_for(engine, "connect")
+    def _readonly_pragmas(dbapi_conn, _record) -> None:  # noqa: ANN001
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA busy_timeout=5000")
+        cur.execute("PRAGMA query_only=ON")
+        cur.close()
+
+    return engine
+
+
 def init_db(engine: Engine) -> None:
     """Bring the schema to the latest Alembic revision. Safe to call from both containers.
 

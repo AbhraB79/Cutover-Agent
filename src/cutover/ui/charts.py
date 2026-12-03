@@ -1,0 +1,108 @@
+"""Plotly figures for the dashboard (FR-13). Pure builders: rows in, figure out.
+
+Colours follow the dataviz reference palette and were checked with its validator:
+status groups use the fixed status steps (good / serious / critical) plus three
+categorical slots, in a stack order whose adjacent pairs pass the colour-blind and
+normal-vision checks. Light and dark are separate selected steps, not a flip.
+Identity is never colour alone: legend + hover on every chart, and every chart has
+a table view next to it on the page.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import plotly.graph_objects as go
+
+from cutover.engine.queries import GROUP_LABEL, GROUPS, LADDER_STAGES, TaskRow
+
+PALETTES = {
+    "light": {"completed": "#0aac23", "in_progress": "#257de0", "ready": "#00b894", "waiting": "#6a4ce2",
+              "on_hold": "#f18a59", "blocked": "#dc3c3d", "series1": "#257de0", "series2": "#f47230",
+              "text2": "#666666", "grid": "#e6e6e6", "surface": "#ffffff", "now": "#9c9c9c",
+              "ramp": ["#84b9f3", "#6aabf1", "#519ced", "#338ced", "#257de0", "#2370cd", "#1b64be"]},
+    "dark": {"completed": "#0aac23", "in_progress": "#338ced", "ready": "#00a888", "waiting": "#9887ef",
+             "on_hold": "#f18a59", "blocked": "#dc3c3d", "series1": "#338ced", "series2": "#e76624",
+             "text2": "#9c9c9c", "grid": "#383838", "surface": "#191919", "now": "#666666",
+             "ramp": ["#1757ac", "#1b64be", "#2370cd", "#257de0", "#338ced", "#519ced", "#6aabf1"]},
+}
+
+
+def palette(mode: str | None) -> dict:
+    return PALETTES["dark" if mode == "dark" else "light"]
+
+
+def _layout(fig: go.Figure, pal: dict, *, height: int, legend: bool = True, **kw) -> go.Figure:
+    fig.update_layout(
+        height=height, margin={"l": 8, "r": 8, "t": 8, "b": 8}, bargap=0.35,
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", hoverlabel={"namelength": -1},
+        showlegend=legend, legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 0, "title": None,
+                                   "traceorder": "normal"}, **kw)
+    fig.update_xaxes(gridcolor=pal["grid"], zeroline=False, tickfont={"color": pal["text2"]})
+    fig.update_yaxes(gridcolor=pal["grid"], zeroline=False, tickfont={"color": pal["text2"]})
+    return fig
+
+
+def status_by(progress: list[dict], dim: str, mode: str | None) -> go.Figure:
+    """100 % stacked horizontal bars: share of tasks per status group, per phase/stream."""
+    pal = palette(mode)
+    cats = [p[dim] for p in progress]
+    fig = go.Figure()
+    for g in GROUPS:
+        counts = [p[g] for p in progress]
+        totals = [p["total"] for p in progress]
+        fig.add_bar(
+            y=cats, x=[100 * c / t if t else 0 for c, t in zip(counts, totals, strict=True)], orientation="h",
+            name=GROUP_LABEL[g], marker={"color": pal[g], "line": {"color": pal["surface"], "width": 2}},
+            customdata=list(zip(counts, totals, strict=True)),
+            hovertemplate=f"%{{y}}<br>{GROUP_LABEL[g]}: %{{customdata[0]}} of %{{customdata[1]}} "
+                          "(%{x:.0f}%)<extra></extra>")
+    _layout(fig, pal, height=max(160, 46 * len(cats) + 70), barmode="stack")
+    fig.update_xaxes(range=[0, 100], ticksuffix="%", dtick=25)
+    fig.update_yaxes(autorange="reversed", automargin=True)
+    return fig
+
+
+def completion_curve(curve: dict[str, list[tuple[datetime, int]]], now: datetime, mode: str | None) -> go.Figure:
+    """Cumulative completed tasks: planned (by planned end) vs actual (by actual end)."""
+    pal = palette(mode)
+    fig = go.Figure()
+    for key, name, color, dash in (("planned", "Planned", pal["series2"], "dot"),
+                                   ("actual", "Actual", pal["series1"], "solid")):
+        pts = curve[key]
+        fig.add_scatter(x=[t for t, _ in pts], y=[n for _, n in pts], mode="lines", name=name, line_shape="hv",
+                        line={"color": color, "width": 2, "dash": dash},
+                        hovertemplate=f"{name}: %{{y}} tasks by %{{x|%d %b %H:%M}}<extra></extra>")
+    fig.add_vline(x=now, line={"color": pal["now"], "width": 1, "dash": "dash"})
+    fig.add_annotation(x=now, y=1, yref="paper", text="now", showarrow=False, yanchor="bottom",
+                       font={"color": pal["text2"], "size": 11})
+    _layout(fig, pal, height=300, hovermode="x unified")
+    fig.update_yaxes(title=None, rangemode="tozero")
+    return fig
+
+
+def overdue_bars(rows: list[TaskRow], mode: str | None, top: int = 20) -> go.Figure:
+    """Minutes late per overdue task (worst first). One series: no legend; critical marked ★."""
+    pal = palette(mode)
+    late = sorted((r for r in rows if r.overdue), key=lambda r: -r.minutes_late)[:top]
+    labels = [f"{'★ ' if r.critical else ''}{r.task_id}" for r in late]
+    fig = go.Figure(go.Bar(
+        y=labels, x=[r.minutes_late for r in late], orientation="h", marker={"color": pal["series1"]},
+        marker_cornerradius=4, customdata=[[r.name, r.status, "critical" if r.critical else ""] for r in late],
+        hovertemplate="%{y}: %{customdata[0]}<br>%{x} min late · %{customdata[1]} %{customdata[2]}<extra></extra>"))
+    _layout(fig, pal, height=max(160, 26 * len(late) + 60), legend=False)
+    fig.update_yaxes(autorange="reversed", automargin=True)
+    fig.update_xaxes(title=None, ticksuffix=" min", rangemode="tozero")
+    return fig
+
+
+def ladder_bars(counts: dict[str, int], mode: str | None) -> go.Figure:
+    """Tasks per follow-up stage (ordinal, so one blue ramp light -> dark)."""
+    pal = palette(mode)
+    stages = list(LADDER_STAGES)
+    fig = go.Figure(go.Bar(
+        x=stages, y=[counts.get(s, 0) for s in stages], marker={"color": pal["ramp"][:len(stages)]},
+        marker_cornerradius=4, hovertemplate="%{x}: %{y} task(s)<extra></extra>"))
+    _layout(fig, pal, height=260, legend=False)
+    fig.update_yaxes(rangemode="tozero", dtick=1)
+    return fig

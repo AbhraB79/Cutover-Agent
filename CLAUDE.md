@@ -70,11 +70,16 @@ src/cutover/
   migrate.py         # runs Alembic at startup (init_db); migrations/ holds the revisions
   logging_setup.py   # JSON-lines logging
   agent/main.py      # agent loop (python -m cutover.agent.main)
-  ui/app.py          # Streamlit UI
+  ui/app.py          # Streamlit UI (Dashboard, Chat, Status, Plan, Readiness, Simulated Inbox)
+  ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
+  ui/charts.py       # Plotly builders; colours from the validated dataviz palette
   engine/            # deterministic cutover logic (readiness, states, escalation)
     interpreter.py   # reply classification schema + prompt (pure)
     handlers.py      # reply rules decide() + process_replies() (FR-06..08)
     followups.py     # overdue ladder: reminders -> backup -> manager (FR-05, FR-04); pure next_step()
+    access.py        # roles + visible_task_ids(): THE access gate for dashboard and chat
+    queries.py       # read-only snapshot shared by dashboard and chatbot (FR-10/12/13)
+    chat.py          # chatbot: read-only scoped tools, loop, answer check/redaction
   adapters/          # PlanSource, MailProvider, ChatProvider, Directory, LLMClient
   tools/             # CLIs: simulate_reply, eval_replies (real model, run manually)
 tests/               # pytest; engine code test-first; fixtures/replies.json = labelled replies
