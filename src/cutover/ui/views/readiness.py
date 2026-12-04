@@ -24,7 +24,8 @@ from cutover.engine.status import ALL_STATUSES, COMPLETED, is_status
 from cutover.engine import followups
 from cutover.engine.task_repo import load_task_views, override_status
 from cutover.engine.access import visible_task_ids
-from cutover.ui.common import get_engine
+from cutover.engine.queries import last_notifications, snapshot, task_table
+from cutover.ui.common import get_engine, get_readonly_engine
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.viewer import viewer_sidebar
 
@@ -189,7 +190,20 @@ def _task_df(items: list[TaskView]) -> pd.DataFrame:
                          for t in items])
 
 
-tabs = st.tabs(["Ready", "Unassigned ready", "Held by pause", "Waiting", "Overdue", "Follow-ups"])
+t_all, *tabs = st.tabs(["All tasks", "Ready", "Unassigned ready", "Held by pause", "Waiting", "Overdue",
+                        "Follow-ups"])
+with t_all:
+    st.caption("Every task you may see, with its status and follow-up timing (simulated time, "
+               f"{settings.timezone}). Read-only.")
+    with Session(get_readonly_engine()) as s:
+        all_rows = snapshot(s, principal, now, settings).rows  # role-scoped (engine.access)
+        last_sent = last_notifications(s, [r.task_id for r in all_rows])
+    f1, f2 = st.columns(2)
+    status_filter = f1.multiselect("Status", sorted({r.status for r in all_rows}), key="all_status")
+    stream_filter = f2.multiselect("Stream", sorted({r.stream or "" for r in all_rows}), key="all_stream")
+    table = task_table(all_rows, last_sent, tz, statuses=status_filter, streams=stream_filter)
+    st.caption(f"{len(table)} of {len(all_rows)} tasks")
+    st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch")
 with tabs[0]:
     st.caption("Emailed by the agent on its next tick (FR-03), subject to pause and ALLOWLIST_EMAILS.")
     st.dataframe(_task_df(result.ready), hide_index=True, width="stretch")

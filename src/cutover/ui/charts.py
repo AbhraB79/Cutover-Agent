@@ -4,8 +4,15 @@ Colours follow the dataviz reference palette and were checked with its validator
 status groups use the fixed status steps (good / serious / critical) plus three
 categorical slots, in a stack order whose adjacent pairs pass the colour-blind and
 normal-vision checks. Light and dark are separate selected steps, not a flip.
-Identity is never colour alone: legend + hover on every chart, and every chart has
-a table view next to it on the page.
+Identity is never colour alone: legend + hover on every chart, counts printed on the
+bars, and every chart has a table view next to it on the page.
+
+Ready is magenta (reference slot 5), not aqua: aqua next to the Completed green failed the
+validator's normal-vision floor (ΔE 12.1 light / 11.6 dark, < 15). With magenta, Completed vs
+Ready is ΔE 35.1 light / 38.2 dark (CVD 14.2 / 10.1), and every adjacent pair of the stack
+order completed, in_progress, ready, waiting, on_hold, blocked passes in both modes. (The
+status orange used for On hold sits just outside the dark lightness band; status steps are
+fixed by the palette and never re-stepped.)
 """
 
 from __future__ import annotations
@@ -17,12 +24,12 @@ import plotly.graph_objects as go
 from cutover.engine.queries import GROUP_LABEL, GROUPS, LADDER_STAGES, TaskRow
 
 PALETTES = {
-    "light": {"completed": "#0aac23", "in_progress": "#257de0", "ready": "#00b894", "waiting": "#6a4ce2",
+    "light": {"completed": "#0aac23", "in_progress": "#257de0", "ready": "#ee7fac", "waiting": "#6a4ce2",
               "on_hold": "#f18a59", "blocked": "#dc3c3d", "series1": "#257de0", "series2": "#f47230",
-              "text2": "#666666", "grid": "#e6e6e6", "surface": "#ffffff", "now": "#9c9c9c"},
-    "dark": {"completed": "#0aac23", "in_progress": "#338ced", "ready": "#00a888", "waiting": "#9887ef",
+              "text2": "#666666", "grid": "#e6e6e6", "surface": "#ffffff", "now": "#9c9c9c", "on_fill": "#ffffff"},
+    "dark": {"completed": "#0aac23", "in_progress": "#338ced", "ready": "#e24d8b", "waiting": "#9887ef",
              "on_hold": "#f18a59", "blocked": "#dc3c3d", "series1": "#338ced", "series2": "#e76624",
-             "text2": "#9c9c9c", "grid": "#383838", "surface": "#191919", "now": "#666666"},
+             "text2": "#9c9c9c", "grid": "#383838", "surface": "#191919", "now": "#666666", "on_fill": "#ffffff"},
 }
 
 
@@ -53,6 +60,9 @@ def status_by(progress: list[dict], dim: str, mode: str | None) -> go.Figure:
             y=cats, x=[100 * c / t if t else 0 for c, t in zip(counts, totals, strict=True)], orientation="h",
             name=GROUP_LABEL[g], marker={"color": pal[g], "line": {"color": pal["surface"], "width": 2}},
             customdata=list(zip(counts, totals, strict=True)),
+            # the count on each segment (blank for 0); label ink on a fill is white (palette)
+            text=[str(c) if c else "" for c in counts], textposition="inside", insidetextanchor="middle",
+            textfont={"color": pal["on_fill"], "size": 12}, constraintext="none",
             hovertemplate=f"%{{y}}<br>{GROUP_LABEL[g]}: %{{customdata[0]}} of %{{customdata[1]}} "
                           "(%{x:.0f}%)<extra></extra>")
     _layout(fig, pal, height=max(160, 46 * len(cats) + 70), barmode="stack")
@@ -101,7 +111,9 @@ def ladder_bars(counts: dict[str, int], mode: str | None) -> go.Figure:
     stages = list(LADDER_STAGES)
     fig = go.Figure(go.Bar(
         x=stages, y=[counts.get(s, 0) for s in stages], marker={"color": pal["series1"]},
-        marker_cornerradius=4, hovertemplate="%{x}: %{y} task(s)<extra></extra>"))
+        marker_cornerradius=4, hovertemplate="%{x}: %{y} task(s)<extra></extra>",
+        text=[str(counts.get(s, 0)) if counts.get(s, 0) else "" for s in stages], textposition="outside",
+        textfont={"color": pal["text2"]}, cliponaxis=False))
     _layout(fig, pal, height=260, legend=False)
     fig.update_yaxes(rangemode="tozero", dtick=1)
     return fig

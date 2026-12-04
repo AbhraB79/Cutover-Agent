@@ -56,7 +56,12 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   (row 63), duration text like 0.5h/1d/1.5d/11d, predecessors comma-separated. No start/end
   dates: the forecast and overdue detection need CUTOVER_START (else "cannot forecast").
 - Tests run in the Docker image (host python lacks the deps): mount src/, tests/ and
-  data/sample into cutover-agent-agent and run `python -m pytest -q`.
+  data/sample into cutover-agent-agent and run `python -m pytest -q` (README has the
+  exact `docker run` command, which does not load .env).
+- Tests ignore .env by design: tests/conftest.py strips every Settings env var before
+  collection and refuses any database under /data. Write tests for the safe defaults;
+  set a needed value with monkeypatch.setenv, never rely on .env.
+  tests/test_env_isolation.py guards this.
 - Commands: `docker compose up --build`, `docker compose logs -f agent`, `pytest -q`.
 - Only notifier.deliver() and overdue_chat._post() may call a provider (send / create_chat /
   post_message), after check_at_send(); tests/test_outbound_guard.py enforces this.
@@ -81,8 +86,8 @@ src/cutover/
   redact.py          # redact()/safe_error(): secrets + email addresses out of logs, reasons, UI
   agent/main.py      # agent loop (python -m cutover.agent.main); each step isolated (run_step)
   agent/lease.py     # single-instance DB lease; a second agent waits in standby
-  ui/app.py          # Streamlit UI (Dashboard, Chat, Status, Plan, Readiness, Simulated Inbox,
-                     #   Simulated Teams)
+  ui/app.py          # Streamlit UI (Dashboard, Chat, Status, Plan, Readiness incl. All tasks,
+                     #   Simulated Inbox, Simulated Teams, Audit log: Cutover Manager/Leadership only)
   ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
   ui/guard.py        # write actions: Cutover Manager viewer + UI_ADMIN_PASSWORD (can_write)
   ui/charts.py       # Plotly builders; colours from the validated dataviz palette

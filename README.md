@@ -20,7 +20,7 @@ Operations: [`docs/RUNBOOK.md`](docs/RUNBOOK.md). Moving to Azure:
           → forecast alert → ready emails → dashboard email
                                         │          ▼
           ui container (Streamlit): Dashboard · Chat · Status · Plan · Readiness ·
-                                    Simulated Inbox · Simulated Teams
+                                    Simulated Inbox · Simulated Teams · Audit log
 ```
 
 **Code decides, the LLM only reads and writes text.** Readiness, status changes, reminders,
@@ -85,15 +85,25 @@ environment, are masked on the Status page and redacted in logs.
 
 ## Tests
 
-The host has no Python dependencies; tests run in the image:
+The host has no Python dependencies; tests run in the image.
+Recommended (does not load .env at all):
 
 ```bash
 docker compose build agent
 docker run --rm -v "$PWD/src:/app/src" -v "$PWD/tests:/app/tests" \
-  -v "$PWD/data/sample:/data/sample:ro" -v "$PWD/pyproject.toml:/app/pyproject.toml:ro" \
-  -e COVERAGE_FILE=/tmp/.coverage -w /app cutover-agent-agent \
-  python -m pytest -q -p no:cacheprovider --cov --cov-report=term
+  -v "$PWD/data/sample:/app/data/sample:ro" \
+  -v "$PWD/pyproject.toml:/app/pyproject.toml:ro" \
+  -e COVERAGE_FILE=/tmp/.coverage -w /app --entrypoint python \
+  cutover-agent-agent -m pytest -q -p no:cacheprovider --cov --cov-report=term
 ```
+
+**Tests ignore .env by design.** `docker compose run agent ...` injects
+.env (env_file), so `tests/conftest.py` removes every Settings variable
+before any test is collected, and refuses any test database under /data.
+The suite is written for the safe defaults (Asia/Kolkata, 20/30-minute
+timers, DRY_RUN, mock providers) and passes the same way under
+`docker run` and `docker compose run`. A test that needs a setting sets
+it with `monkeypatch.setenv`. Guarded by `tests/test_env_isolation.py`.
 
 The suite has about 680 tests. Notable ones:
 

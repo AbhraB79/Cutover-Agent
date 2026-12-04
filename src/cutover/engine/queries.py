@@ -19,13 +19,13 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, tzinfo
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from cutover.config import Settings
-from cutover.db import Event, Task, is_paused
+from cutover.db import Event, Message, Task, is_paused
 from cutover.engine import followups
-from cutover.engine.access import Principal, visible_task_ids
+from cutover.engine.access import AccessError, Principal, visible_task_ids
 from cutover.engine.forecast import ASSUMPTIONS, CutoverForecast
 from cutover.engine.readiness import evaluate, is_overdue
 from cutover.engine.status import (
@@ -38,6 +38,7 @@ from cutover.engine.status import (
     canonical,
 )
 from cutover.engine.task_repo import compute_forecast, load_task_views
+from cutover.redact import redact
 
 # Display order of status groups (also the stacked-bar order on the dashboard).
 GROUPS: tuple[str, ...] = ("completed", "in_progress", "ready", "waiting", "on_hold", "blocked")
@@ -367,3 +368,118 @@ def chat_posts(s: Session, principal: Principal, tz: tzinfo) -> list[ChatPostVie
     return [ChatPostView(p.task_id, p.episode, p.state, p.reason, tuple(json.loads(p.members_json or "[]")),
                          json.loads(p.excluded_json) if p.excluded_json else {}, _aware(p.sim_utc, tz))
             for p in s.scalars(select(ChatPost).order_by(ChatPost.sim_utc.desc(), ChatPost.id.desc()))]
+
+
+# --- Readiness "All tasks" table (UI) ------------------------------------------------------
+
+
+def last_notifications(s: Session, task_ids: set[str] | list[str]) -> dict[str, tuple[datetime, bool]]:
+    """task_id -> (simulated UTC time, dry_run) of the newest outbound email about the task.
+
+    Read from `messages` (mock deliveries, local copies of real sends and DRY_RUN copies), in
+    simulated time so it lines up with planned times while time-travelling.
+    """
+    ids = list(task_ids)
+    if not ids:
+        return {}
+    newest = (select(Message.task_id, func.max(Message.id).label("mid"))
+              .where(Message.direction == "out", Message.task_id.in_(ids)).group_by(Message.task_id).subquery())
+    rows = s.execute(select(Message.task_id, Message.sim_utc, Message.dry_run)
+                     .join(newest, Message.id == newest.c.mid))
+    return {tid: (sim.replace(tzinfo=UTC), bool(dry)) for tid, sim, dry in rows}
+
+
+def task_table(rows: list[TaskRow], last: dict[str, tuple[datetime, bool]], tz: tzinfo, *,
+               statuses: list[str] | None = None, streams: list[str] | None = None) -> list[dict]:
+    """One display row per task (rows are already scoped to the viewer). Empty filter = all."""
+    def fmt(dt: datetime | None) -> str:
+        return dt.astimezone(tz).strftime("%Y-%m-%d %H:%M") if dt else ""
+
+    out = []
+    for r in rows:
+        if statuses and r.status not in statuses:
+            continue
+        if streams and (r.stream or "") not in streams:
+            continue
+        sent = last.get(r.task_id)
+        out.append({
+            "Task ID": r.task_id, "Name": r.name, "Stream": r.stream or "", "Assignee": r.primary_email or "",
+            "Status": r.status, "Planned start": fmt(r.planned_start),
+            "Planned end": fmt(r.planned_end) + (" (derived)" if r.planned_end and r.planned_end_derived else ""),
+            "Last notification": (fmt(sent[0]) + (" (dry run)" if sent[1] else "")) if sent else "-",
+            "Next follow-up": f"{r.next_followup} at {fmt(r.next_followup_at)}" if r.next_followup_at else "-",
+        })
+    return out
+
+
+# --- Audit log page (Cutover Manager and Leadership only) ----------------------------------
+
+AUDIT_LIMITS = (50, 200, 500)
+_DETAIL_MAX = 160
+# The ONLY payload fields an audit row may show. Bodies, subjects, comments, prompts and
+# addresses-as-data are never listed here (e.g. plan_update_failed carries comments).
+_DETAIL_KEYS = ("decision", "intent", "kind", "state", "step", "number", "episode", "provider", "paused",
+                "offset_seconds")
+
+
+@dataclass(frozen=True)
+class AuditRow:
+    event_id: int
+    sim_time: str
+    real_time: str
+    task_id: str | None
+    event_type: str
+    actor: str
+    detail: str
+
+
+def _payload(raw: str | None) -> dict:
+    try:
+        value = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _event_task_id(ev: Event, after: dict) -> str | None:
+    if ev.entity_type in ("task", "notification") and ev.entity_id:
+        return ev.entity_id
+    tid = after.get("task_id")
+    return str(tid) if tid else None
+
+
+def _detail(ev: Event, before: dict, after: dict, secrets: tuple[str, ...] = ()) -> str:
+    parts = []
+    if "status" in after:
+        parts.append(f"{before['status']} -> {after['status']}" if "status" in before else f"status {after['status']}")
+    parts += [f"{k}={after[k]}" for k in _DETAIL_KEYS if after.get(k) not in (None, "", [], {})]
+    if ev.reason:
+        parts.append(" ".join(ev.reason.split()))
+    text = redact("; ".join(str(p) for p in parts), secrets)
+    return text if len(text) <= _DETAIL_MAX else text[:_DETAIL_MAX - 1] + "…"
+
+
+def audit_log(s: Session, principal: Principal, tz: tzinfo, *, task_id: str | None = None,
+              limit: int = 200, secrets: tuple[str, ...] = ()) -> list[AuditRow]:
+    """Newest audit events first, as short redacted rows. Coordinators only (enforced here).
+    secrets: configured secret values to blank out should one ever appear in a reason."""
+    if not principal.sees_everything:
+        raise AccessError("the audit log is for the Cutover Manager and Leadership only")
+    q = select(Event).order_by(Event.id.desc()).limit(max(1, min(int(limit), max(AUDIT_LIMITS))))
+    if task_id:
+        q = q.where(or_(Event.entity_id == task_id,
+                        Event.after_json.contains(json.dumps({"task_id": task_id})[1:-1])))
+
+    def fmt(dt: datetime) -> str:
+        return dt.replace(tzinfo=UTC).astimezone(tz).strftime("%Y-%m-%d %H:%M:%S")
+
+    out = []
+    for ev in s.scalars(q):
+        before, after = _payload(ev.before_json), _payload(ev.after_json)
+        tid = _event_task_id(ev, after)
+        if task_id and tid != task_id:
+            continue  # e.g. a message entity whose payload merely mentions the id
+        out.append(AuditRow(event_id=ev.id, sim_time=fmt(ev.sim_utc), real_time=fmt(ev.real_utc), task_id=tid,
+                            event_type=ev.event_type, actor=redact(ev.actor), detail=_detail(ev, before, after, secrets)))
+    return out
+

@@ -11,3 +11,4 @@ data/*.db-shm
 data/plan/
 *.log
 .DS_Store
+data/backups/

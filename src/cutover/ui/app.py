@@ -20,6 +20,7 @@ nav = st.navigation([
     st.Page("views/readiness.py", title="Readiness", icon=":material/play_circle:"),
     st.Page("views/inbox.py", title="Simulated Inbox", icon=":material/mail:"),
     st.Page("views/teams.py", title="Simulated Teams", icon=":material/forum:"),
+    st.Page("views/audit.py", title="Audit log", icon=":material/history:"),
 ])
 pause_banner()
 nav.run()
