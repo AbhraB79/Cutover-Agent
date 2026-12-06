@@ -14,7 +14,7 @@ from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.db import Event, Task, is_paused, make_engine
 from cutover.engine.plan_store import run_import
-from ui_helpers import as_viewer, manager
+from ui_helpers import as_viewer, ladder_states, manager
 
 PAGE = str(Path(__file__).resolve().parents[1] / "src" / "cutover" / "ui" / "views" / "readiness.py")
 
@@ -123,9 +123,9 @@ def test_followups_tab_and_run_button(followup_engine):
 
     at = manager(PAGE).run()
     assert not at.exception
-    df = at.dataframe[-1].value
-    row = df[df["Task ID"] == "A"].iloc[0]
-    assert row["Steps done"] == "-" and row["Next"].startswith("reminder 1 at") and "(due now)" not in row["Next"]
+    steps = ladder_states(at)  # per-task timeline (ui/ladder_panel.py), task A is the only overdue one
+    assert steps["Reminder 1"] == "Next" and steps["Reminder 2"] == "Pending"
+    assert not any("due now" in m.value for m in at.markdown)
 
     _button(at, "Run follow-ups now").click().run()
     assert any("nothing due" in s.value for s in at.success)
@@ -134,9 +134,8 @@ def test_followups_tab_and_run_button(followup_engine):
     _button(at, "Run follow-ups now").click().run()
     assert not at.exception
     assert any("A reminder 1 (sent)" in s.value for s in at.success)
-    df = at.dataframe[-1].value
-    row = df[df["Task ID"] == "A"].iloc[0]
-    assert row["Steps done"].startswith("reminder 1 sent") and row["Next"].startswith("reminder 2 at")
+    steps = ladder_states(at)
+    assert steps["Reminder 1"] == "Done" and steps["Reminder 2"] == "Next"
     with Session(followup_engine) as s:
         assert s.scalars(select(Followup)).one().outcome == "sent"
         ev = s.scalars(select(Event).where(Event.event_type == "followups_run_manual")).all()
@@ -146,11 +145,15 @@ def test_followups_tab_and_run_button(followup_engine):
 def test_controls_need_cutover_manager_and_admin_password(ui_engine):
     """Phase 9 H1: no write control without the Cutover Manager viewer AND the admin password."""
     labels = {"+15 min", "Pause agent", "Save status", "Run follow-ups now"}
-    for role, unlocked in (("Leadership", True), ("Cutover Manager", False)):
-        at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), role, unlocked=unlocked).run()
-        assert not at.exception
-        assert not labels & {b.label for b in at.button}, role
-        assert any("Cutover Manager only" in c.value for c in at.caption)
+    at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Leadership", unlocked=True).run()
+    assert not at.exception
+    assert not labels & {b.label for b in at.button}
+    assert any("Cutover Manager only" in c.value for c in at.caption)
+    # Phase 10b: a Cutover Manager without the password is no viewer at all: page stops, no control
+    at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Cutover Manager").run()
+    assert not at.exception
+    assert not labels & {b.label for b in at.button} and not at.metric
+    assert any("admin password" in i.value for i in at.sidebar.info)
     at = manager(PAGE).run()
     assert {"+15 min", "Pause agent"} <= {b.label for b in at.button}
 

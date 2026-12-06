@@ -12,3 +12,4 @@ htmlcov/
 .coverage
 *.log
 .claude/
+.streamlit/secrets.toml

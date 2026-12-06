@@ -44,8 +44,6 @@ from cutover.redact import redact
 GROUPS: tuple[str, ...] = ("completed", "in_progress", "ready", "waiting", "on_hold", "blocked")
 GROUP_LABEL = {"completed": "Completed", "in_progress": "In Progress", "ready": "Ready", "waiting": "Waiting",
                "on_hold": "On Hold", "blocked": "Blocked"}
-LADDER_STAGES: tuple[str, ...] = ("not started", "reminder 1", "reminder 2", "reminder 3+", "backup",
-                                  "workstream lead", "manager", "leadership", "finished")
 _STAGE_BY_STEP = {followups.BACKUP: "backup", followups.WORKSTREAM_LEAD: "workstream lead",
                   followups.MANAGER: "manager", followups.LEADERSHIP: "leadership"}
 
@@ -298,11 +296,6 @@ def forecast_kpis(rows: list[TaskRow]) -> dict[str, int]:
     """Counts over the viewer's rows: at risk, on the critical path, cannot be forecast."""
     return {"at_risk": sum(r.at_risk for r in rows), "on_critical_path": sum(r.on_critical_path for r in rows),
             "cannot_forecast": sum(r.cannot_forecast is not None for r in rows)}
-
-
-def ladder_counts(rows: list[TaskRow]) -> dict[str, int]:
-    c = Counter(r.ladder_stage for r in rows if r.ladder_stage)
-    return {stage: c[stage] for stage in LADDER_STAGES}
 
 
 def completion_curve(rows: list[TaskRow]) -> dict[str, list[tuple[datetime, int]]]:

@@ -4,6 +4,9 @@ Includes the Cutover Manager controls (FR-09): time travel (SimulatedClock),
 global pause and status override, plus the FR-05/FR-04 follow-up ladder of
 overdue tasks with a "Run follow-ups now" button. Every control writes an audit
 event. Emails are sent only by the agent rules (mock mail in the PoC).
+
+Layout (Phase 10): the header tiles stay visible; each control panel and each tab's
+content is a collapsed section (ui/layout.py).
 """
 
 from __future__ import annotations
@@ -20,13 +23,16 @@ from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.db import is_paused, record_event, set_paused, to_naive_utc
 from cutover.engine.readiness import ReadinessResult, TaskView, evaluate
-from cutover.engine.status import ALL_STATUSES, COMPLETED, is_status
+from cutover.engine.status import ALL_STATUSES
 from cutover.engine import followups
 from cutover.engine.task_repo import load_task_views, override_status
 from cutover.engine.access import visible_task_ids
 from cutover.engine.queries import last_notifications, snapshot, task_table
 from cutover.ui.common import get_engine, get_readonly_engine
 from cutover.ui.guard import actor, can_write, locked_note
+from cutover.ui.ladder_panel import render_ladder
+from cutover.ui.ladder_view import overdue_options
+from cutover.ui.layout import section
 from cutover.ui.viewer import viewer_sidebar
 
 settings = get_settings()
@@ -73,8 +79,8 @@ def _advance(delta: timedelta, reason: str) -> None:
 # --- time travel --------------------------------------------------------------
 
 if WRITE:
-    with st.expander("Time travel (simulated clock)", expanded=True):
-        st.caption("Moves the agent's clock forward only. Real email sending stays blocked while the offset is not zero.")
+    with section("Time travel", "Move the simulated clock forward (real email stays blocked while offset ≠ 0)",
+                 key="sec_ready_clock", icon=":material/update:"):
         b1, b2, b3, b4 = st.columns(4)
         if b1.button("+15 min"):
             _advance(timedelta(minutes=15), "+15 min")
@@ -108,7 +114,8 @@ with Session(engine) as s:
     paused = is_paused(s)
 
 if WRITE:
-    with st.expander("Global pause", expanded=paused):
+    with section("Global pause", "Stop all outbound actions, or resume them; a reason is required",
+                 key="sec_ready_pause", icon=":material/pause_circle:"):
         st.caption("While paused, no task is READY (listed as 'held by pause'), no reply is processed and no "
                    "follow-up is sent. After Resume, each overdue task gets only its next follow-up step.")
         p1, p2 = st.columns([4, 1])
@@ -129,7 +136,8 @@ with Session(engine) as s:
     task_views = load_task_views(s, tz)
 
 if WRITE:
-    with st.expander("Status override (Cutover Manager)"):
+    with section("Status override", "Set any task's status by hand (Cutover Manager); a reason is required",
+                 key="sec_ready_override", icon=":material/edit_note:"):
         if not task_views:
             st.info("No tasks. Import the plan on the Plan & Validation page.")
         else:
@@ -190,84 +198,74 @@ def _task_df(items: list[TaskView]) -> pd.DataFrame:
                          for t in items])
 
 
+with Session(get_readonly_engine()) as s:
+    all_rows = snapshot(s, principal, now, settings).rows  # role-scoped (engine.access)
+    last_sent = last_notifications(s, [r.task_id for r in all_rows])
+
 t_all, *tabs = st.tabs(["All tasks", "Ready", "Unassigned ready", "Held by pause", "Waiting", "Overdue",
                         "Follow-ups"])
 with t_all:
-    st.caption("Every task you may see, with its status and follow-up timing (simulated time, "
-               f"{settings.timezone}). Read-only.")
-    with Session(get_readonly_engine()) as s:
-        all_rows = snapshot(s, principal, now, settings).rows  # role-scoped (engine.access)
-        last_sent = last_notifications(s, [r.task_id for r in all_rows])
-    f1, f2 = st.columns(2)
-    status_filter = f1.multiselect("Status", sorted({r.status for r in all_rows}), key="all_status")
-    stream_filter = f2.multiselect("Stream", sorted({r.stream or "" for r in all_rows}), key="all_stream")
-    table = task_table(all_rows, last_sent, tz, statuses=status_filter, streams=stream_filter)
-    st.caption(f"{len(table)} of {len(all_rows)} tasks")
-    st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch")
+    with section("All tasks", "Every task you may see, with status and follow-up timing",
+                 key="sec_ready_all", count=len(all_rows), icon=":material/list:"):
+        st.caption("Every task you may see, with its status and follow-up timing (simulated time, "
+                   f"{settings.timezone}). Read-only.")
+        f1, f2 = st.columns(2)
+        status_filter = f1.multiselect("Status", sorted({r.status for r in all_rows}), key="all_status")
+        stream_filter = f2.multiselect("Stream", sorted({r.stream or "" for r in all_rows}), key="all_stream")
+        table = task_table(all_rows, last_sent, tz, statuses=status_filter, streams=stream_filter)
+        st.caption(f"{len(table)} of {len(all_rows)} tasks")
+        st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch")
 with tabs[0]:
-    st.caption("Emailed by the agent on its next tick (FR-03), subject to pause and ALLOWLIST_EMAILS.")
-    st.dataframe(_task_df(result.ready), hide_index=True, width="stretch")
+    with section("Ready", "Tasks the agent emails on its next tick",
+                 key="sec_ready_ready", count=len(result.ready), icon=":material/play_circle:"):
+        st.caption("Emailed by the agent on its next tick (FR-03), subject to pause and ALLOWLIST_EMAILS.")
+        st.dataframe(_task_df(result.ready), hide_index=True, width="stretch")
 with tabs[1]:
-    st.caption("Could start, but have no primary email. The Cutover Manager must assign someone.")
-    st.dataframe(_task_df(result.unassigned_ready), hide_index=True, width="stretch")
+    with section("Unassigned ready", "Could start but have no primary email: assign someone",
+                 key="sec_ready_unassigned", count=len(result.unassigned_ready), icon=":material/person_off:"):
+        st.dataframe(_task_df(result.unassigned_ready), hide_index=True, width="stretch")
 with tabs[2]:
-    st.dataframe(_task_df(result.held_by_pause), hide_index=True, width="stretch")
+    with section("Held by pause", "Would be ready, but the global pause holds them",
+                 key="sec_ready_held", count=len(result.held_by_pause), icon=":material/pause:"):
+        st.dataframe(_task_df(result.held_by_pause), hide_index=True, width="stretch")
 with tabs[3]:
-    st.dataframe(pd.DataFrame([{
-        "Task ID": w.task_id, "Task Name": w.name,
-        "Blocking predecessors": ", ".join(f"{b.task_id} ({b.status or 'not in plan'})" if b.task_id in visible
-                                           else "hidden task" for b in w.blockers),
-        "Starts at": _fmt(w.starts_at), "Why waiting": "; ".join(w.reasons),
-    } for w in result.waiting]), hide_index=True, width="stretch")
+    with section("Waiting", "Tasks waiting on predecessors or a start time, and why",
+                 key="sec_ready_waiting", count=len(result.waiting), icon=":material/hourglass_empty:"):
+        st.dataframe(pd.DataFrame([{
+            "Task ID": w.task_id, "Task Name": w.name,
+            "Blocking predecessors": ", ".join(f"{b.task_id} ({b.status or 'not in plan'})" if b.task_id in visible
+                                               else "hidden task" for b in w.blockers),
+            "Starts at": _fmt(w.starts_at), "Why waiting": "; ".join(w.reasons),
+        } for w in result.waiting]), hide_index=True, width="stretch")
 with tabs[4]:
-    st.dataframe(pd.DataFrame([{
-        "Task ID": o.task_id, "Task Name": o.name, "Status": o.status, "Planned end": _fmt(o.planned_end),
-        "Minutes late": o.minutes_late,
-    } for o in result.overdue]), hide_index=True, width="stretch")
+    with section("Overdue", "Tasks past their planned end, with minutes late",
+                 key="sec_ready_overdue", count=len(result.overdue), icon=":material/alarm:"):
+        st.dataframe(pd.DataFrame([{
+            "Task ID": o.task_id, "Task Name": o.name, "Status": o.status, "Planned end": _fmt(o.planned_end),
+            "Minutes late": o.minutes_late,
+        } for o in result.overdue]), hide_index=True, width="stretch")
 
 with tabs[5]:
-    st.caption(f"Overdue tasks get reminder 1 at planned end + {settings.no_response_minutes} min, then every "
-               f"{settings.reminder_interval_min} min up to {settings.max_reminders} reminders, then the backup, "
-               f"then the Workstream Lead, the Cutover Manager and Leadership, one level every "
-               f"{settings.escalation_step_min} min (a level with nobody to contact is recorded as no_contact and "
-               "the next level follows at once). One step per task per run; an assignee reply delays the next "
-               "step. Times are simulated. Tasks without a planned end use the end derived from CUTOVER_START.")
-    if not WRITE:
-        locked_note("Run follow-ups now")
-    elif st.button("Run follow-ups now", key="run_followups"):
-        try:
-            fr = followups.run_now(engine, make_mail_provider(settings, engine, clock), settings, clock, actor=ACTOR)
-        except ValueError as exc:
-            _flash("warning", f"Follow-ups not run: {exc}")
-        if fr.paused:
-            _flash("warning", "Global pause is on: no follow-ups were sent.")
-        fired = ", ".join(f"{t} {st_} {n} ({o})" for t, st_, n, o in fr.fired) or "nothing due"
-        _flash("success", f"Follow-ups: {fired}")
-    with Session(engine) as s:
-        all_facts = followups.load_facts(s, tz, settings=settings)
-    rows = []
-    for tid, f in all_facts.items():
-        if tid not in visible:
-            continue
-        why = followups.ineligible_reason(f)
-        late = int((now - f.planned_end).total_seconds() // 60) if f.planned_end and now > f.planned_end else 0
-        if not f.done and not (late and not is_status(f.status, COMPLETED)):
-            continue  # not overdue and never followed up: nothing to show
-        ladder = followups.projected_ladder(f, settings)
-        done = "; ".join(f"{i.step} {i.number} {i.outcome} {_fmt(i.when)}" for i in ladder if i.state == "done")
-        nxt = next((i for i in ladder if i.state == "next"), None)
-        if why is not None:
-            next_txt = f"not eligible: {why}"
-        elif nxt is None:
-            next_txt = "ladder finished (no more follow-ups this episode)"
-        else:
-            next_txt = f"{nxt.step} {nxt.number} at {_fmt(nxt.when)}" + (" (due now)" if nxt.when <= now else "")
-        planned = _fmt(f.planned_end) + (" (derived)" if f.planned_end_derived else "")
-        rows.append({"Task ID": tid, "Task Name": f.name, "Status": f.status, "Planned end": planned,
-                     "Minutes late": late, "Episode": f.episode, "Steps done": done or "-", "Next": next_txt})
-    if rows:
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-    else:
-        st.caption("No overdue tasks.")
+    with section("Follow-ups", "Reminder and escalation ladder of one overdue task; run it now",
+                 key="sec_ready_followups", count=len(overdue_options(all_rows)), icon=":material/stairs:"):
+        st.caption(f"Overdue tasks get reminder 1 at planned end + {settings.no_response_minutes} min, then every "
+                   f"{settings.reminder_interval_min} min up to {settings.max_reminders} reminders, then the backup, "
+                   f"then the Workstream Lead, the Cutover Manager and Leadership, one level every "
+                   f"{settings.escalation_step_min} min (a level with nobody to contact is recorded as no_contact and "
+                   "the next level follows at once). One step per task per run; an assignee reply delays the next "
+                   "step. Times are simulated. Tasks without a planned end use the end derived from CUTOVER_START.")
+        if not WRITE:
+            locked_note("Run follow-ups now")
+        elif st.button("Run follow-ups now", key="run_followups"):
+            try:
+                fr = followups.run_now(engine, make_mail_provider(settings, engine, clock), settings, clock,
+                                       actor=ACTOR)
+            except ValueError as exc:
+                _flash("warning", f"Follow-ups not run: {exc}")
+            if fr.paused:
+                _flash("warning", "Global pause is on: no follow-ups were sent.")
+            fired = ", ".join(f"{t} {st_} {n} ({o})" for t, st_, n, o in fr.fired) or "nothing due"
+            _flash("success", f"Follow-ups: {fired}")
+        render_ladder(principal, all_rows, now, settings, paused=paused, key="ladder_task_ready")
 
 st.caption(f"Evaluated at {now.astimezone(UTC):%Y-%m-%d %H:%M} UTC · {len(task_views)} tasks")

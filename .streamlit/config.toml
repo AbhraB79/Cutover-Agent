@@ -1,0 +1,39 @@
+# Phase 10 UI theme "Harbour". Keep in sync with src/cutover/ui/theme.py
+# (tests/test_theme.py checks both and the contrast / colour-blind rules).
+
+[theme]
+base = "light"
+primaryColor = "#0067a5"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f4f6f9"
+textColor = "#1f2937"
+linkColor = "#0067a5"
+borderColor = "#d9dee5"
+showWidgetBorder = true
+dataframeHeaderBackgroundColor = "#f4f6f9"
+dataframeHeaderTextColor = "#1f2937"
+baseRadius = "medium"
+
+redColor = "#b3261e"
+redBackgroundColor = "#fbeaea"
+redTextColor = "#a1221b"
+orangeColor = "#e69f00"
+orangeBackgroundColor = "#fdf1dc"
+orangeTextColor = "#8a5300"
+yellowColor = "#c99700"
+yellowBackgroundColor = "#fdf6d8"
+yellowTextColor = "#735600"
+greenColor = "#007a5a"
+greenBackgroundColor = "#e3f3ee"
+greenTextColor = "#006b4f"
+blueColor = "#0067a5"
+blueBackgroundColor = "#e4f0f8"
+blueTextColor = "#005a90"
+violetColor = "#a8407e"
+violetBackgroundColor = "#f6e8f0"
+violetTextColor = "#8f3569"
+grayColor = "#6b7280"
+grayBackgroundColor = "#eef0f3"
+grayTextColor = "#4b5563"
+
+chartCategoricalColors = ["#0067a5", "#e69f00", "#007a5a", "#a8407e", "#56b4e9", "#c45300"]

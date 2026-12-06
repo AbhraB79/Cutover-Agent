@@ -12,3 +12,6 @@ data/plan/
 *.log
 .DS_Store
 data/backups/
+
+# Streamlit secrets never belong in the repo (Phase 10)
+.streamlit/secrets.toml

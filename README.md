@@ -36,7 +36,7 @@ Anything unclear goes "On Hold - Manager".
 |---|---|---|
 | FR-01/02 | Read plan, readiness | `engine/plan_import.py`, `engine/readiness.py` |
 | FR-03 | Email the assignee of a ready task | `engine/notifier.py` |
-| FR-04/05 | Reminders, backup, escalation ladder | `engine/followups.py` |
+| FR-04/05 | Reminders, backup, escalation ladder | `engine/followups.py`; per-task view `ui/ladder_view.py` |
 | FR-06..08 | Reply handling, no action on ambiguity | `engine/interpreter.py`, `engine/handlers.py` |
 | FR-09 | Pause, status override | Readiness page, `db.set_paused`, `engine/task_repo.py` |
 | FR-10/12/13 | Role-based chatbot and dashboard | `engine/chat.py`, `engine/queries.py`, `ui/views/` |
@@ -83,6 +83,24 @@ All settings are environment variables, validated at start-up (`src/cutover/conf
 `.env.example` lists every one with its safe default. Secrets live only in `.env` / the
 environment, are masked on the Status page and redacted in logs.
 
+## UI layout and theme (Phase 10)
+
+- **Layout.** Each page keeps its headline numbers visible: KPI tiles, the forecast headline
+  alert and the Readiness header. Every other part is a collapsed one-line section with a
+  title, a count and a short description (`ui/layout.py`). Click a section to open it.
+  Charts show their table view in a "Chart | Table" tab inside the section.
+- **Cutover Manager = password.** Choosing that viewer needs `UI_ADMIN_PASSWORD` (sidebar
+  unlock, once per browser session; `ui/guard.py`). The same unlock covers all write actions.
+- **Status page: Cutover Manager only.** The page code refuses every other role
+  (`viewer.require_role`). The menu also hides it for them (`ui/nav.py`), but that is
+  cosmetic. Leadership sees the dashboard email schedule on the Dashboard instead.
+- **Theme "Harbour".** `.streamlit/config.toml` sets a light theme; `ui/theme.py` holds the
+  same palette for the Plotly charts. `tests/test_theme.py` keeps the two in sync and checks:
+  - every text-on-colour pair is ≥ 4.5:1;
+  - neighbouring status colours stay apart under protan / deutan / tritan simulation;
+  - status is never shown by colour alone: legend icons, hatched On hold / Blocked bars,
+    counts on bars, table views.
+
 ## Tests
 
 The host has no Python dependencies; tests run in the image.
@@ -91,7 +109,7 @@ Recommended (does not load .env at all):
 ```bash
 docker compose build agent
 docker run --rm -v "$PWD/src:/app/src" -v "$PWD/tests:/app/tests" \
-  -v "$PWD/data/sample:/app/data/sample:ro" \
+  -v "$PWD/data/sample:/app/data/sample:ro" -v "$PWD/.streamlit:/app/.streamlit:ro" \
   -v "$PWD/pyproject.toml:/app/pyproject.toml:ro" \
   -e COVERAGE_FILE=/tmp/.coverage -w /app --entrypoint python \
   cutover-agent-agent -m pytest -q -p no:cacheprovider --cov --cov-report=term

@@ -32,7 +32,9 @@ def ui(tmp_path, monkeypatch):
 
 
 def page(path, role, **who):
-    return as_viewer(AppTest.from_file(path, default_timeout=30), role, **who).run()
+    # Phase 10b: the Cutover Manager viewer needs the admin password
+    return as_viewer(AppTest.from_file(path, default_timeout=30), role, unlocked=role == "Cutover Manager",
+                     **who).run()
 
 
 def all_tasks(at):
@@ -112,4 +114,6 @@ def test_audit_log_task_filter_and_no_text_or_addresses(ui):
 def test_app_router_lists_audit_page(ui):
     at = AppTest.from_file(APP, default_timeout=30).run()
     assert not at.exception
-    assert "views/audit.py" in Path(APP).read_text()
+    from cutover.ui.nav import pages_for  # Phase 10: the page list moved from app.py to ui/nav.py
+
+    assert "views/audit.py" in {p.path for p in pages_for("Leadership")}
