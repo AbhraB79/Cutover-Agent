@@ -79,8 +79,11 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   ui/guard.can_write(). New log fields: metadata only (no message text).
 - A role-restricted UI page calls viewer.require_role() before reading data (hiding it in
   ui/nav.py is not access control). Page details go in layout.section() (collapsed);
-  never an expander inside an expander, EXCEPT the collapsed "Old Test" groups inside the two
-  sections of Simulated Inbox / Simulated Teams (ui/old_tests.py; requirements 9/10, Streamlit 1.68).
+  never an expander inside an expander, EXCEPT on Simulated Inbox / Simulated Teams (Streamlit 1.68):
+  one expander per email or per task inside "In-progress test ...", and the collapsed per-cycle
+  "Old Test" groups (with per-task expanders on Teams) inside "Old test ..." (ui/old_tests.py).
+- Simulated Inbox, Simulated Teams and Test lab are Cutover Manager only (nav.pages_for AND
+  viewer.require_role on each page); the delete / reset actions keep their own engine checks.
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
 
 ## Working agreement
@@ -101,12 +104,12 @@ src/cutover/
   agent/main.py      # agent loop (python -m cutover.agent.main); each step isolated (run_step)
   agent/lease.py     # single-instance DB lease; a second agent waits in standby
   ui/app.py          # Streamlit UI router (Dashboard, Chat, Status: Cutover Manager only, Plan, Readiness
-                     #   incl. All tasks, Simulated Inbox, Simulated Teams (grouped by test cycle),
+                     #   incl. All tasks, Simulated Inbox + Simulated Teams (Cutover Manager only; 3 sections),
                      #   Audit log: CM/Leadership only, Test lab: Cutover Manager only)
                      #   theme: .streamlit/config.toml (copied into the image)
   ui/views/test_lab.py # Test lab: Reset test, Reload plan data, Cutover start time; only ENQUEUES
-  ui/old_tests.py    # Inbox/Teams: "In-Progress test" first, one collapsed "Old Test" per finished cycle
-                     #   (combined above 5; read-only), one "Delete old-test messages permanently" (enqueue)
+  ui/old_tests.py    # Inbox/Teams: current-cycle header line, one collapsed "Old Test" per finished cycle
+                     #   (combined above 5; read-only), the one "Delete all old-test ..." control (enqueue)
   ui/plan_report.py  # the plan validation report shared by the Plan page and the Test lab
   ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
   ui/guard.py        # UI_ADMIN_PASSWORD unlock: needed to BE the Cutover Manager viewer (10b) and to write

@@ -57,29 +57,28 @@ def test_visible_chats_follow_access_rules(ui):
         assert len(chat_posts(s, who("Cutover Manager"), NOW.tzinfo)) == 4
 
 
-def test_teams_page_scopes_and_shows_plain_text(ui):
+def test_teams_page_is_for_the_cutover_manager_and_shows_plain_text(ui):
+    """Simulation testing is Cutover Manager only; the engine-level chat scoping above is unchanged."""
     at = AppTest.from_file(str(VIEWS / "teams.py"), default_timeout=30).run()
     assert not at.exception
     at.selectbox(key="viewer_role_w").select("Assignee").run()
     at.selectbox(key="viewer_email_w").select(T1).run()
-    assert [e.label.split("**")[1] for e in at.expander if e.label.startswith("**")] == \
-        ["Interpretation", "Notification"]  # requirement 10: two sections, chats grouped by test
-    labels = _chat_titles(at)
-    assert len(labels) == 2 and any("Open client" in x for x in labels)
-    assert not any("Run overdue chats now" in b.label for b in at.button)
+    assert any("Access denied: the Simulated Teams page is for the Cutover Manager only" in e.value for e in at.error)
+    assert not at.main.expander and not at.main.button
     at = manager(str(VIEWS / "teams.py")).run()
-    labels = _chat_titles(at)
-    assert len(labels) == 4
-    injected = next(x for x in labels if "Payroll check" in x)
-    assert "\\</task\\>" in injected  # plan text escaped: shown, never rendered as markup
+    labels = _task_groups(at)
+    assert sorted(x.split(" · ")[0] for x in labels) == ["A", "C", "D", "E"]  # one group per task
+    injected = next(x for x in labels if "Payroll check" in x.replace("\\", ""))
+    assert "\\<" in injected and "\\>" in injected  # plan text escaped in the label: shown, never markup
     assert any("OVERDUE TASK" in t.value for t in at.text)
     assert any(b.label == "Run overdue chats now" for b in at.button)
-    assert [d for d in at.dataframe if "Left out" in d.value.columns]  # agent decisions under Interpretation
+    assert [d for d in at.dataframe if "Left out" in d.value.columns]  # agent decisions (section 1)
 
 
-def _chat_titles(at) -> list[str]:
-    """Each chat's bold heading line (date · topic) inside the Notification expander."""
-    return [m.value for m in at.markdown if m.value.startswith("**20") and " · " in m.value]
+def _task_groups(at) -> list[str]:
+    """One expander per task inside "In-progress test chats" (label: task ID · name · count · latest)."""
+    sec = next(e for e in at.main.expander if e.label.startswith("**In-progress test chats**"))
+    return [e.label for e in sec.expander]
 
 
 def test_status_page_send_now_only_for_cutover_manager(ui):

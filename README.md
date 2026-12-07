@@ -153,19 +153,31 @@ typed confirmation word.
   stored in the database, overrides `CUTOVER_START`, and the page shows the effective value and
   its source. Optionally, "Shift all planned dates by the same change" moves the plan's
   Start/End cells. This is off by default, and you see a preview first.
-- **Simulated Inbox / Simulated Teams layout** (leadership requirements 9 and 10): each page has two
-  collapsed sections, **Interpretation** and **Notification**.
-  - Inside each, the **In-Progress test** comes first, with the cycle's start time and count. Then
-    comes one collapsed **Old Test** per finished cycle, with its start, end and count; above 5
-    old cycles they are combined into one group.
-  - Old tests are read-only. The reply form, "Process replies now", "Run notifier now" / "Run
-    overdue chats now" and Resend only act on the test in progress.
-  - On Teams, Interpretation shows the agent's decision for each chat (Cutover Manager and
-    Leadership only).
-- **Delete old-test messages permanently** (`DELETE`, at the end of each page's Notification
-  section): permanently removes the simulated messages, notifications, interpretations and
-  chats of **all finished cycles**. Mock mail and mock Teams only. **Audit events and the test in
-  progress are never deleted.**
+- **Simulated Inbox, Simulated Teams and Test lab are for the Cutover Manager only**, unlocked
+  with the admin password. Only the cutover management team runs simulation tests. Other roles
+  don't see these pages in the menu, and a typed URL shows "Access denied".
+- **Simulated Inbox** has three collapsed sections:
+  1. **Reply as this person:** the reply form, "Process replies now" and, under them, how the
+     agent read each reply in the test in progress.
+  2. **In-progress test notifications** (cycle, start time and count in the header): every email
+     of the current cycle, newest first, one per line to open, then the notification states
+     with Resend.
+  3. **Old test notifications:** "Delete all old-test notifications permanently" at the top, then
+     the emails and interpretations of each finished cycle ("started … – ended …", count;
+     combined above 5 cycles). Read-only.
+  
+  The **Recipient** filter (default "All recipients") applies to all three.
+- **Simulated Teams** has three collapsed sections:
+  1. **Chat actions and agent decisions:** "Run overdue chats now" and who the agent asked in
+     or left out, and why.
+  2. **In-progress test chats:** chats grouped by **task ID**, one line per task (name, message
+     count, latest message, newest activity first). Open one to read its thread, oldest first.
+     A search box finds a task by ID or name.
+  3. **Old test chats:** "Delete all old-test chats permanently" at the top, then the same
+     grouping inside each finished cycle. Read-only.
+- **Deleting old tests:** both delete buttons need a typed `DELETE`, and mock mail and mock
+  Teams. They remove the simulated data of **all finished cycles**. **Audit events and the
+  test in progress are never deleted.**
 
 How it stays safe:
 

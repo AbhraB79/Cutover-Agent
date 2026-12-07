@@ -51,9 +51,9 @@ def test_inbox_shows_mail_and_sends_reply(ui_engine):
     at = manager(PAGE).run()
     assert not at.exception
     at.selectbox(key="inbox_person").select(T1).run()
-    emails = next(d.value for d in at.dataframe if "Subject" in d.value.columns and "Dry run" in d.value.columns)
-    assert any("[CUT:A]" in subj for subj in emails["Subject"])  # a table: subjects stay plain text
-    assert any(t.value.startswith("Subject: ") for t in at.text)  # one email read as plain text
+    mails = [e for e in at.expander if (e.key or "").startswith("inbox_mail_")]  # In-progress test notifications
+    assert any("[CUT:A]" in e.label.replace("\\", "") for e in mails)  # labels are md-escaped
+    at.selectbox(key="reply_from").select(T1)
 
     at.selectbox(key="reply_task").select("A")
     at.selectbox(key="reply_kind").select("DONE")
@@ -127,14 +127,15 @@ def test_process_replies_now_shows_interpretation(ui_engine, tmp_path, monkeypat
     assert ev.actor == "ui:Cutover Manager"
 
 
-def test_inbox_is_personal_and_buttons_need_the_unlocked_manager(ui_engine):
-    """Phase 9 H1: an Assignee sees only their own mail; nobody else gets the write buttons."""
-    at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Assignee", email=T1, unlocked=True).run()
-    assert not at.exception
-    assert at.selectbox(key="inbox_person").options == [T1]
-    assert not {"Run notifier now", "Process replies now", "Send reply"} & {b.label for b in at.button}
-    at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Leadership", unlocked=True).run()
-    assert not at.exception and not [s for s in at.selectbox if s.key == "inbox_person"]
-    assert any("Mailboxes are personal" in i.value for i in at.info)
-    at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Cutover Manager").run()  # not unlocked
-    assert "Run notifier now" not in {b.label for b in at.button}
+def test_inbox_is_for_the_unlocked_cutover_manager_only(ui_engine):
+    """Simulation testing is Cutover Manager only (replaces the Phase 9 per-mailbox filtering)."""
+    for role, kw in (("Assignee", {"email": T1}), ("Leadership", {}), ("Workstream Lead", {}),
+                     ("Cutover Manager", {})):  # the last one is not unlocked
+        at = as_viewer(AppTest.from_file(PAGE, default_timeout=30), role, unlocked=role != "Cutover Manager",
+                       **kw).run()
+        assert not at.exception
+        assert any("Access denied: the Simulated Inbox page is for the Cutover Manager only" in e.value
+                   for e in at.error), role
+        assert not at.main.expander and not at.main.button and not at.main.selectbox
+    at = manager(PAGE).run()
+    assert {"Run notifier now", "Process replies now", "Send reply"} <= {b.label for b in at.button}

@@ -34,8 +34,8 @@ expires after 3 × poll interval (real time) and a restarted agent takes over.
   - Assignees see only their own tasks and mail.
   - A Workstream Lead sees their stream.
   - The Cutover Manager and Leadership see everything.
-  - The **Status page** (heartbeat, lease, digest "send now", configuration) is for the
-    Cutover Manager only. Every other role gets "Access denied", even with a typed URL.
+  - The **Status, Simulated Inbox, Simulated Teams and Test lab pages** are for the
+    Cutover Manager only (simulation testing is done by the cutover management team). Every other role gets "Access denied", even with a typed URL.
     Leadership finds the dashboard email schedule on the Dashboard ("Dashboard email" section).
 - Pages show headline numbers; details are in collapsed sections. Open one by clicking its line.
 - **Choosing the viewer "Cutover Manager" needs `UI_ADMIN_PASSWORD`** (Phase 10b). Until
@@ -118,7 +118,7 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
 
 ## 6. Messages that failed or were interrupted
 
-Simulated Inbox → **Notification** → In-Progress test. (Old tests are read-only and cannot be resent.)
+Simulated Inbox → **In-progress test notifications** → Notification states. (Old tests are read-only and cannot be resent.)
 - **"reserved":** the agent stopped mid-send, so the email may or may not have arrived. Check with the recipient first, then **Resend** with a reason.
 - **"failed":** the provider refused it. The reason shows the error class only.
 - **"skipped":** it was not allowed: allow-list, pause or DRY_RUN. It is retried automatically once the cause is gone.
@@ -161,7 +161,7 @@ Changing `UI_ADMIN_PASSWORD` logs out every UI session that was unlocked.
 
 ## 10. LLM outage
 
-- **Symptoms:** replies show intent "not classified" with an error class in Simulated Inbox → Interpretation, and tasks go "On Hold - Manager".
+- **Symptoms:** replies show intent "not classified" with an error class in Simulated Inbox → Reply as this person → Interpretation, and tasks go "On Hold - Manager".
 - **What happens:** nothing is decided by guesswork (FR-08). The agent keeps sending ready emails, follow-ups, chats and digests.
 - **What to do:**
   1. Wait for the API, or check the key (section 9).
@@ -277,8 +277,9 @@ the two mock providers. Nothing here can override that.
 
 **Delete old tests:**
 
-- In Simulated Inbox or Simulated Teams, open **Notification**. At the end of the section, type
-  `DELETE` and press **Delete old-test messages permanently**.
+- In Simulated Inbox, open **Old test notifications**; in Simulated Teams, open **Old test chats**.
+  At the top of the section, type `DELETE` and press **Delete all old-test notifications
+  permanently** (Inbox) or **Delete all old-test chats permanently** (Teams).
 - **Needs:** the unlocked Cutover Manager, and `MAIL_PROVIDER` and `CHAT_PROVIDER` set to mock. With
   a real provider the control is hidden and the agent refuses the request.
 - Permanently removes the simulated messages, notifications, interpretations, follow-ups, chats

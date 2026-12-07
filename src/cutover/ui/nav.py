@@ -26,8 +26,9 @@ PAGES = (
     PageSpec("views/status.py", "Status", ":material/monitor_heart:", roles=frozenset({Role.CUTOVER_MANAGER})),
     PageSpec("views/plan.py", "Plan & Validation", ":material/fact_check:"),
     PageSpec("views/readiness.py", "Readiness", ":material/play_circle:"),
-    PageSpec("views/inbox.py", "Simulated Inbox", ":material/mail:"),
-    PageSpec("views/teams.py", "Simulated Teams", ":material/forum:"),
+    # simulation testing is done by the cutover management team only (each page also calls require_role)
+    PageSpec("views/inbox.py", "Simulated Inbox", ":material/mail:", roles=frozenset({Role.CUTOVER_MANAGER})),
+    PageSpec("views/teams.py", "Simulated Teams", ":material/forum:", roles=frozenset({Role.CUTOVER_MANAGER})),
     PageSpec("views/audit.py", "Audit log", ":material/history:"),
     PageSpec("views/test_lab.py", "Test lab", ":material/science:", roles=frozenset({Role.CUTOVER_MANAGER})),
 )
