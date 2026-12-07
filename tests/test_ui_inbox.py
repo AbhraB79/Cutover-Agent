@@ -116,7 +116,9 @@ def test_process_replies_now_shows_interpretation(ui_engine, tmp_path, monkeypat
     at.button(key="run_replies").click().run()
     assert not at.exception
     assert any("A → HOLD" in s.value and "LLM calls: 1" in s.value for s in at.success)
-    assert any("UNCLEAR (0.90) → HOLD" in e.label.replace("\\", "") for e in at.expander)
+    [table] = [d.value for d in at.dataframe if "Why" in d.value.columns]  # Interpretation, in progress
+    row = table.iloc[0]
+    assert (row["Intent"], row["Confidence"], row["Decision"]) == ("UNCLEAR", "0.90", "HOLD")
     assert len(fake.calls) == 1
     with Session(ui_engine) as s:
         ev = s.scalars(select(Event).where(Event.event_type == "replies_run_manual")).one()

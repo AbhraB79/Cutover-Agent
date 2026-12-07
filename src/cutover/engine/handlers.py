@@ -40,6 +40,7 @@ from cutover.db import (
     Message,
     Notification,
     Task,
+    current_cycle_id,
     is_paused,
     record_event,
     to_naive_utc,
@@ -250,10 +251,11 @@ def process_replies(engine: Engine, mailer: MailProvider, llm: LLMClient, settin
             return report
     _store_inbound(engine, mailer.fetch_new())
 
-    with Session(engine) as s:
+    with Session(engine) as s:  # only this test cycle's replies; old cycles' leftovers are never acted on
         done = select(Interpretation.message_id)
         pending = list(s.scalars(select(Message.id).where(
-            Message.direction == "in", Message.message_id.not_in(done)).order_by(Message.id)))
+            Message.direction == "in", Message.cycle_id == current_cycle_id(s),
+            Message.message_id.not_in(done)).order_by(Message.id)))
 
     completed_any = False
     for msg_pk in pending:
@@ -291,7 +293,7 @@ def _snapshot(s: Session, msg: Message) -> tuple[ReplyIn, TaskSnap | None]:
     if task is None or task.removed:
         return reply, None
     asked = s.scalar(select(Notification.id).where(
-        Notification.task_id == task.task_id, Notification.kind.in_(_BACKUP_KINDS),
+        Notification.cycle_id == current_cycle_id(s), Notification.task_id == task.task_id, Notification.kind.in_(_BACKUP_KINDS),
         Notification.state.in_(("sent", "reserved", "dry_run"))).limit(1)) is not None
     return reply, TaskSnap(task_id=task.task_id, name=task.name, status=task.status,
                            primary_email=task.primary_email, backup_email=task.backup_email,

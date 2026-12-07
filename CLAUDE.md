@@ -87,7 +87,11 @@ src/cutover/
   agent/main.py      # agent loop (python -m cutover.agent.main); each step isolated (run_step)
   agent/lease.py     # single-instance DB lease; a second agent waits in standby
   ui/app.py          # Streamlit UI (Dashboard, Chat, Status, Plan, Readiness incl. All tasks,
-                     #   Simulated Inbox, Simulated Teams, Audit log: Cutover Manager/Leadership only)
+                     #   Simulated Inbox, Simulated Teams (grouped by test cycle), Audit log:
+                     #   Cutover Manager/Leadership only, Test lab: Cutover Manager only)
+  ui/views/test_lab.py # Test lab: Reset test, Reload plan data, Cutover start time; only ENQUEUES
+  ui/old_tests.py    # in-progress / old test groups + Delete buttons (enqueue) on Inbox and Teams
+  ui/plan_report.py  # the plan validation report shared by the Plan page and the Test lab
   ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
   ui/guard.py        # write actions: Cutover Manager viewer + UI_ADMIN_PASSWORD (can_write)
   ui/charts.py       # Plotly builders; colours from the validated dataviz palette
@@ -97,7 +101,7 @@ src/cutover/
     followups.py     # overdue ladder: reminders -> backup -> Workstream Lead -> Cutover Manager ->
                      #   Leadership (FR-05, FR-04, FR-11); pure next_step(); contacts from People role/stream
     forecast.py      # FR-11 CPM schedule forecast (pure): baseline vs forecast, slip, critical path,
-                     #   "cannot forecast" reasons; CUTOVER_START anchors undated plans
+                     #   "cannot forecast" reasons; the effective cutover start anchors undated plans
     forecast_alert.py # one audit event when the forecast slip crosses/clears the threshold
     overdue_chat.py  # FR-14 group chat per task+episode when > TEAMS_CHAT_OVERDUE_MIN overdue
     dashboard_email.py # FR-13 digest every DASHBOARD_EMAIL_INTERVAL_MIN (one per clock-aligned slot)
@@ -105,14 +109,21 @@ src/cutover/
                      #   offset, hourly-cap circuit breaker) + check_at_send() before ANY provider call
     plan_watch.py    # re-import the plan when the Excel file changes (ignores own write-backs)
     access.py        # roles + visible_task_ids(): THE access gate for dashboard and chat
+    control_requests.py # UI -> agent request queue: UI enqueues, agent executes first in its tick
+    test_lab.py      # test cycles: start_new_cycle, reset_test, reload_plan, shift preview,
+                     #   delete_old_cycles + the agent's request handlers (re-check every rule)
+    cutover_start.py # effective cutover start: Test lab DB setting > CUTOVER_START > not set
     queries.py       # read-only snapshot shared by dashboard and chatbot (FR-10/12/13)
     chat.py          # chatbot: read-only scoped tools, loop, answer check/redaction
   adapters/          # PlanSource, MailProvider, ChatProvider (chat_base/chat_mock), Directory, LLMClient
+    plan_excel.py    # Excel PlanSource: writes back only WRITABLE_KEYS; shift_dates() (Start/End
+                     #   cells of Task-ID rows) is the one other write, used only by the Test lab
     mail_imap_smtp.py # real mailbox (MAIL_PROVIDER=imap_smtp): SMTP send, read-only IMAP_FOLDER, cursor
     mail_parse.py    # pure: Authentication-Results, auto-reply detection, body cleaning (4000 cap)
   tools/             # CLIs: simulate_reply, eval_replies (real model, run manually),
                      #   backup_db (online backup/restore), healthcheck (docker health),
                      #   test_mailbox (one real email to MAIL_USER and back, PASS/FAIL),
-                     #   reset_test_state (TEST-ONLY: backup, clear runtime tables, plan -> Not Started)
+                     #   reset_test_state (TEST-ONLY offline fallback of the Test lab reset: backup,
+                     #   new test cycle, plan -> Not Started; same refusals, never deletes events)
 tests/               # pytest; engine code test-first; fixtures/replies.json = labelled replies
 ```

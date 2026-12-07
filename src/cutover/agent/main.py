@@ -5,7 +5,9 @@ assignee replies, then (FR-05/FR-04/FR-11) send due follow-ups for overdue tasks
 then (FR-14) open the overdue group chats, then record the FR-11 forecast alert,
 then (FR-03) email the assignees of newly ready tasks through the configured
 MailProvider, then (FR-13) send the scheduled dashboard email when its slot is due. Replies come first so a "DONE" stops a reminder in the same tick
-and a completion releases its successors in the same tick.
+and a completion releases its successors in the same tick. Before all of that (Phase 11) the
+agent executes the Test lab's pending control requests, so a reset or plan reload takes effect
+before anything is read or sent in that tick.
 
 WHY threading.Event for shutdown: `docker compose stop` sends SIGTERM. Waiting
 on an Event (instead of time.sleep) lets the handler wake the loop at once, so we
@@ -44,6 +46,7 @@ from cutover.db import (
     to_naive_utc,
     utcnow_naive,
 )
+from cutover.engine.control_requests import run_pending
 from cutover.engine.dashboard_email import send_digest
 from cutover.engine.followups import process_followups
 from cutover.engine.forecast_alert import check_forecast
@@ -51,6 +54,7 @@ from cutover.engine.handlers import process_replies
 from cutover.engine.overdue_chat import process_overdue_chats
 from cutover.engine.plan_watch import check_plan_file
 from cutover.engine.notifier import notify_ready
+from cutover.engine.test_lab import HANDLERS as CONTROL_HANDLERS
 from cutover.logging_setup import setup_logging
 
 log = logging.getLogger("cutover.agent")
@@ -84,7 +88,10 @@ def tick(
             }
         },
     )
-    steps: list[tuple[str, Callable[[], None]]] = []
+    steps: list[tuple[str, Callable[[], None]]] = [
+        # first: a reset or plan reload must take effect before anything is read or sent this tick
+        ("control_requests", lambda: _log_requests(run_pending(engine, settings, clock, CONTROL_HANDLERS))),
+    ]
     plan_path = getattr(plan_source, "path", None)
     if plan_path is not None:  # first: replies and follow-ups then see the current plan
         steps.append(("plan_reload", lambda: check_plan_file(engine, settings, clock, plan_path)))
@@ -141,6 +148,11 @@ def run_step(engine: Engine, clock: Clock, name: str, step: Callable[[], None]) 
     except Exception:  # noqa: BLE001
         log.error("step recovery not recorded", extra={"fields": {"event": "step_recovery_unrecorded", "step": name}})
     return True
+
+
+def _log_requests(ids: list[int]) -> None:
+    if ids:
+        log.info("control requests", extra={"fields": {"event": "control_requests", "ran": ids}})
 
 
 def _log_replies(rr) -> None:  # noqa: ANN001

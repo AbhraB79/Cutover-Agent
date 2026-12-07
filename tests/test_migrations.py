@@ -1,14 +1,16 @@
 """Alembic: fresh databases reach head; Phase 3 databases upgrade in place with data kept;
 models and migrations stay in sync."""
 
+import pytest
 import sqlalchemy as sa
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import IntegrityError
 
 from cutover.db import Base, init_db, make_engine
 
-HEAD = "0007_phase3b_mailbox"
+HEAD = "0008_test_cycles"
 
 
 def version(engine) -> str:
@@ -173,4 +175,113 @@ def test_0004_db_upgrades_keeping_data(tmp_path):
         assert c.execute(text("SELECT followup_episode FROM tasks WHERE task_id = 'A'")).scalar_one() == 2
     names = set(inspect(engine).get_table_names())
     assert {"chat_posts", "mock_chats", "mock_chat_messages", "dashboard_digests"} <= names
+    engine.dispose()
+
+
+CYCLE_TABLES = ("messages", "notifications", "interpretations", "followups", "chat_posts", "mock_chats",
+                "mock_chat_messages", "dashboard_digests")
+_T = "2026-12-01 00:00:00"
+# One valid row per cycle-scoped table, as a Phase 3b (0007) database holds them.
+_ROWS_0007 = (
+    "INSERT INTO tasks (task_id, name, critical, quarantined, removed, status, created_utc, updated_utc, "
+    "followup_episode) VALUES ('A', 'x', 0, 0, 0, 'Ready - Notified', :t, :t, 0)",
+    "INSERT INTO messages (direction, provider, message_id, from_addr, subject, body, auto_submitted, dry_run, "
+    "fetched, real_utc, sim_utc) VALUES ('in', 'mock', '<m1@mock>', 'a@x.com', 's', 'b', 0, 0, 1, :t, :t)",
+    "INSERT INTO notifications (task_id, kind, recipient, sequence, state, created_utc, updated_utc) "
+    "VALUES ('A', 'ready', 'a@x.com', 1, 'sent', :t, :t)",
+    "INSERT INTO interpretations (message_id, sender, decision, real_utc, sim_utc) "
+    "VALUES ('<m1@mock>', 'a@x.com', 'completed', :t, :t)",
+    "INSERT INTO followups (task_id, episode, step, number, due_sim_utc, fired_sim_utc, outcome, real_utc) "
+    "VALUES ('A', 0, 'reminder', 1, :t, :t, 'sent', :t)",
+    "INSERT INTO chat_posts (task_id, episode, kind, members_json, state, sim_utc, created_utc, updated_utc) "
+    "VALUES ('A', 0, 'overdue_chat', '[]', 'sent', :t, :t, :t)",
+    "INSERT INTO mock_chats (chat_id, topic, members_json, external_key, real_utc, sim_utc) "
+    "VALUES ('c1', 'topic', '[]', 'overdue_chat:A:0', :t, :t)",
+    "INSERT INTO mock_chat_messages (message_id, chat_id, body, real_utc, sim_utc) VALUES ('cm1', 'c1', 'b', :t, :t)",
+    "INSERT INTO dashboard_digests (slot_key, trigger, subject, body, recipients_json, sim_utc, real_utc) "
+    "VALUES ('slot:2026-12-01T00:00', 'scheduled', 's', 'b', '[]', :t, :t)",
+)
+
+
+def _db_at_0007(path) -> sa.Engine:
+    from alembic import command
+
+    from cutover.migrate import alembic_config
+
+    engine = make_engine(f"sqlite:///{path}")
+    with engine.begin() as c:
+        command.upgrade(alembic_config(c), "0007_phase3b_mailbox")
+        c.execute(text("INSERT INTO events (real_utc, sim_utc, actor, event_type) "
+                       "VALUES ('2026-11-30 08:00:00', :t, 'agent', 'x')"), {"t": _T})
+        for sql in _ROWS_0007:
+            c.execute(text(sql), {"t": _T})
+    return engine
+
+
+def test_0007_db_upgrades_into_cycle_1(tmp_path):
+    """Phase 11: every existing row joins cycle 1, which is current and starts at the first event."""
+    engine = _db_at_0007(tmp_path / "p3b.db")
+    init_db(engine)
+    assert version(engine) == HEAD
+    with engine.connect() as c:
+        for t in CYCLE_TABLES:
+            assert c.execute(text(f"SELECT cycle_id FROM {t}")).scalars().all() == [1], t
+        cycles = c.execute(text("SELECT id, state, started_real_utc, first_event_id FROM test_cycles")).all()
+        assert [(i, st, str(start)[:19], first) for i, st, start, first in cycles] == \
+               [(1, "current", "2026-11-30 08:00:00", None)]
+        assert c.execute(text("SELECT state FROM notifications")).scalar_one() == "sent"  # data kept
+        assert c.execute(text("SELECT count(*) FROM control_requests")).scalar_one() == 0
+    engine.dispose()
+
+
+def test_0008_unique_keys_are_per_cycle(tmp_path):
+    """The same idempotency key may exist once per cycle, never twice in one cycle (golden rule 5)."""
+    engine = _db_at_0007(tmp_path / "keys.db")
+    init_db(engine)
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO test_cycles (id, state, started_real_utc, started_by) "
+                       "VALUES (2, 'current', :t, 'test')"), {"t": _T})
+    same_key = {
+        "notifications": "INSERT INTO notifications (cycle_id, task_id, kind, recipient, sequence, state, "
+                         "created_utc, updated_utc) VALUES (:c, 'A', 'ready', 'a@x.com', 1, 'sent', :t, :t)",
+        "followups": "INSERT INTO followups (cycle_id, task_id, episode, step, number, due_sim_utc, "
+                     "fired_sim_utc, outcome, real_utc) VALUES (:c, 'A', 0, 'reminder', 1, :t, :t, 'sent', :t)",
+        "chat_posts": "INSERT INTO chat_posts (cycle_id, task_id, episode, kind, members_json, state, sim_utc, "
+                      "created_utc, updated_utc) VALUES (:c, 'A', 0, 'overdue_chat', '[]', 'sent', :t, :t, :t)",
+        "dashboard_digests": "INSERT INTO dashboard_digests (cycle_id, slot_key, trigger, subject, body, "
+                             "recipients_json, sim_utc, real_utc) "
+                             "VALUES (:c, 'slot:2026-12-01T00:00', 'scheduled', 's', 'b', '[]', :t, :t)",
+    }
+    for table, sql in same_key.items():
+        with engine.begin() as c:  # cycle 2: allowed
+            c.execute(text(sql), {"c": 2, "t": _T})
+        with pytest.raises(IntegrityError), engine.begin() as c:  # cycle 1 again: rejected
+            c.execute(text(sql), {"c": 1, "t": _T})
+    with pytest.raises(IntegrityError), engine.begin() as c:  # Message-ID stays globally unique
+        c.execute(text("INSERT INTO messages (cycle_id, direction, provider, message_id, from_addr, subject, body, "
+                       "auto_submitted, dry_run, fetched, real_utc, sim_utc) "
+                       "VALUES (2, 'in', 'mock', '<m1@mock>', 'a@x.com', 's', 'b', 0, 0, 1, :t, :t)"), {"t": _T})
+    with pytest.raises(IntegrityError), engine.begin() as c:  # raw SQL without a cycle fails loudly
+        c.execute(text("INSERT INTO notifications (task_id, kind, recipient, sequence, state, created_utc, "
+                       "updated_utc) VALUES ('A', 'ready', 'b@x.com', 1, 'sent', :t, :t)"), {"t": _T})
+    engine.dispose()
+
+
+def test_0008_downgrades_with_one_cycle(tmp_path):
+    """Downgrade (documented: works while only one cycle exists) restores the 0007 keys and keeps data."""
+    from alembic import command
+
+    from cutover.migrate import alembic_config
+
+    engine = _db_at_0007(tmp_path / "down.db")
+    init_db(engine)
+    with engine.begin() as c:
+        command.downgrade(alembic_config(c), "0007_phase3b_mailbox")
+    insp = inspect(engine)
+    assert "test_cycles" not in insp.get_table_names()
+    assert {uc["name"]: uc["column_names"] for uc in insp.get_unique_constraints("notifications")} == \
+           {"uq_notification_key": ["task_id", "kind", "recipient", "sequence"]}
+    assert [uc["column_names"] for uc in insp.get_unique_constraints("dashboard_digests")] == [["slot_key"]]
+    with engine.connect() as c:
+        assert c.execute(text("SELECT state FROM notifications")).scalar_one() == "sent"
     engine.dispose()

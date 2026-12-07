@@ -1,4 +1,5 @@
-"""TEST-ONLY tool tools/reset_test_state: guards, backups, DB reset, plan Excel reset."""
+"""TEST-ONLY tool tools/reset_test_state (offline fallback of the Test lab reset): guards, backups,
+a new test cycle (nothing deleted, audit events only grow), plan Excel reset."""
 
 import json
 import sqlite3
@@ -33,6 +34,8 @@ from cutover.db import (
     SupportTeam,
     Task,
     TaskDep,
+    TestCycle,
+    current_cycle_id,
     get_state,
     init_db,
     is_paused,
@@ -41,13 +44,14 @@ from cutover.db import (
     set_state,
     utcnow_naive,
 )
+from cutover.db import CYCLE_MODELS
 from cutover.engine.dashboard_email import send_digest
 from cutover.engine.handlers import process_replies
 from cutover.engine.notifier import notify_ready
 from cutover.engine.plan_store import run_import
 from cutover.engine.plan_watch import check_plan_file
 from cutover.tools import reset_test_state as tool
-from cutover.tools.reset_test_state import FLAG, strip_agent_notes
+from cutover.tools.reset_test_state import strip_agent_notes
 from llm_fakes import FakeLLM, result
 from plan_helpers import FixedClock, write_plan
 
@@ -55,6 +59,7 @@ IST = ZoneInfo("Asia/Kolkata")
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=IST)
 T1, T2, MGR = "tester1@example.com", "tester2@example.com", "manager@example.com"
 SIM = datetime(2026, 12, 5, 4, 30)
+OLD_FLAG = "--i-know-this-is-poc"  # removed in Phase 11: the CLI has the Test lab's refusals, no override
 RUNTIME = (Interpretation, Notification, Followup, Message, MockChatMessage, MockChat, ChatPost, DashboardDigest,
            MailboxCursor)
 
@@ -134,11 +139,13 @@ def excel_rows(plan) -> dict[str, dict]:
 # --- happy path ------------------------------------------------------------------------------
 
 
-def test_reset_clears_runtime_state_and_keeps_plan_data(used, tmp_path, capsys):
+def test_reset_starts_a_new_cycle_and_keeps_everything_else(used, tmp_path, capsys):
     engine, settings, plan = used
     with Session(engine) as s:
         kept_before = {m.__tablename__: s.scalar(select(func.count()).select_from(m))
                        for m in (Person, SupportTeam, TaskDep, PlanImport, Task)}
+        runtime_before = {m.__tablename__: s.scalar(select(func.count()).select_from(m)) for m in RUNTIME}
+        events_before = list(s.scalars(select(Event.id).order_by(Event.id)))
         version = s.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
         assert all(s.scalar(select(func.count()).select_from(m)) for m in (Interpretation, Notification, Message,
                                                                            DashboardDigest, Followup, MockChat))
@@ -146,12 +153,18 @@ def test_reset_clears_runtime_state_and_keeps_plan_data(used, tmp_path, capsys):
     assert run(settings, tmp_path) == 0
     out = capsys.readouterr().out
 
-    for model in RUNTIME:
-        assert count(engine, model) == 0, model.__tablename__
     with Session(engine) as s:
-        [ev] = s.scalars(select(Event)).all()
-        assert (ev.event_type, ev.actor) == ("test_state_reset", "reset_test_state")
-        assert json.loads(ev.after_json)["deleted"]["notifications"] >= 1
+        # the old rehearsal is kept (shown as "Old test"), incl. the IMAP cursor; the new cycle is empty
+        assert {m.__tablename__: s.scalar(select(func.count()).select_from(m)) for m in RUNTIME} == runtime_before
+        assert current_cycle_id(s) == 2 and s.get(TestCycle, 1).state == "old"
+        for m in CYCLE_MODELS:
+            assert s.scalar(select(func.count()).select_from(m).where(m.cycle_id == 2)) == 0, m.__tablename__
+        events = list(s.scalars(select(Event).order_by(Event.id)))
+        assert [e.id for e in events[:-1]] == events_before  # nothing deleted ...
+        ev = events[-1]  # ... and exactly one added
+        assert (ev.event_type, ev.actor) == ("test_cycle_started", "reset_test_state")
+        after = json.loads(ev.after_json)
+        assert after["cycle"] == 2 and after["db_backup"].startswith("reset-") and after["plan_backup"].startswith("reset-")
         for t in s.scalars(select(Task)):
             assert (t.status, t.percent_complete, t.actual_start_utc, t.actual_end_utc,
                     t.ready_notified_sim_utc, t.followup_episode) == ("Not Started", 0.0, None, None, None, 0)
@@ -161,16 +174,33 @@ def test_reset_clears_runtime_state_and_keeps_plan_data(used, tmp_path, capsys):
         assert s.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == version
         assert float(get_state(s, CLOCK_OFFSET_KEY)) == 0
         assert get_state(s, "forecast_slip_alerted") is None
-    assert "row(s) deleted" in out and "notifications" in out and "clock offset" in out
+    assert "new test cycle 2" in out and "none deleted" in out and "clock offset" in out
 
 
-def test_audit_events_are_append_only_again_after_reset(used, tmp_path):
+def test_cli_reset_never_deletes_events(used, tmp_path):
     engine, settings, _ = used
-    assert run(settings, tmp_path) == 0
-    with engine.begin() as c, pytest.raises(sa.exc.DatabaseError, match="append-only"):
-        c.execute(text("DELETE FROM events"))
-    with engine.begin() as c, pytest.raises(sa.exc.DatabaseError, match="append-only"):
-        c.execute(text("UPDATE events SET actor = 'x'"))
+    for _ in range(2):
+        with Session(engine) as s:
+            before = list(s.scalars(select(Event.id).order_by(Event.id)))
+        assert run(settings, tmp_path) == 0
+        with Session(engine) as s:
+            after = list(s.scalars(select(Event.id).order_by(Event.id)))
+        assert after[:len(before)] == before and len(after) == len(before) + 1
+
+
+def test_backup_failure_changes_nothing_and_never_raises_systemexit(used, tmp_path, monkeypatch, capsys):
+    engine, settings, plan = used
+
+    def disk_full(*a, **kw):
+        raise SystemExit("disk full")
+
+    monkeypatch.setattr("cutover.engine.test_lab.backup", disk_full)
+    before = _fingerprint(engine, plan)
+    assert run(settings, tmp_path) == 1
+    assert "nothing changed" in capsys.readouterr().out
+    assert _fingerprint(engine, plan) == before
+    with Session(engine) as s:
+        assert current_cycle_id(s) == 1
 
 
 def test_plan_excel_reset_keeps_plan_comments_and_dates(used, tmp_path):
@@ -230,7 +260,7 @@ def test_never_touches_mail(used, tmp_path, monkeypatch):
     for mod, name in ((smtplib, "SMTP"), (smtplib, "SMTP_SSL"), (imaplib, "IMAP4_SSL"), (imaplib, "IMAP4")):
         monkeypatch.setattr(mod, name, boom)
     engine, settings, _ = used
-    assert run(settings.model_copy(update={"mail_provider": "imap_smtp", "dry_run": False}), tmp_path, FLAG) == 0
+    assert run(settings, tmp_path) == 0
 
 
 def test_excel_failure_after_db_reset_reports_backups(used, tmp_path, monkeypatch, capsys):
@@ -293,19 +323,23 @@ def _fingerprint(engine, plan) -> tuple:
     ({"mail_provider": "imap_smtp"}, "MAIL_PROVIDER=imap_smtp"),
     ({"chat_provider": "teams"}, "CHAT_PROVIDER=teams"),
 ])
-def test_refuses_real_settings_without_flag(used, tmp_path, capsys, update, match):
+def test_refuses_real_settings(used, tmp_path, capsys, update, match):
     engine, settings, plan = used
     before = _fingerprint(engine, plan)
     assert run(settings.model_copy(update=update), tmp_path) == 2
     out = capsys.readouterr().out
-    assert match in out and FLAG in out
+    assert match in out and OLD_FLAG not in out
     assert _fingerprint(engine, plan) == before and not (tmp_path / "backups").exists()
 
 
-def test_flag_allows_real_settings(used, tmp_path):
-    _, settings, _ = used
+def test_refuses_real_settings_even_with_the_old_flag(used, tmp_path):
+    engine, settings, plan = used
+    before = _fingerprint(engine, plan)
     s = settings.model_copy(update={"dry_run": False, "mail_provider": "imap_smtp", "chat_provider": "teams"})
-    assert run(s, tmp_path, FLAG) == 0
+    with pytest.raises(SystemExit) as exc:  # argparse: unknown option
+        run(s, tmp_path, OLD_FLAG)
+    assert exc.value.code == 2
+    assert _fingerprint(engine, plan) == before and not (tmp_path / "backups").exists()
 
 
 def test_refuses_while_an_agent_holds_the_lease_unless_forced(used, tmp_path, capsys):

@@ -16,11 +16,11 @@ Operations: [`docs/RUNBOOK.md`](docs/RUNBOOK.md). Moving to Azure:
  Excel plan ──► import / reload ──► SQLite (tasks, events, notifications, ...)
                                         ▲          │
           agent container (one loop every POLL_INTERVAL_SECONDS)
-          plan reload → replies (LLM classifies) → follow-up ladder → overdue chats
-          → forecast alert → ready emails → dashboard email
+          Test lab requests → plan reload → replies (LLM classifies) → follow-up ladder
+          → overdue chats → forecast alert → ready emails → dashboard email
                                         │          ▼
           ui container (Streamlit): Dashboard · Chat · Status · Plan · Readiness ·
-                                    Simulated Inbox · Simulated Teams · Audit log
+                                    Simulated Inbox · Simulated Teams · Audit log · Test lab
 ```
 
 **Code decides, the LLM only reads and writes text.** Readiness, status changes, reminders,
@@ -43,6 +43,38 @@ Anything unclear goes "On Hold - Manager".
 | FR-11 | Forecast + hierarchical escalation to Leadership | `engine/forecast.py`, `engine/followups.py` |
 | FR-13 | Scheduled dashboard email | `engine/dashboard_email.py` |
 | FR-14 | Overdue group chat (mock Teams) | `engine/overdue_chat.py`, `adapters/chat_*.py` |
+
+## Test lab (rehearsals)
+
+The **Test lab** page lets the Cutover Manager rehearse the cutover again and again. Like every
+UI write action, it needs the admin password (`UI_ADMIN_PASSWORD`). Each action also needs a
+typed confirmation word.
+
+- **Reset test** (`RESET`): backs up the database and the plan, then starts a new **test cycle**.
+  Every task goes back to Not Started, in the database and in the plan Excel; planned dates are
+  kept. The clock offset returns to 0. The previous run stays readable as an "Old test".
+- **Reload plan data** (`RELOAD`): re-imports the plan now, optionally from an uploaded `.xlsx`.
+  An upload is validated first, and you see the same report as on the Plan page. You choose to
+  keep or reset statuses.
+- **Cutover start time** (`START`): a date and time in `TIMEZONE`, or "now + N minutes". It is
+  stored in the database, overrides `CUTOVER_START`, and the page shows the effective value and
+  its source. Optionally, "Shift all planned dates by the same change" moves the plan's
+  Start/End cells. This is off by default, and you see a preview first.
+- **Delete old tests** (`DELETE`, on Simulated Inbox / Simulated Teams): permanently removes an
+  old cycle's simulated messages, notifications, interpretations and chats. **Audit events are
+  never deleted.**
+
+How it stays safe:
+
+- **The UI only queues a request; the agent carries it out** (`engine/control_requests.py`). The
+  agent stays the only writer, and it re-checks every rule itself.
+- **When the agent is not running**, the request waits, and the page says so.
+- **Test mode only:** reset, uploads, resetting statuses, shifting dates and deleting need
+  `MAIL_PROVIDER=mock`, `CHAT_PROVIDER=mock` and `DRY_RUN=true`. (Deleting needs only the two
+  mock providers.) The UI has no override.
+- **Separate cycles, separate keys:** every idempotency key includes the test cycle (migration
+  0008), so an old rehearsal can never suppress a new one's emails.
+- **The hourly send cap counts across all cycles.**
 
 ## Quick start
 
@@ -121,4 +153,4 @@ See the folder list in `CLAUDE.md`. Main entry points:
 - `python -m cutover.tools.backup_db`: back up or restore the database;
 - `python -m cutover.tools.healthcheck agent|ui`: container health checks;
 - `python -m cutover.tools.test_mailbox`: real mailbox self-test (one email to yourself, PASS/FAIL);
-- `python -m cutover.tools.reset_test_state`: TEST-ONLY reset between rehearsals (backs up first; RUNBOOK §13).
+- `python -m cutover.tools.reset_test_state`: TEST-ONLY offline fallback for the Test lab's Reset test, for when the agent is stopped. It has the same refusals and no override (RUNBOOK §13).

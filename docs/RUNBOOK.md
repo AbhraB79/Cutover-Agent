@@ -80,7 +80,7 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
 
 ## 6. Messages that failed or were interrupted
 
-Simulated Inbox → Notifications.
+Simulated Inbox → **Notification** expander → In-progress test. (Old tests cannot be resent.)
 - **"reserved":** the agent stopped mid-send, so the email may or may not have arrived. Check with the recipient first, then **Resend** with a reason.
 - **"failed":** the provider refused it. The reason shows the error class only.
 - **"skipped":** it was not allowed: allow-list, pause or DRY_RUN. It is retried automatically once the cause is gone.
@@ -100,6 +100,13 @@ Readiness page → +15 min / +1 h / +1 day / Jump / Reset.
 | Back up before a rehearsal | the same, plus copy `data/backups/` off the host |
 | Restore | `docker compose stop agent ui` → `docker compose run --rm agent python -m cutover.tools.backup_db --restore /data/backups/cutover-<UTC>.db` → `docker compose up -d` |
 
+- The Test lab writes its own backups to the same folder:
+  - `reset-<UTC>.db` and `reset-<UTC>-<plan>.xlsx` (Reset test);
+  - `reload-<UTC>-<plan>.xlsx` (plan upload);
+  - `shift-<UTC>-<plan>.xlsx` (shifting planned dates).
+
+  They are never pruned. To undo one, copy the `.xlsx` back to `PLAN_PATH` while the agent is
+  stopped; for a reset, also restore the `.db` as above.
 - Restore refuses while an agent holds the lease (use `--force` only if you are sure it is stopped).
 - Every backup is integrity-checked.
 - Schedule a backup with cron on the host, e.g. hourly during go-live: `0 * * * * cd /path && docker compose exec -T agent python -m cutover.tools.backup_db`.
@@ -178,10 +185,62 @@ backup is away too, the task goes On Hold - Manager. Other automatic mail is rec
 **Back to safe mode:** `MAIL_PROVIDER=mock` (or `DRY_RUN=true`) → `docker compose up -d`.
 To stop everything at once, use the global pause (section 3).
 
-## 13. Reset test state (tests and rehearsals only)
+## 13. Test lab: rehearse again (tests and rehearsals only)
 
-Brings the system back to "plan freshly imported" so a rehearsal can start again. **Never on a
-real cutover.**
+**Never on a real cutover.** Reset, plan uploads, resetting statuses and shifting dates need
+`MAIL_PROVIDER=mock`, `CHAT_PROVIDER=mock` and `DRY_RUN=true`. Deleting old tests needs only
+the two mock providers. Nothing here can override that.
+
+**Who and how:**
+
+- Open the **Test lab** page as the Cutover Manager and unlock write actions (admin password).
+- Each action also needs a typed confirmation word: `RESET`, `RELOAD`, `START` or `DELETE`.
+- The page only **queues a request**. The agent carries it out at the start of its next loop,
+  re-checking every rule.
+- The page lists the last requests with their result (done / refused / failed, plus backups and
+  counts).
+- **"waiting for the agent"** means no agent is running: `docker compose start agent`.
+- **"failed: the agent stopped while running this request"**: the agent never re-runs it. Check
+  the backup it made, then decide (§8).
+
+**A typical rehearsal:**
+
+1. Readiness page → **Pause**.
+2. Test lab → **Reset test** (`RESET`). This happens in order:
+   - The database and the plan are backed up first (§8).
+   - A new **test cycle** starts. The previous run is kept as an "Old test".
+   - Every task goes back to Not Started, in the database and in the plan Excel (planned dates
+     are kept).
+   - The clock offset returns to 0.
+   - **Kept:** People, the plan, the IMAP cursor, the pause flag and **all audit events** (one
+     `test_cycle_started` event is added).
+3. Test lab → **Cutover start time**:
+   - Set "now + 10 minutes", or a date and time in `TIMEZONE`.
+   - "Shift all planned dates by the same change" only matters for a plan with dates. It is off
+     by default, and you see a preview first (how many tasks, by how much).
+   - Clear the value to fall back to `CUTOVER_START`.
+4. Readiness page → **Resume**. The ready emails of the new cycle go out once, even though the
+   old cycle sent the same ones (every idempotency key includes the cycle).
+
+**Reload plan data** (`RELOAD`):
+
+- Re-imports `PLAN_PATH` now. **Keep statuses** works in any mode, like the Plan page.
+- An uploaded `.xlsx` is validated read-only first, and you see the full validation report.
+- If the upload passes, the old plan is backed up (`reload-…`) and replaced, then imported.
+- **Reset statuses** also starts a new test cycle (as in step 2).
+- A refused or failed reload leaves the plan file as it was.
+
+**Delete old tests:**
+
+- Find them in Simulated Inbox or Simulated Teams → **Notification** expander → "Old test" →
+  **Delete this old test**, or **Delete all old tests** (`DELETE`).
+- Permanently removes that cycle's simulated messages, notifications, interpretations,
+  follow-ups, chats and digest rows.
+- **Never** touches audit events, the test in progress, a mailbox, or a cycle that holds any
+  record of a real send (such a cycle is refused and kept whole).
+- One `test_cycles_deleted` event records the counts.
+
+**Offline fallback** (the agent is stopped, e.g. the database needs attention):
 
 ```bash
 docker compose stop agent
@@ -189,24 +248,11 @@ docker compose run --rm agent python -m cutover.tools.reset_test_state
 docker compose start agent
 ```
 
-- **Refuses** (exit 2, nothing changed) when `DRY_RUN=false` or `MAIL_PROVIDER` / `CHAT_PROVIDER`
-  is not `mock`, unless you add `--i-know-this-is-poc`; while an agent holds the lease, unless
-  `--force`; on PostgreSQL; or when the database or plan file is missing.
-- **Backs up first** into `data/backups`: `reset-<UTC>.db` (integrity-checked) and
-  `reset-<UTC>-<plan>.xlsx`. Regular `cutover-*.db` backups are not pruned.
-- **Clears** notifications, follow-ups, replies and interpretations, the Simulated Inbox and
-  Simulated Teams, chat posts, digests, the IMAP read cursor and the audit events (the
-  append-only trigger is dropped and recreated in the same transaction; the old trail is only
-  in the backup). The new trail starts with one `test_state_reset` event.
-- **Resets** every task to Not Started (no % complete, actual dates, follow-ups or agent notes),
-  the plan Excel (Status, % Complete 0, agent notes removed from Comments; planned dates kept)
-  and the simulated clock offset to 0.
-- **Keeps** migrations, People, SupportTeams, the imported plan and its dependencies, the
-  agent lease and the **pause flag** (resume in the UI yourself).
-- Never reads `.env` and never connects to the mailbox. With a real mailbox the next poll
-  starts after the mail already in `IMAP_FOLDER`, so old replies are not processed again.
-- **Undo:** `python -m cutover.tools.backup_db --restore /data/backups/reset-<UTC>.db` and copy the
-  `reset-<UTC>-*.xlsx` back to `PLAN_PATH` (agent stopped).
+- The **same reset with the same refusals** as the Test lab, and no override:
+  `--i-know-this-is-poc` no longer exists.
+- It also refuses while an agent holds the lease (`--force` only if you are sure it is stopped),
+  on PostgreSQL, or when the database or plan file is missing.
+- Exit codes: 0 done, 1 failed part-way (the message names the backup), 2 refused.
+- It never reads `.env` and never connects to a mailbox.
 - If it prints "database was reset but the plan Excel was not": close the plan in Excel and run
-  it again (it is safe to repeat).
-
+  it again (it is safe to repeat; it starts one more cycle).

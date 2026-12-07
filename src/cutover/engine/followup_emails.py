@@ -95,8 +95,9 @@ def _greeting(s: Session, email: str | None) -> str:
 
 
 def _history(s: Session, f: Followup, settings: Settings) -> str:
-    rows = s.scalars(select(Followup).where(Followup.task_id == f.task_id, Followup.episode == f.episode,
-                                            Followup.id != f.id).order_by(Followup.fired_sim_utc, Followup.id))
+    rows = s.scalars(select(Followup).where(Followup.cycle_id == f.cycle_id, Followup.task_id == f.task_id,
+                                            Followup.episode == f.episode, Followup.id != f.id)
+                     .order_by(Followup.fired_sim_utc, Followup.id))
     lines = []
     for r in rows:
         when = local_time(r.fired_sim_utc, settings, False)
@@ -134,8 +135,8 @@ def render(s: Session, f: Followup, settings: Settings, recipient: str | None = 
                      max=str(settings.max_reminders), next_line=next_line)
         subject = f"{task_tag(task.task_id)} Reminder {f.number}: overdue task {task.name}"
     elif f.step == BACKUP:
-        reminders = s.scalars(select(Followup).where(Followup.task_id == f.task_id, Followup.episode == f.episode,
-                                                     Followup.step == REMINDER)).all()
+        reminders = s.scalars(select(Followup).where(Followup.cycle_id == f.cycle_id, Followup.task_id == f.task_id,
+                                                     Followup.episode == f.episode, Followup.step == REMINDER)).all()
         body = _fill(BACKUP, **common, greeting=_greeting(s, recipient), primary=task.primary_email or "-",
                      reminders=str(len(reminders)), escalation_min=str(settings.escalation_step_min))
         subject = f"{task_tag(task.task_id)} Backup needed: overdue task {task.name}"

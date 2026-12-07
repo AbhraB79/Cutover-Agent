@@ -39,6 +39,7 @@ from cutover.db import (
     Person,
     Task,
     TaskDep,
+    current_cycle_id,
     is_paused,
     record_event,
     to_naive_utc,
@@ -161,7 +162,9 @@ def notify_ready(engine: Engine, provider: MailProvider, settings: Settings, clo
             return report
         ready = evaluate(load_task_views(s, now.tzinfo), now, paused=False).ready
         report.flagged_reserved = list(s.scalars(
-            select(Notification.task_id).where(Notification.state == RESERVED).order_by(Notification.id)))
+            select(Notification.task_id).where(Notification.state == RESERVED,
+                                               Notification.cycle_id == current_cycle_id(s))
+            .order_by(Notification.id)))
 
     for view in ready:
         _notify_one(engine, provider, settings, clock, view.task_id, view.primary_email.lower(), report)
@@ -199,8 +202,10 @@ def _prepare(engine: Engine, provider: MailProvider, settings: Settings, clock: 
 
 
 def find_notification(s: Session, key: NoteKey) -> Notification | None:
+    """The row for this key IN THE CURRENT TEST CYCLE (the key includes the cycle, migration 0008)."""
     task_cond = Notification.task_id.is_(None) if key.task_id is None else Notification.task_id == key.task_id
     return s.scalars(select(Notification).where(
+        Notification.cycle_id == current_cycle_id(s),
         task_cond, Notification.kind == key.kind, Notification.recipient == key.recipient,
         Notification.sequence == key.sequence)).one_or_none()
 
@@ -263,6 +268,8 @@ def resend_notification(engine: Engine, provider: MailProvider, settings: Settin
             raise KeyError(notification_id)
         if n.state not in RESENDABLE:
             raise ValueError(f"only reserved or failed notifications can be resent (this one is '{n.state}')")
+        if n.cycle_id != current_cycle_id(s):
+            raise ValueError("this notification belongs to an old test cycle; it is not resent")
         # Resend deliberately bypasses only the idempotency rule (existing_state=None): the
         # Cutover Manager decided to send this row again. Every other rule still applies.
         d = OutboundGuard(settings, clock).check_reserve(s, is_real=provider.is_real, recipient=n.recipient)

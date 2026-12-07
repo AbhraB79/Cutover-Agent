@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 from cutover.adapters.mail_base import MailProvider, OutboundEmail, clean_header
 from cutover.clock import Clock
 from cutover.config import Settings
-from cutover.db import DashboardDigest, Notification, is_paused, record_event, to_naive_utc, utcnow_naive
+from cutover.db import DashboardDigest, Notification, current_cycle_id, is_paused, record_event, to_naive_utc, utcnow_naive
 from cutover.engine.access import Principal, Role
 from cutover.engine.followups import load_contacts
 from cutover.engine.notifier import NoteKey, NotifyReport, deliver, prepare_notification
@@ -174,7 +174,8 @@ def send_digest(engine: Engine, mailer: MailProvider, settings: Settings, clock:
             if is_paused(s):
                 report.paused = report.notify.paused = True
                 return report
-            d = s.scalars(select(DashboardDigest).where(DashboardDigest.slot_key == key)).one_or_none()
+            d = s.scalars(select(DashboardDigest).where(DashboardDigest.cycle_id == current_cycle_id(s),
+                                                        DashboardDigest.slot_key == key)).one_or_none()
             if d is None:
                 _, managers, leadership = load_contacts(s)
                 to = recipients(settings, managers, leadership)
@@ -213,10 +214,14 @@ def send_digest(engine: Engine, mailer: MailProvider, settings: Settings, clock:
 
 
 def last_and_next(engine: Engine, settings: Settings, now: datetime) -> tuple[DashboardDigest | None, datetime]:
-    """Latest digest (any trigger) and the start of the next scheduled slot (for the Status page)."""
+    """Latest digest (any trigger) and the start of the next scheduled slot, in the current test cycle
+    (for the Status page)."""
     with Session(engine) as s:
-        last = s.scalars(select(DashboardDigest).order_by(DashboardDigest.id.desc()).limit(1)).first()
+        cycle = current_cycle_id(s)
+        last = s.scalars(select(DashboardDigest).where(DashboardDigest.cycle_id == cycle)
+                         .order_by(DashboardDigest.id.desc()).limit(1)).first()
         cur = s.scalars(select(DashboardDigest).where(
+            DashboardDigest.cycle_id == cycle,
             DashboardDigest.slot_key == slot_key(now, settings.dashboard_email_interval_min))).first()
     start = slot_start(now, settings.dashboard_email_interval_min)
     nxt = start if cur is None else start + timedelta(minutes=settings.dashboard_email_interval_min)

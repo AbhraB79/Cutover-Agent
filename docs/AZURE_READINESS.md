@@ -44,12 +44,23 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
 - ☐ Revisit migration 0002. It uses `batch_alter_table(recreate="always")`, which on PostgreSQL rebuilds `notifications` by reflection. That works, but check it on a copy first.
 - ☐ Backups: rely on point-in-time restore (PITR, at least 7 days) instead of `tools/backup_db.py`, and test a restore before go-live.
 - ☐ Read-only role for the UI. `make_readonly_engine` already sets `postgresql_readonly`.
+- ☑ Test cycles (migration 0008) need no change on PostgreSQL.
+  - Its PostgreSQL path drops the generated `dashboard_digests_slot_key_key` constraint by name.
+    Check that name on a copy before the first upgrade.
+  - The offline render in `tests/test_postgres_compat.py` covers it.
 
 ## Runtime
 - ☐ **Containers:** Azure Container Apps or App Service. Run the agent with **exactly one replica**. The database lease (`agent/lease.py`) also protects against a second one.
 - ☑ Health probes: `python -m cutover.tools.healthcheck agent|ui` (exit code 0 or 1).
 - ☐ Configure liveness and readiness probes to use them; the UI probe is `/_stcore/health`.
 - ☐ Clock: real time only in production. Time travel blocks real sends, so keep the offset at 0. Consider hiding time travel in production.
+- ☐ **Test lab:** hide the page in production, or leave it. Every destructive action already
+  refuses without mock providers and `DRY_RUN=true`.
+- ☑ **UI → agent work goes through `control_requests`** (`engine/control_requests.py`). An Azure
+  UI (or an API) should use the same queue instead of writing runtime state itself.
+  - The agent stays the only writer.
+  - It re-checks every rule.
+  - It never re-runs a request that was interrupted.
 
 ## Observability
 - ☐ Ship the stdout JSON lines to **Log Analytics / Application Insights**. Alert on these events:

@@ -51,6 +51,8 @@ from cutover.db import (
     Interpretation,
     Person,
     Task,
+    current_cycle_id,
+    cycle_event_floor,
     is_paused,
     record_event,
     to_naive_utc,
@@ -291,12 +293,14 @@ def load_contacts(s: Session) -> tuple[dict[str, tuple[str, ...]], tuple[str, ..
 
 
 def _derived_ends(s: Session, tz: tzinfo, settings: Settings | None) -> dict[str, datetime]:
-    """Planned ends derived from CUTOVER_START (empty when it is not set)."""
-    if settings is None or settings.cutover_start_at is None:
-        return {}
+    """Planned ends derived from the effective cutover start (empty when it is not set)."""
+    from cutover.engine.cutover_start import effective_cutover_start
     from cutover.engine.task_repo import load_forecast_inputs  # local: task_repo imports engine modules
 
-    return baseline_ends(load_forecast_inputs(s, tz), settings.cutover_start_at)
+    start = effective_cutover_start(s, settings)[0] if settings is not None else None
+    if start is None:
+        return {}
+    return baseline_ends(load_forecast_inputs(s, tz), start)
 
 
 def load_facts(s: Session, tz: tzinfo, task_ids: list[str] | None = None,
@@ -304,6 +308,7 @@ def load_facts(s: Session, tz: tzinfo, task_ids: list[str] | None = None,
     """FollowupFacts for every non-removed task (or the given ones).
 
     With settings, a task without a planned end uses the end derived from CUTOVER_START.
+    Only the current test cycle's steps, replies and overrides count.
     """
     q = select(Task).where(Task.removed.is_(False))
     if task_ids is not None:
@@ -311,17 +316,22 @@ def load_facts(s: Session, tz: tzinfo, task_ids: list[str] | None = None,
     tasks = list(s.scalars(q.order_by(Task.sheet_row, Task.task_id)))
     ids = [t.task_id for t in tasks]
 
+    cycle = current_cycle_id(s)
     steps: dict[str, list[Followup]] = {}
-    for row in s.scalars(select(Followup).where(Followup.task_id.in_(ids))):
+    for row in s.scalars(select(Followup).where(Followup.cycle_id == cycle, Followup.task_id.in_(ids))):
         steps.setdefault(row.task_id, []).append(row)
     replies: dict[tuple[str, str], datetime] = {
         (tid, sender): last for tid, sender, last in s.execute(
             select(Interpretation.task_id, Interpretation.sender, func.max(Interpretation.sim_utc))
-            .where(Interpretation.task_id.in_(ids)).group_by(Interpretation.task_id, Interpretation.sender))}
+            .where(Interpretation.cycle_id == cycle, Interpretation.task_id.in_(ids))
+            .group_by(Interpretation.task_id, Interpretation.sender))}
 
+    floor = cycle_event_floor(s)  # overrides from an old cycle must not start this cycle's episode
     overrides: dict[str, datetime] = dict(s.execute(
         select(Event.entity_id, func.max(Event.sim_utc))
-        .where(Event.event_type == "task_status_override", Event.entity_id.in_(ids)).group_by(Event.entity_id)).all())
+        .where(Event.event_type == "task_status_override", Event.entity_id.in_(ids),
+               *([Event.id >= floor] if floor is not None else []))
+        .group_by(Event.entity_id)).all())
 
     leads, managers, leadership = load_contacts(s)
     derived = _derived_ends(s, tz, settings)

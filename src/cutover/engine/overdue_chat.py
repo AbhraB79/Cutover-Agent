@@ -43,6 +43,7 @@ from cutover.db import (
     Followup,
     Person,
     Task,
+    current_cycle_id,
     is_paused,
     record_event,
     to_naive_utc,
@@ -160,7 +161,8 @@ def render(s: Session, f: ChatFacts, settings: Settings, now: datetime) -> tuple
     fc = compute_forecast(s, now, settings)
     late = int((now - f.planned_end).total_seconds() // 60)
     derived = task.planned_end_utc is None
-    steps = s.scalars(select(Followup).where(Followup.task_id == f.task_id, Followup.episode == f.episode)
+    steps = s.scalars(select(Followup).where(Followup.cycle_id == current_cycle_id(s), Followup.task_id == f.task_id,
+                                             Followup.episode == f.episode)
                       .order_by(Followup.fired_sim_utc, Followup.id)).all()
     history = "\n".join(
         f"  - {local_time(r.fired_sim_utc, settings, False)}  "
@@ -186,7 +188,8 @@ def process_overdue_chats(engine: Engine, provider: ChatProvider, settings: Sett
         if is_paused(s):
             report.paused = True
             return report
-        done = {(r.task_id, r.episode): r.state for r in s.scalars(select(ChatPost).where(ChatPost.kind == KIND))}
+        done = {(r.task_id, r.episode): r.state for r in s.scalars(
+            select(ChatPost).where(ChatPost.kind == KIND, ChatPost.cycle_id == current_cycle_id(s)))}
         due = [f for f in load_chat_facts(s, now.tzinfo, settings).values()
                if is_due(f, now, settings) and done.get((f.task_id, f.episode)) not in FINAL_STATES]
     for f in due:
@@ -208,7 +211,8 @@ def _post(engine: Engine, provider: ChatProvider, settings: Settings, clock: Clo
             task = s.get(Task, f.task_id)
             if task is None or canonical(task.status) not in CHAT_ELIGIBLE or (task.followup_episode or 0) != f.episode:
                 return  # a reply or an override changed the task since we looked
-            row = s.scalars(select(ChatPost).where(ChatPost.task_id == f.task_id, ChatPost.episode == f.episode,
+            row = s.scalars(select(ChatPost).where(ChatPost.cycle_id == current_cycle_id(s),
+                                                   ChatPost.task_id == f.task_id, ChatPost.episode == f.episode,
                                                    ChatPost.kind == KIND)).one_or_none()
             if row is not None and row.state in FINAL_STATES:
                 return
@@ -239,7 +243,7 @@ def _post(engine: Engine, provider: ChatProvider, settings: Settings, clock: Clo
                     report.skipped.append((f.task_id, reason))
                 return
             row = _record(s, row, f, provider, included, excluded, RESERVED, None, topic, body, sim, event=False)
-            row_id = row.id
+            row_id, cycle = row.id, row.cycle_id
     except IntegrityError:  # another process reserved the same key first
         log.info("chat raced", extra={"fields": {"event": "chat_race", "task_id": f.task_id}})
         return
@@ -257,7 +261,7 @@ def _post(engine: Engine, provider: ChatProvider, settings: Settings, clock: Clo
         return
     names = _names(engine, included)
     chat = OutboundChat(topic=topic, members=tuple(ChatMember(m, names.get(m)) for m in included), body=body,
-                        external_key=f"{KIND}:{f.task_id}:{f.episode}", task_id=f.task_id)
+                        external_key=f"{KIND}:c{cycle}:{f.task_id}:{f.episode}", task_id=f.task_id)
     try:
         chat_id = provider.create_chat(chat)
         mid = provider.post_message(chat_id, body)

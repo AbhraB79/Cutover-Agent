@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from cutover.config import Settings
 from cutover.db import Event, Message, Task, is_paused
 from cutover.engine import followups
+from cutover.engine.cutover_start import effective_cutover_start
 from cutover.engine.access import AccessError, Principal, visible_task_ids
 from cutover.engine.forecast import ASSUMPTIONS, CutoverForecast
 from cutover.engine.readiness import evaluate, is_overdue
@@ -109,7 +110,7 @@ class ForecastView:
     slip_min: int | None
     lower_bound: bool
     threshold_min: int
-    anchor: datetime | None  # CUTOVER_START
+    anchor: datetime | None  # effective cutover start (Test lab setting or CUTOVER_START)
     critical_path: tuple[PathStep, ...]
     cannot_forecast_total: int  # over the whole plan (a count leaks no task details)
     assumptions: tuple[str, ...] = ASSUMPTIONS
@@ -206,7 +207,7 @@ def _forecast_view(fc: CutoverForecast, visible: set[str], s: Session, principal
     return ForecastView(
         available=fc.available, planned_end=fc.planned_end, forecast_end=fc.forecast_end, slip_min=fc.slip_min,
         lower_bound=fc.lower_bound, threshold_min=settings.forecast_slip_threshold_min,
-        anchor=settings.cutover_start_at, critical_path=path, cannot_forecast_total=len(fc.cannot_forecast),
+        anchor=effective_cutover_start(s, settings)[0], critical_path=path, cannot_forecast_total=len(fc.cannot_forecast),
         contact_gaps=_contact_gaps(s, settings) if principal.sees_everything else ())
 
 
@@ -339,16 +340,19 @@ class ChatPostView:
     when: datetime
 
 
-def visible_chats(s: Session, principal: Principal, tz: tzinfo) -> list[ChatView]:
+def visible_chats(s: Session, principal: Principal, tz: tzinfo, cycle_id: int | None = None) -> list[ChatView]:
     """Mock Teams chats the viewer may see: everything for Cutover Manager / Leadership;
     otherwise chats about a task in the viewer's scope, or chats the viewer is a member of.
-    Newest first."""
+    Newest first. cycle_id: only that test cycle (Phase 11); None = all."""
     from cutover.db import MockChat, MockChatMessage
 
     visible = visible_task_ids(s, principal)
     me = (principal.email or "").lower()
     out = []
-    for c in s.scalars(select(MockChat).order_by(MockChat.sim_utc.desc(), MockChat.chat_id)):
+    q = select(MockChat).order_by(MockChat.sim_utc.desc(), MockChat.chat_id)
+    if cycle_id is not None:
+        q = q.where(MockChat.cycle_id == cycle_id)
+    for c in s.scalars(q):
         members = tuple(json.loads(c.members_json or "[]"))
         if not (principal.sees_everything or c.task_id in visible or (me and me in members)):
             continue
@@ -358,16 +362,17 @@ def visible_chats(s: Session, principal: Principal, tz: tzinfo) -> list[ChatView
     return out
 
 
-def chat_posts(s: Session, principal: Principal, tz: tzinfo) -> list[ChatPostView]:
+def chat_posts(s: Session, principal: Principal, tz: tzinfo, cycle_id: int | None = None) -> list[ChatPostView]:
     """The agent's FR-14 decisions (sent / skipped / dry run / failed), for Cutover Manager and
-    Leadership only: they show excluded members and reasons across all tasks."""
+    Leadership only: they show excluded members and reasons across all tasks. cycle_id: one test cycle."""
     from cutover.db import ChatPost
 
     if not principal.sees_everything:
         return []
     return [ChatPostView(p.task_id, p.episode, p.state, p.reason, tuple(json.loads(p.members_json or "[]")),
                          json.loads(p.excluded_json) if p.excluded_json else {}, _aware(p.sim_utc, tz))
-            for p in s.scalars(select(ChatPost).order_by(ChatPost.sim_utc.desc(), ChatPost.id.desc()))]
+            for p in s.scalars(select(ChatPost).where(*([ChatPost.cycle_id == cycle_id] if cycle_id is not None else []))
+                               .order_by(ChatPost.sim_utc.desc(), ChatPost.id.desc()))]
 
 
 # --- Readiness "All tasks" table (UI) ------------------------------------------------------

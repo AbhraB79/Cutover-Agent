@@ -10,8 +10,11 @@ from __future__ import annotations
 import os
 import tempfile
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import openpyxl
 from openpyxl.workbook.workbook import Workbook
@@ -152,6 +155,51 @@ class ExcelPlanSource(PlanSource):
         finally:
             wb.close()
 
+    def shift_dates(self, delta: timedelta, tz: ZoneInfo) -> ShiftResult:
+        """Move the Start/End date+time cells of every Task-ID row by delta, in ONE atomic save.
+
+        WHY a separate method: update_tasks may write only agent-owned fields (WRITABLE_KEYS);
+        planned dates are plan-owned. This is their only write path, used solely by the Test lab's
+        "shift all planned dates" (test mode only, after a backup). Nothing else in the row changes.
+        Cells are read exactly as the import reads them (combine_datetime), and the arithmetic is done
+        in UTC, so a shift across a daylight-saving change keeps every task at the same real distance
+        from the cutover start. A date the import cannot read either is left alone and reported.
+        """
+        from cutover.engine.plan_import import combine_datetime  # the import's own reading of these cells
+
+        wb = openpyxl.load_workbook(self.path)  # not data_only: keep formulas intact
+        try:
+            located = _locate_task_sheet(wb)
+            if located is None:
+                raise KeyError("no task sheet in the plan")
+            ws, header_row, cols = located
+            shifted, skipped = 0, set()
+            for r in range(header_row + 1, ws.max_row + 1):
+                task_id = _str(ws.cell(row=r, column=cols["task_id"]).value)
+                if task_id is None:
+                    continue  # section headers and the row without an ID are never touched
+                changed = False
+                for date_key, time_key in _DATE_PAIRS:
+                    if date_key not in cols:
+                        continue
+                    dcell = ws.cell(row=r, column=cols[date_key])
+                    tcell = ws.cell(row=r, column=cols[time_key]) if time_key in cols else None
+                    try:
+                        old = combine_datetime(dcell.value, tcell.value if tcell is not None else None, tz)
+                    except ValueError:
+                        skipped.add(task_id)
+                        continue
+                    if old is None:
+                        continue  # no date: nothing planned to move
+                    _write_pair(dcell, tcell, (old.astimezone(UTC) + delta).astimezone(tz).replace(tzinfo=None))
+                    changed = True
+                shifted += changed
+            if shifted:
+                self._atomic_save(wb)
+            return ShiftResult(rows_shifted=shifted, skipped=sorted(skipped))
+        finally:
+            wb.close()
+
     def _atomic_save(self, wb: Workbook) -> None:
         """Save to a temp file next to the plan, then rename over it.
 
@@ -169,6 +217,41 @@ class ExcelPlanSource(PlanSource):
 
 
 # --- helpers --------------------------------------------------------------------
+
+_DATE_PAIRS = (("start_date", "start_time"), ("end_date", "end_time"))
+
+
+@dataclass(frozen=True)
+class ShiftResult:
+    rows_shifted: int
+    skipped: list[str] = field(default_factory=list)  # Task IDs with a date the import cannot read either
+
+
+def _write_pair(dcell, tcell, new: datetime) -> None:  # noqa: ANN001 - openpyxl cells
+    """Write a shifted local datetime back into a date cell and its (optional) time cell, keeping
+    each cell's kind: text time stays text, a time value stays a time value. A text date becomes a
+    real date (it imports to the same moment; only its display format may change)."""
+    old_date, old_time = dcell.value, tcell.value if tcell is not None else None
+    has_time = old_time not in (None, "")
+    if tcell is None or (isinstance(old_date, datetime) and not has_time):
+        # the time lives inside the date cell (or there is no time column): one datetime value
+        dcell.value = new if isinstance(old_date, datetime) or new.time() != time(0) else new.date()
+        return
+    dcell.value = datetime(new.year, new.month, new.day) if isinstance(old_date, datetime) else new.date()
+    if has_time:
+        tcell.value = _same_kind_time(old_time, new.time())
+    elif new.time() != time(0):
+        tcell.value = new.strftime("%H:%M")
+
+
+def _same_kind_time(old: Any, t: time) -> Any:
+    if isinstance(old, datetime):
+        return datetime.combine(old.date(), t)
+    if isinstance(old, time):
+        return t
+    if isinstance(old, timedelta):
+        return timedelta(hours=t.hour, minutes=t.minute, seconds=t.second)
+    return t.strftime("%H:%M:%S" if t.second else "%H:%M")
 
 
 def _str(value: Any) -> str | None:

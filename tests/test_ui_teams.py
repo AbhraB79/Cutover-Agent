@@ -62,17 +62,23 @@ def test_teams_page_scopes_and_shows_plain_text(ui):
     assert not at.exception
     at.selectbox(key="viewer_role_w").select("Assignee").run()
     at.selectbox(key="viewer_email_w").select(T1).run()
-    labels = [e.label for e in at.expander]
+    assert [e.label for e in at.expander] == ["Notification"]  # Phase 11: one expander, chats grouped by test
+    labels = _chat_titles(at)
     assert len(labels) == 2 and any("Open client" in x for x in labels)
     assert not any("Run overdue chats now" in b.label for b in at.button)
     at = manager(str(VIEWS / "teams.py")).run()
-    labels = [e.label for e in at.expander]
+    labels = _chat_titles(at)
     assert len(labels) == 4
     injected = next(x for x in labels if "Payroll check" in x)
     assert "\\</task\\>" in injected  # plan text escaped: shown, never rendered as markup
     assert any("OVERDUE TASK" in t.value for t in at.text)
     assert any(b.label == "Run overdue chats now" for b in at.button)
-    assert "Agent decisions (all tasks)" in [h.value for h in at.subheader]
+    assert "**Agent decisions (all tasks)**" in [m.value for m in at.markdown]
+
+
+def _chat_titles(at) -> list[str]:
+    """Each chat's bold heading line (date · topic) inside the Notification expander."""
+    return [m.value for m in at.markdown if m.value.startswith("**20") and " · " in m.value]
 
 
 def test_status_page_send_now_only_for_cutover_manager(ui):

@@ -22,7 +22,7 @@ from cutover.adapters.mail_base import (
     task_tag,
 )
 from cutover.clock import Clock
-from cutover.db import Message, to_naive_utc, utcnow_naive
+from cutover.db import Message, current_cycle_id, to_naive_utc, utcnow_naive
 
 AGENT_ADDRESS = "cutover-agent@mock.local"
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -57,7 +57,8 @@ class MockMailProvider(MailProvider):
     def fetch_new(self) -> list[InboundEmail]:
         with Session(self._engine) as s, s.begin():
             rows = list(s.scalars(select(Message)
-                                  .where(Message.direction == "in", Message.fetched.is_(False))
+                                  .where(Message.direction == "in", Message.fetched.is_(False),
+                                         Message.cycle_id == current_cycle_id(s))
                                   .order_by(Message.id)))
             out = [InboundEmail(
                 message_id=m.message_id, from_addr=m.from_addr, to_addr=m.to_addr, subject=m.subject,
@@ -103,7 +104,8 @@ def simulate_reply(engine: Engine, clock: Clock, task_id: str, from_email: str, 
         # Reply to the last email THIS person got about the task that carries the tag, as a
         # real person would. (Escalations to managers / Leadership deliberately carry no tag.)
         last = s.scalars(select(Message)
-                         .where(Message.direction == "out", Message.task_id == task_id,
+                         .where(Message.cycle_id == current_cycle_id(s),
+                                Message.direction == "out", Message.task_id == task_id,
                                 Message.to_addr == from_email.lower(), Message.dry_run.is_(False),
                                 Message.subject.contains(tag))
                          .order_by(Message.id.desc()).limit(1)).first()

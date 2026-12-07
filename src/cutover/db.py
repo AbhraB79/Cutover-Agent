@@ -23,6 +23,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -196,6 +197,7 @@ class Message(Base):
     fetched: Mapped[bool] = mapped_column(Boolean, default=False)  # inbound handed to the agent
     real_utc: Mapped[datetime] = mapped_column(DateTime, index=True)
     sim_utc: Mapped[datetime] = mapped_column(DateTime)
+    cycle_id: Mapped[int] = mapped_column(Integer, index=True)  # test cycle (filled by _fill_cycle_id)
 
 
 class MailboxCursor(Base):
@@ -219,6 +221,7 @@ class MailboxCursor(Base):
 class Notification(Base):
     """One row per intended notification. The unique key is what makes sending
     idempotent (golden rule 5): a second loop or a restart finds the row and stops.
+    The key includes the test cycle (Phase 11), so an old cycle never suppresses a new one.
 
     state: reserved (committed BEFORE sending) -> sent | failed;
            skipped (not allow-listed / guard refused) and dry_run may later upgrade.
@@ -231,7 +234,8 @@ class Notification(Base):
     """
 
     __tablename__ = "notifications"
-    __table_args__ = (UniqueConstraint("task_id", "kind", "recipient", "sequence", name="uq_notification_key"),)
+    __table_args__ = (UniqueConstraint("cycle_id", "task_id", "kind", "recipient", "sequence",
+                                       name="uq_notification_key"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.task_id"), index=True)
@@ -245,20 +249,22 @@ class Notification(Base):
     inbound_message_id: Mapped[str | None] = mapped_column(String(255), index=True)  # the reply that caused it
     created_utc: Mapped[datetime] = mapped_column(DateTime)
     updated_utc: Mapped[datetime] = mapped_column(DateTime)
+    cycle_id: Mapped[int] = mapped_column(Integer, index=True)  # test cycle (filled by _fill_cycle_id)
 
 
 class Followup(Base):
     """One fired step of the FR-05/FR-04/FR-11 follow-up ladder (reminder n, backup,
     workstream_lead, manager, leadership).
 
-    The unique key (task_id, episode, step, number) is what makes follow-ups idempotent:
-    a restart, a second loop or the UI button can never fire the same step twice.
+    The unique key (cycle_id, task_id, episode, step, number) is what makes follow-ups idempotent:
+    a restart, a second loop or the UI button can never fire the same step twice in a test cycle.
     Times are SIMULATED time (naive UTC), so time travel drives the ladder.
     outcome: reserved -> sent | failed; or skipped | dry_run | no_backup | no_contact.
     """
 
     __tablename__ = "followups"
-    __table_args__ = (UniqueConstraint("task_id", "episode", "step", "number", name="uq_followup_step"),)
+    __table_args__ = (UniqueConstraint("cycle_id", "task_id", "episode", "step", "number",
+                                       name="uq_followup_step"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     task_id: Mapped[str] = mapped_column(ForeignKey("tasks.task_id"), index=True)
@@ -272,6 +278,7 @@ class Followup(Base):
     notification_id: Mapped[int | None] = mapped_column(Integer)
     reason: Mapped[str | None] = mapped_column(Text)
     real_utc: Mapped[datetime] = mapped_column(DateTime)
+    cycle_id: Mapped[int] = mapped_column(Integer, index=True)  # test cycle (filled by _fill_cycle_id)
 
 
 class Interpretation(Base):
@@ -301,10 +308,11 @@ class Interpretation(Base):
     decision_reason: Mapped[str | None] = mapped_column(Text)
     real_utc: Mapped[datetime] = mapped_column(DateTime, index=True)
     sim_utc: Mapped[datetime] = mapped_column(DateTime)
+    cycle_id: Mapped[int] = mapped_column(Integer, index=True)  # test cycle (filled by _fill_cycle_id)
 
 
 class ChatPost(Base):
-    """FR-14 overdue group chat: one row per (task, episode, kind) - the idempotency key.
+    """FR-14 overdue group chat: one row per (cycle, task, episode, kind) - the idempotency key.
 
     Reserved (committed) BEFORE the provider is called, like notifications: a restart
     finds the row and never creates the chat twice. state: reserved -> sent | failed;
@@ -313,7 +321,7 @@ class ChatPost(Base):
     """
 
     __tablename__ = "chat_posts"
-    __table_args__ = (UniqueConstraint("task_id", "episode", "kind", name="uq_chat_post_key"),)
+    __table_args__ = (UniqueConstraint("cycle_id", "task_id", "episode", "kind", name="uq_chat_post_key"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     task_id: Mapped[str] = mapped_column(ForeignKey("tasks.task_id"), index=True)
@@ -331,6 +339,7 @@ class ChatPost(Base):
     sim_utc: Mapped[datetime] = mapped_column(DateTime)
     created_utc: Mapped[datetime] = mapped_column(DateTime)
     updated_utc: Mapped[datetime] = mapped_column(DateTime, index=True)
+    cycle_id: Mapped[int] = mapped_column(Integer, index=True)  # test cycle (filled by _fill_cycle_id)
 
 
 class MockChat(Base):
@@ -345,6 +354,7 @@ class MockChat(Base):
     external_key: Mapped[str] = mapped_column(String(255), unique=True)
     real_utc: Mapped[datetime] = mapped_column(DateTime)
     sim_utc: Mapped[datetime] = mapped_column(DateTime)
+    cycle_id: Mapped[int | None] = mapped_column(Integer, index=True)  # nullable in the DB only: see migration 0008
 
 
 class MockChatMessage(Base):
@@ -357,10 +367,11 @@ class MockChatMessage(Base):
     body: Mapped[str] = mapped_column(Text)
     real_utc: Mapped[datetime] = mapped_column(DateTime)
     sim_utc: Mapped[datetime] = mapped_column(DateTime)
+    cycle_id: Mapped[int] = mapped_column(Integer, index=True)  # test cycle (filled by _fill_cycle_id)
 
 
 class DashboardDigest(Base):
-    """FR-13 scheduled dashboard email: one row per slot (the idempotency key).
+    """FR-13 scheduled dashboard email: one row per (test cycle, slot) - the idempotency key.
 
     slot_key is 'slot:<UTC slot start>' for the DASHBOARD_EMAIL_INTERVAL_MIN schedule, or
     'manual:<sim time>' for the Cutover Manager's 'send now'. The rendered body is stored
@@ -369,15 +380,104 @@ class DashboardDigest(Base):
     """
 
     __tablename__ = "dashboard_digests"
+    __table_args__ = (UniqueConstraint("cycle_id", "slot_key", name="uq_digest_slot"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    slot_key: Mapped[str] = mapped_column(String(64), unique=True)
+    slot_key: Mapped[str] = mapped_column(String(64))
     trigger: Mapped[str] = mapped_column(String(20))  # scheduled | manual
     subject: Mapped[str] = mapped_column(Text)
     body: Mapped[str] = mapped_column(Text)
     recipients_json: Mapped[str] = mapped_column(Text)
     sim_utc: Mapped[datetime] = mapped_column(DateTime)
     real_utc: Mapped[datetime] = mapped_column(DateTime)
+    cycle_id: Mapped[int] = mapped_column(Integer, index=True)  # test cycle (filled by _fill_cycle_id)
+
+
+# test_cycles.state
+CYCLE_CURRENT, CYCLE_OLD, CYCLE_DELETED = "current", "old", "deleted"
+
+
+class TestCycle(Base):
+    """One rehearsal (Phase 11). Exactly one is 'current'; a reset makes it 'old' and opens a new
+    one. Deleting an old cycle's simulated data marks it 'deleted': the row stays so audit events
+    can always name the cycle. Audit events are never tagged (append-only): a cycle owns the
+    events with id >= first_event_id (NULL = from the beginning, cycle 1)."""
+
+    __tablename__ = "test_cycles"
+    __test__ = False  # not a pytest test class despite the name
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    state: Mapped[str] = mapped_column(String(20), index=True)
+    label: Mapped[str | None] = mapped_column(String(100))
+    started_real_utc: Mapped[datetime] = mapped_column(DateTime)
+    started_by: Mapped[str] = mapped_column(String(100))
+    ended_real_utc: Mapped[datetime | None] = mapped_column(DateTime)
+    first_event_id: Mapped[int | None] = mapped_column(Integer)
+    deleted_real_utc: Mapped[datetime | None] = mapped_column(DateTime)
+    deleted_counts_json: Mapped[str | None] = mapped_column(Text)
+
+
+class ControlRequest(Base):
+    """A Test lab action the UI asked for; the agent executes it under its lease (Phase 11).
+
+    WHY a queue: the agent stays the only writer of runtime state, and nothing a request does
+    can race with a send in the same tick. The agent re-checks every safety rule itself, so a
+    forged row cannot bypass them. state: pending -> running -> done | failed | refused.
+    """
+
+    __tablename__ = "control_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(30))
+    params_json: Mapped[str] = mapped_column(Text)
+    payload: Mapped[bytes | None] = mapped_column(LargeBinary)  # uploaded .xlsx (size-capped in code)
+    payload_name: Mapped[str | None] = mapped_column(String(255))
+    requested_by: Mapped[str] = mapped_column(String(100))
+    requested_real_utc: Mapped[datetime] = mapped_column(DateTime, index=True)
+    state: Mapped[str] = mapped_column(String(20), index=True)
+    started_real_utc: Mapped[datetime | None] = mapped_column(DateTime)
+    finished_real_utc: Mapped[datetime | None] = mapped_column(DateTime)
+    result_json: Mapped[str | None] = mapped_column(Text)
+
+
+# Every table with simulated traffic or an idempotency key (migration 0008).
+CYCLE_MODELS: tuple[type[Base], ...] = (Message, Notification, Interpretation, Followup, ChatPost, MockChat,
+                                        MockChatMessage, DashboardDigest)
+
+
+def current_cycle_id(session: Session) -> int:
+    """The id of the current test cycle. Migration 0008 creates cycle 1, so None means a broken DB."""
+    with session.no_autoflush:
+        cid = session.scalar(select(TestCycle.id).where(TestCycle.state == CYCLE_CURRENT)
+                             .order_by(TestCycle.id.desc()).limit(1))
+    if cid is None:
+        raise RuntimeError("no current test cycle; run the migrations (init_db)")
+    return cid
+
+
+def cycle_event_floor(session: Session) -> int | None:
+    """Lowest events.id that belongs to the current test cycle (None = from the beginning, cycle 1).
+
+    WHY: events is append-only and never tagged with a cycle; a cycle owns the events with
+    id >= its first_event_id (the 'test_cycle_started' event). Ids only grow, so this is exact.
+    """
+    with session.no_autoflush:
+        return session.scalar(select(TestCycle.first_event_id).where(TestCycle.id == current_cycle_id(session)))
+
+
+@event.listens_for(Session, "before_flush")
+def _fill_cycle_id(session: Session, _ctx, _instances) -> None:  # noqa: ANN001
+    """New rows of CYCLE_MODELS without a cycle_id join the current cycle.
+
+    WHY one hook instead of setting it at every insert site: a forgotten site would put a row
+    in no cycle (or the wrong one) and could break idempotency across resets. An explicit
+    cycle_id is never overwritten. Raw SQL inserts bypass this and fail on NOT NULL instead.
+    """
+    new = [o for o in session.new if isinstance(o, CYCLE_MODELS) and o.cycle_id is None]
+    if new:
+        cid = current_cycle_id(session)
+        for o in new:
+            o.cycle_id = cid
 
 
 def utcnow_naive() -> datetime:

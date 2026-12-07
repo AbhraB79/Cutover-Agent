@@ -9,6 +9,11 @@ stopped mid-send) or 'failed'.
 
 Email bodies are untrusted text: shown as plain text only, never as markdown/HTML.
 
+Phase 11 test cycles: the mailbox shows the test in progress. "Interpretation" and "Notification"
+are expanders with the test in progress first, then every old test with its date; old tests can
+be deleted from the Notification expander (mock providers, unlocked Cutover Manager, typed DELETE;
+the agent executes it).
+
 Access (Phase 9): the Cutover Manager sees every mailbox; an Assignee sees only their
 own; other viewers see the interpretations and notifications of tasks in their view.
 Every button (run now, simulated reply, Resend) needs the unlocked Cutover Manager.
@@ -18,7 +23,7 @@ from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
-from sqlalchemy import or_, select
+from sqlalchemy import false, or_, select
 from sqlalchemy.orm import Session
 
 from cutover.adapters.llm import make_llm_client
@@ -27,12 +32,13 @@ from cutover.adapters.mail_mock import simulate_reply
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.adapters.plan_excel import ExcelPlanSource
-from cutover.db import Interpretation, Message, Notification, Person, Task
+from cutover.db import Interpretation, Message, Notification, Person, Task, current_cycle_id
 from cutover.engine import handlers
 from cutover.engine.notifier import RESENDABLE, resend_notification, run_now
 from cutover.engine.access import Role, visible_task_ids
 from cutover.ui.common import get_engine, local, md_escape
 from cutover.ui.guard import actor, can_write, locked_note
+from cutover.ui.old_tests import DeleteControls, current_header, cycles, old_header
 from cutover.ui.viewer import viewer_sidebar
 REPLY_KINDS = ["DONE", "BLOCKED", "UNAVAILABLE", "(free text only)"]
 
@@ -117,9 +123,11 @@ if not options:
             "Mailboxes are personal: view as an Assignee to see your own, or as the Cutover Manager.")
 else:
     person = st.selectbox("Person", options, key="inbox_person")
+    st.caption("The test in progress. Emails of old tests are kept under Notification → Old test.")
     with Session(engine) as s:
         msgs = list(s.scalars(select(Message)
-                              .where(or_(Message.to_addr == person, Message.from_addr == person))
+                              .where(Message.cycle_id == current_cycle_id(s),
+                                     or_(Message.to_addr == person, Message.from_addr == person))
                               .order_by(Message.id.desc())))
     received = [m for m in msgs if m.direction == "out"]
     replies = [m for m in msgs if m.direction == "in"]
@@ -169,67 +177,109 @@ else:
     else:
         locked_note("Reply as this person (simulation)")
 
-# --- interpretations (all senders) ------------------------------------------------------
+# --- Interpretation / Notification, per test cycle -------------------------------------------------
 
-st.subheader("Interpretations")
-st.caption("How the agent read each reply. The LLM only fills Intent/Confidence/Summary/Evidence; "
-           "the Decision is made by fixed rules. Anything doubtful goes 'On Hold - Manager': "
-           "release it with a status override on the Readiness page.")
-with Session(engine) as s:
-    interps = list(s.scalars(select(Interpretation).order_by(Interpretation.id.desc()).limit(200)))
-if not principal.sees_everything:
-    interps = [i for i in interps if i.task_id in VISIBLE or (ME and (i.sender or "").lower() == ME)]
-if not interps:
-    st.caption("No replies processed yet.")
-for i in interps:
-    conf = f"{i.confidence:.2f}" if i.confidence is not None else "-"
-    with st.expander(md_escape(f"{local(i.sim_utc)} · {i.task_id or '(no task)'} · {i.sender} · "
-                               f"{i.intent or 'not classified'} ({conf}) → {i.decision}")):
-        # st.text: untrusted text is never rendered as markdown/HTML
-        st.text("\n".join([
-            f"Decision:      {i.decision}",
-            f"Why:           {i.decision_reason or '-'}",
-            f"Intent:        {i.intent or '-'}   confidence {conf}",
-            f"Summary:       {i.summary or '-'}",
-            f"Evidence:      {i.evidence_quote or '-'}   (found in reply: {i.evidence_ok})",
-            f"Issue:         {i.issue_description or '-'}",
-            f"Support team:  {i.suggested_support_team or '-'}",
-            f"Available:     {i.available_from or '-'}",
-            f"Model:         {i.model or '-'}   tokens in/out {i.input_tokens}/{i.output_tokens}",
-            f"Error:         {i.error or '-'}",
-            f"Message id:    {i.message_id}",
-        ]))
+CURRENT, OLDS, DELETED = cycles(engine)
+TZ = settings.timezone
+DELETE = DeleteControls(engine, settings, clock, actor=ACTOR, unlocked=WRITE, prefix="inbox", flash=_flash)
 
-# --- notifications --------------------------------------------------------------------
 
-st.subheader("Notifications")
-with Session(engine) as s:
-    notes = list(s.scalars(select(Notification).order_by(Notification.id.desc())))
-if not principal.sees_everything:
-    notes = [n for n in notes if n.task_id in VISIBLE or (ME and n.recipient == ME)]
-
-for n in (n for n in notes if WRITE and n.state in RESENDABLE):
-    if n.state == "reserved":
-        why = ("the agent stopped in the middle of sending; the email may or may not have been delivered. "
-               "Check with the assignee before resending.")
-    else:
-        why = f"sending failed: {n.reason}"
-    st.warning(md_escape(f"{n.task_id or '(no task)'} → {n.recipient or '(no address)'}: {n.kind} notification "
-                         f"is '{n.state}' — {why}"))
-    c1, c2 = st.columns([4, 1])
-    reason = c1.text_input("Reason for resend (required)", key=f"resend_reason_{n.id}")
-    if c2.button("Resend", key=f"resend_{n.id}"):
-        try:
-            mid = resend_notification(engine, make_mail_provider(settings, engine, clock), settings, clock, n.id,
-                                      actor=ACTOR, reason=reason)
-            _flash("success", f"Resent {n.task_id} to {n.recipient} ({mid})")
-        except (ValueError, KeyError, RuntimeError) as exc:
-            _flash("warning", f"Not resent: {exc}")
-
-if notes:
+def _interpretations(cycle_id: int) -> None:
+    with Session(engine) as s:
+        rows = list(s.scalars(select(Interpretation).where(Interpretation.cycle_id == cycle_id)
+                              .order_by(Interpretation.id.desc()).limit(200)))
+    if not principal.sees_everything:
+        rows = [i for i in rows if i.task_id in VISIBLE or (ME and (i.sender or "").lower() == ME)]
+    if not rows:
+        st.caption("No replies processed in this test.")
+        return
+    # a dataframe shows every cell as plain text: untrusted reply text is never rendered as markup
     st.dataframe(pd.DataFrame([{
-        "Task": n.task_id, "Kind": n.kind, "#": n.sequence, "Recipient": n.recipient, "State": n.state,
-        "Reason": n.reason, "Provider": n.provider, "Updated": local(n.updated_utc),
-    } for n in notes]), hide_index=True, width="stretch")
-else:
-    st.caption("No notifications yet.")
+        "When (sim)": local(i.sim_utc), "Task": i.task_id or "(no task)", "Sender": i.sender,
+        "Intent": i.intent or "not classified",
+        "Confidence": f"{i.confidence:.2f}" if i.confidence is not None else "-",
+        "Decision": i.decision, "Why": i.decision_reason, "Summary": i.summary, "Evidence": i.evidence_quote,
+        "Evidence ok": i.evidence_ok, "Issue": i.issue_description, "Support team": i.suggested_support_team,
+        "Available": i.available_from, "Model": i.model,
+        "Tokens in/out": f"{i.input_tokens}/{i.output_tokens}" if i.model else None, "Error": i.error,
+        "Message id": i.message_id,
+    } for i in rows]), hide_index=True, width="stretch")
+
+
+def _notifications(cycle_id: int, *, current: bool) -> None:
+    with Session(engine) as s:
+        notes = list(s.scalars(select(Notification).where(Notification.cycle_id == cycle_id)
+                               .order_by(Notification.id.desc())))
+    if not principal.sees_everything:
+        notes = [n for n in notes if n.task_id in VISIBLE or (ME and n.recipient == ME)]
+    for n in (n for n in notes if current and WRITE and n.state in RESENDABLE):  # old tests are never resent
+        if n.state == "reserved":
+            why = ("the agent stopped in the middle of sending; the email may or may not have been delivered. "
+                   "Check with the assignee before resending.")
+        else:
+            why = f"sending failed: {n.reason}"
+        st.warning(md_escape(f"{n.task_id or '(no task)'} → {n.recipient or '(no address)'}: {n.kind} notification "
+                             f"is '{n.state}' — {why}"))
+        c1, c2 = st.columns([4, 1])
+        reason = c1.text_input("Reason for resend (required)", key=f"resend_reason_{n.id}")
+        if c2.button("Resend", key=f"resend_{n.id}"):
+            try:
+                mid = resend_notification(engine, make_mail_provider(settings, engine, clock), settings, clock, n.id,
+                                          actor=ACTOR, reason=reason)
+                _flash("success", f"Resent {n.task_id} to {n.recipient} ({mid})")
+            except (ValueError, KeyError, RuntimeError) as exc:
+                _flash("warning", f"Not resent: {exc}")
+    if notes:
+        st.dataframe(pd.DataFrame([{
+            "Task": n.task_id, "Kind": n.kind, "#": n.sequence, "Recipient": n.recipient, "State": n.state,
+            "Reason": n.reason, "Provider": n.provider, "Updated": local(n.updated_utc),
+        } for n in notes]), hide_index=True, width="stretch")
+    else:
+        st.caption("No notifications in this test.")
+    if not current:
+        _old_emails(cycle_id)
+
+
+def _old_emails(cycle_id: int) -> None:
+    """An old test's emails: all of them for the Cutover Manager, otherwise only the viewer's own."""
+    with Session(engine) as s:
+        q = select(Message).where(Message.cycle_id == cycle_id).order_by(Message.id.desc()).limit(500)
+        if principal.role != Role.CUTOVER_MANAGER:
+            q = q.where(or_(Message.to_addr == ME, Message.from_addr == ME)) if ME else q.where(false())
+        mails = list(s.scalars(q))
+    if mails:
+        st.caption(f"Emails of this test ({len(mails)})")
+        st.dataframe(pd.DataFrame([{
+            "When (sim)": local(m.sim_utc), "Direction": m.direction, "From": m.from_addr, "To": m.to_addr,
+            "Task": m.task_id, "Subject": m.subject, "Body": m.body, "Dry run": m.dry_run,
+        } for m in mails]), hide_index=True, width="stretch")
+
+
+with st.expander("Interpretation"):
+    st.caption("How the agent read each reply. The LLM only fills Intent/Confidence/Summary/Evidence; the "
+               "Decision is made by fixed rules. Anything doubtful goes 'On Hold - Manager': release it with a "
+               "status override on the Readiness page.")
+    current_header(CURRENT, TZ)
+    _interpretations(CURRENT.id)
+    for c in OLDS:
+        old_header(c, TZ)
+        _interpretations(c.id)
+    if OLDS:
+        st.caption("Old tests are deleted under Notification.")
+
+with st.expander("Notification"):
+    st.caption("Every email the agent decided to send (sent, dry run, skipped, failed), per test. Reserved or "
+               "failed ones of the test in progress can be resent by the Cutover Manager.")
+    current_header(CURRENT, TZ)
+    _notifications(CURRENT.id, current=True)
+    if OLDS:
+        DELETE.confirm_box()
+    for c in OLDS:
+        old_header(c, TZ)
+        _notifications(c.id, current=False)
+        DELETE.button(c)
+    DELETE.all_button(OLDS)
+    if OLDS and DELETE.refusal:
+        st.caption(f"Old tests cannot be deleted here: {DELETE.refusal}")
+    if DELETED:
+        st.caption(f"{DELETED} old test(s) deleted (their audit events are kept in the Audit log).")

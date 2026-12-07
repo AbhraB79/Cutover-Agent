@@ -20,6 +20,7 @@ from cutover.adapters.plan_base import PlanSource
 from cutover.clock import Clock
 from cutover.config import Settings
 from cutover.db import Task, TaskDep, is_paused, record_event, to_naive_utc, utcnow_naive
+from cutover.engine.cutover_start import effective_cutover_start
 from cutover.engine.forecast import CutoverForecast, ForecastInput, forecast
 from cutover.engine.readiness import Release, TaskView, newly_ready_after
 from cutover.engine.status import COMPLETED, IN_PROGRESS, canonical
@@ -142,6 +143,6 @@ def load_forecast_inputs(session: Session, tz: tzinfo) -> list[ForecastInput]:
 def compute_forecast(session: Session, now: datetime, settings: Settings) -> CutoverForecast:
     """FR-11 forecast of the whole cutover at `now` (simulated time), from the DB."""
     return forecast(load_forecast_inputs(session, now.tzinfo or settings.tz), now,
-                    cutover_start=settings.cutover_start_at,
+                    cutover_start=effective_cutover_start(session, settings)[0],
                     min_remaining_min=settings.forecast_min_remaining_min,
                     slip_threshold_min=settings.forecast_slip_threshold_min)
