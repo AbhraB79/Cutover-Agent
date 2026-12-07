@@ -79,7 +79,8 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   ui/guard.can_write(). New log fields: metadata only (no message text).
 - A role-restricted UI page calls viewer.require_role() before reading data (hiding it in
   ui/nav.py is not access control). Page details go in layout.section() (collapsed);
-  never an expander inside an expander.
+  never an expander inside an expander, EXCEPT the collapsed "Old Test" groups inside the two
+  sections of Simulated Inbox / Simulated Teams (ui/old_tests.py; requirements 9/10, Streamlit 1.68).
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
 
 ## Working agreement
@@ -104,7 +105,8 @@ src/cutover/
                      #   Audit log: CM/Leadership only, Test lab: Cutover Manager only)
                      #   theme: .streamlit/config.toml (copied into the image)
   ui/views/test_lab.py # Test lab: Reset test, Reload plan data, Cutover start time; only ENQUEUES
-  ui/old_tests.py    # in-progress / old test groups + Delete buttons (enqueue) on Inbox and Teams
+  ui/old_tests.py    # Inbox/Teams: "In-Progress test" first, one collapsed "Old Test" per finished cycle
+                     #   (combined above 5; read-only), one "Delete old-test messages permanently" (enqueue)
   ui/plan_report.py  # the plan validation report shared by the Plan page and the Test lab
   ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
   ui/guard.py        # UI_ADMIN_PASSWORD unlock: needed to BE the Cutover Manager viewer (10b) and to write

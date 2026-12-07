@@ -51,7 +51,9 @@ def test_inbox_shows_mail_and_sends_reply(ui_engine):
     at = manager(PAGE).run()
     assert not at.exception
     at.selectbox(key="inbox_person").select(T1).run()
-    assert any("[CUT:A]" in e.label.replace("\\", "") for e in at.expander)  # labels are md-escaped
+    emails = next(d.value for d in at.dataframe if "Subject" in d.value.columns and "Dry run" in d.value.columns)
+    assert any("[CUT:A]" in subj for subj in emails["Subject"])  # a table: subjects stay plain text
+    assert any(t.value.startswith("Subject: ") for t in at.text)  # one email read as plain text
 
     at.selectbox(key="reply_task").select("A")
     at.selectbox(key="reply_kind").select("DONE")

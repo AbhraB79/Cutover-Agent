@@ -118,7 +118,7 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
 
 ## 6. Messages that failed or were interrupted
 
-Simulated Inbox → **Notification** expander → In-progress test. (Old tests cannot be resent.)
+Simulated Inbox → **Notification** → In-Progress test. (Old tests are read-only and cannot be resent.)
 - **"reserved":** the agent stopped mid-send, so the email may or may not have arrived. Check with the recipient first, then **Resend** with a reason.
 - **"failed":** the provider refused it. The reason shows the error class only.
 - **"skipped":** it was not allowed: allow-list, pause or DRY_RUN. It is retried automatically once the cause is gone.
@@ -161,7 +161,7 @@ Changing `UI_ADMIN_PASSWORD` logs out every UI session that was unlocked.
 
 ## 10. LLM outage
 
-- **Symptoms:** replies show intent "not classified" with an error class in Simulated Inbox → Interpretations, and tasks go "On Hold - Manager".
+- **Symptoms:** replies show intent "not classified" with an error class in Simulated Inbox → Interpretation, and tasks go "On Hold - Manager".
 - **What happens:** nothing is decided by guesswork (FR-08). The agent keeps sending ready emails, follow-ups, chats and digests.
 - **What to do:**
   1. Wait for the API, or check the key (section 9).
@@ -277,10 +277,12 @@ the two mock providers. Nothing here can override that.
 
 **Delete old tests:**
 
-- Find them in Simulated Inbox or Simulated Teams → **Notification** expander → "Old test" →
-  **Delete this old test**, or **Delete all old tests** (`DELETE`).
-- Permanently removes that cycle's simulated messages, notifications, interpretations,
-  follow-ups, chats and digest rows.
+- In Simulated Inbox or Simulated Teams, open **Notification**. At the end of the section, type
+  `DELETE` and press **Delete old-test messages permanently**.
+- **Needs:** the unlocked Cutover Manager, and `MAIL_PROVIDER` and `CHAT_PROVIDER` set to mock. With
+  a real provider the control is hidden and the agent refuses the request.
+- Permanently removes the simulated messages, notifications, interpretations, follow-ups, chats
+  and digest rows of **every finished cycle**.
 - **Never** touches audit events, the test in progress, a mailbox, or a cycle that holds any
   record of a real send (such a cycle is refused and kept whole).
 - One `test_cycles_deleted` event records the counts.

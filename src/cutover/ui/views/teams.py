@@ -1,13 +1,16 @@
 """Simulated Teams (FR-14, mock ChatProvider): the overdue group chats the agent opened.
 
-Read-only. What a viewer sees is decided in code (engine.queries.visible_chats): the
-Cutover Manager and Leadership see every chat and the agent's decisions (skipped
-members and why); others see chats about tasks in their scope or chats they are a
-member of. Message text is untrusted plan data: shown as plain text only.
+Two collapsed sections (leadership requirement 10), each with the test in progress first and
+one collapsed "Old Test" group per finished cycle (ui/old_tests.py):
+- Interpretation: the agent's decision for each chat (who was asked in, who was left out and
+  why). Cutover Manager and Leadership only (engine.queries.chat_posts returns nothing to others).
+- Notification: the chats and what was posted. In the test in progress: "Run overdue chats now".
+  "Delete old-test messages permanently" (mock mail and mock Teams only).
+Old tests are read-only.
 
-Phase 11 test cycles: one "Notification" expander with the test in progress first, then every
-old test with its date; old tests can be deleted here (mock providers, unlocked Cutover Manager,
-typed DELETE; the agent executes it).
+What a viewer sees is decided in code (engine.queries.visible_chats): the Cutover Manager and
+Leadership see every chat; others see chats about tasks in their scope or chats they are a
+member of. Message text is untrusted plan data: shown as plain text only.
 """
 
 from __future__ import annotations
@@ -23,13 +26,15 @@ from cutover.engine.overdue_chat import process_overdue_chats
 from cutover.engine.queries import chat_posts, visible_chats
 from cutover.ui.common import get_engine, get_readonly_engine, md_escape
 from cutover.ui.guard import actor, can_write, locked_note
-from cutover.ui.old_tests import DeleteControls, current_header, cycles, old_header
+from cutover.ui.layout import section
+from cutover.ui.old_tests import DeleteControls, cycles, in_progress, old_tests
 from cutover.ui.viewer import viewer_sidebar
 
 settings = get_settings()
 engine = get_engine()
 clock = SimulatedClock(engine, settings.tz)
 tz = settings.tz
+TZ = settings.timezone
 
 st.title("Simulated Teams")
 principal = viewer_sidebar()
@@ -52,22 +57,6 @@ def _flash(kind: str, msg: str) -> None:
     st.rerun()
 
 
-if not WRITE:
-    locked_note("Run overdue chats now")
-elif st.button("Run overdue chats now", key="run_chats"):
-    try:
-        rep = process_overdue_chats(engine, make_chat_provider(settings, engine, clock), settings, clock)
-    except ValueError as exc:
-        st.warning(f"Not run: {exc}")
-    else:
-        if rep.paused:
-            st.warning("Global pause is on: no chats were opened.")
-        else:
-            st.success(f"Opened {len(rep.posted)} chat(s)" + (f": {', '.join(rep.posted)}" if rep.posted else "")
-                       + (f"; skipped {len(rep.skipped)}" if rep.skipped else "")
-                       + ("; hourly cap reached: agent auto-paused" if rep.auto_paused else ""))
-
-
 def _fmt(dt) -> str:  # noqa: ANN001
     return dt.astimezone(tz).strftime("%Y-%m-%d %H:%M") if dt else ""
 
@@ -76,44 +65,69 @@ CURRENT, OLDS, DELETED = cycles(engine)
 DELETE = DeleteControls(engine, settings, clock, actor=actor(principal), unlocked=WRITE, prefix="teams", flash=_flash)
 
 
-def _chats(cycle_id: int) -> None:
+# --- Interpretation: the agent's decisions ---------------------------------------------------------
+
+
+def _load_decisions(cycle_id: int) -> list:
     with Session(get_readonly_engine()) as s:
-        chats = visible_chats(s, principal, tz, cycle_id)
-        decisions = chat_posts(s, principal, tz, cycle_id)
-    if not chats:
-        st.caption("No overdue chats in your view in this test.")
+        return chat_posts(s, principal, tz, cycle_id)  # empty for anyone but CM / Leadership (enforced there)
+
+
+def _decisions(rows: list) -> None:
+    st.dataframe(pd.DataFrame([{
+        "When": _fmt(d.when), "Task ID": d.task_id, "Episode": d.episode, "State": d.state,
+        "Members": ", ".join(d.members), "Left out": "; ".join(f"{m}: {r}" for m, r in d.excluded.items()),
+        "Reason": d.reason or "",
+    } for d in rows]), hide_index=True, width="stretch")
+
+
+with section("Interpretation", "The agent's decision for each overdue chat: who was asked in, who was left out "
+             "and why", key="sec_teams_interpretation", icon=":material/psychology:"):
+    if principal.sees_everything:
+        in_progress(CURRENT, _load_decisions(CURRENT.id), TZ, _decisions)
+        old_tests(OLDS, _load_decisions, _decisions, TZ, key="teams_interp")
+    else:
+        st.caption("The agent's chat decisions are shown to the Cutover Manager and Leadership only.")
+
+
+# --- Notification: the chats ----------------------------------------------------------------------
+
+
+def _load_chats(cycle_id: int) -> list:
+    with Session(get_readonly_engine()) as s:
+        return visible_chats(s, principal, tz, cycle_id)
+
+
+def _chats(chats: list) -> None:
     for c in chats:
-        with st.container(border=True):  # expanders cannot be nested inside the Notification expander
+        with st.container(border=True):
             st.markdown(f"**{_fmt(c.created)} · {md_escape(c.topic)}**")  # topic = plan text, escaped
             st.text(f"Task: {c.task_id or '-'}\nMembers: {', '.join(c.members)}")
             for when, body in c.messages:
                 st.caption(f"SAP Cutover Agent · {_fmt(when)}")
                 st.text(body)  # plain text: never rendered as markdown/HTML
-    if principal.sees_everything:
-        st.markdown("**Agent decisions (all tasks)**")
-        if decisions:
-            st.dataframe(pd.DataFrame([{
-                "When": _fmt(d.when), "Task ID": d.task_id, "Episode": d.episode, "State": d.state,
-                "Members": ", ".join(d.members), "Left out": "; ".join(f"{m}: {r}" for m, r in d.excluded.items()),
-                "Reason": d.reason or "",
-            } for d in decisions]), hide_index=True, width="stretch")
+
+
+def _run_chats_button() -> None:
+    if not WRITE:
+        locked_note("Run overdue chats now")
+        return
+    if st.button("Run overdue chats now", key="run_chats"):
+        try:
+            rep = process_overdue_chats(engine, make_chat_provider(settings, engine, clock), settings, clock)
+        except ValueError as exc:
+            st.warning(f"Not run: {exc}")
+            return
+        if rep.paused:
+            st.warning("Global pause is on: no chats were opened.")
         else:
-            st.caption("No overdue chat decisions in this test.")
+            st.success(f"Opened {len(rep.posted)} chat(s)" + (f": {', '.join(rep.posted)}" if rep.posted else "")
+                       + (f"; skipped {len(rep.skipped)}" if rep.skipped else "")
+                       + ("; hourly cap reached: agent auto-paused" if rep.auto_paused else ""))
 
 
-with st.expander("Notification"):
-    st.caption("The overdue group chats (FR-14) the agent opened, per test: who was asked in, what was posted, "
-               "and (Cutover Manager / Leadership) who was left out and why.")
-    current_header(CURRENT, settings.timezone)
-    _chats(CURRENT.id)
-    if OLDS:
-        DELETE.confirm_box()
-    for c in OLDS:
-        old_header(c, settings.timezone)
-        _chats(c.id)
-        DELETE.button(c)
-    DELETE.all_button(OLDS)
-    if OLDS and DELETE.refusal:
-        st.caption(f"Old tests cannot be deleted here: {DELETE.refusal}")
-    if DELETED:
-        st.caption(f"{DELETED} old test(s) deleted (their audit events are kept in the Audit log).")
+with section("Notification", "The overdue group chats (FR-14) the agent opened and what it posted",
+             key="sec_teams_notification", icon=":material/forum:"):
+    in_progress(CURRENT, _load_chats(CURRENT.id), TZ, _chats, before=_run_chats_button)
+    old_tests(OLDS, _load_chats, _chats, TZ, key="teams_notif")
+    DELETE.render(OLDS, DELETED)

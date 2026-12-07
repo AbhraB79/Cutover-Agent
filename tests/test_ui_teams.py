@@ -62,7 +62,8 @@ def test_teams_page_scopes_and_shows_plain_text(ui):
     assert not at.exception
     at.selectbox(key="viewer_role_w").select("Assignee").run()
     at.selectbox(key="viewer_email_w").select(T1).run()
-    assert [e.label for e in at.expander] == ["Notification"]  # Phase 11: one expander, chats grouped by test
+    assert [e.label.split("**")[1] for e in at.expander if e.label.startswith("**")] == \
+        ["Interpretation", "Notification"]  # requirement 10: two sections, chats grouped by test
     labels = _chat_titles(at)
     assert len(labels) == 2 and any("Open client" in x for x in labels)
     assert not any("Run overdue chats now" in b.label for b in at.button)
@@ -73,7 +74,7 @@ def test_teams_page_scopes_and_shows_plain_text(ui):
     assert "\\</task\\>" in injected  # plan text escaped: shown, never rendered as markup
     assert any("OVERDUE TASK" in t.value for t in at.text)
     assert any(b.label == "Run overdue chats now" for b in at.button)
-    assert "**Agent decisions (all tasks)**" in [m.value for m in at.markdown]
+    assert [d for d in at.dataframe if "Left out" in d.value.columns]  # agent decisions under Interpretation
 
 
 def _chat_titles(at) -> list[str]:

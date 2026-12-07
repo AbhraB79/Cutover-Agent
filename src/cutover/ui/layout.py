@@ -5,8 +5,9 @@ dashboard refreshes every 30 s and counts in the label change; a keyed expander 
 open/closed state across label changes. Labels are built from fixed strings in our own code
 and integers only: plan or email text never goes into a label.
 
-Streamlit forbids an expander inside an expander, so inside a section use tabs
-(e.g. "Chart" | "Table") or plain elements.
+Project rule: no expander inside a section (use tabs, e.g. "Chart" | "Table", or plain elements),
+except the "Old Test" groups on Simulated Inbox / Simulated Teams (ui/old_tests.py). Streamlit
+1.68 allows the nesting; the rule keeps the other pages flat.
 """
 
 from __future__ import annotations

@@ -153,9 +153,19 @@ typed confirmation word.
   stored in the database, overrides `CUTOVER_START`, and the page shows the effective value and
   its source. Optionally, "Shift all planned dates by the same change" moves the plan's
   Start/End cells. This is off by default, and you see a preview first.
-- **Delete old tests** (`DELETE`, on Simulated Inbox / Simulated Teams): permanently removes an
-  old cycle's simulated messages, notifications, interpretations and chats. **Audit events are
-  never deleted.**
+- **Simulated Inbox / Simulated Teams layout** (leadership requirements 9 and 10): each page has two
+  collapsed sections, **Interpretation** and **Notification**.
+  - Inside each, the **In-Progress test** comes first, with the cycle's start time and count. Then
+    comes one collapsed **Old Test** per finished cycle, with its start, end and count; above 5
+    old cycles they are combined into one group.
+  - Old tests are read-only. The reply form, "Process replies now", "Run notifier now" / "Run
+    overdue chats now" and Resend only act on the test in progress.
+  - On Teams, Interpretation shows the agent's decision for each chat (Cutover Manager and
+    Leadership only).
+- **Delete old-test messages permanently** (`DELETE`, at the end of each page's Notification
+  section): permanently removes the simulated messages, notifications, interpretations and
+  chats of **all finished cycles**. Mock mail and mock Teams only. **Audit events and the test in
+  progress are never deleted.**
 
 How it stays safe:
 
