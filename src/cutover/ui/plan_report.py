@@ -8,14 +8,15 @@ from collections import Counter
 import pandas as pd
 import streamlit as st
 
-from cutover.engine.plan_import import ImportReport
+from cutover.engine.plan_import import ImportReport, summary_items
 from cutover.ui.layout import section
 
 
 def _items_df(items) -> pd.DataFrame:
     return pd.DataFrame(
         [{"Sheet row": i.sheet_row, "Row #": i.row_no, "Task ID": i.task_id, "Code": i.code, "Message": i.message}
-         for i in items]
+         for i in items],
+        columns=["Sheet row", "Row #", "Task ID", "Code", "Message"],
     )
 
 
@@ -46,6 +47,15 @@ def render_report(report: ImportReport, prefix: str) -> None:
                          hide_index=True, width="stretch")
         else:
             st.caption("No task is quarantined.")
+    summary = summary_items(report)
+    with section("Summary tasks", "Parent Task ID / Completion Mode: errors (quarantined) and warnings",
+                 key=f"{prefix}_summary", count=len(summary), icon=":material/account_tree:"):
+        if summary:
+            df = _items_df(summary)
+            df.insert(0, "Level", [i.level for i in summary])
+            st.dataframe(df, hide_index=True, width="stretch")
+        else:
+            st.caption("No summary-task errors or warnings.")
     with section("Additional teams for merged rows", "Extra teams from continuation rows (informational, "
                  "not used for emails)", key=f"{prefix}_extra", count=len(report.extra_teams),
                  icon=":material/group_add:"):

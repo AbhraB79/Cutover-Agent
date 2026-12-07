@@ -60,6 +60,7 @@ from cutover.db import (
 )
 from cutover.engine.access import Role
 from cutover.engine.forecast import baseline_ends
+from cutover.engine.summary import auto_summary_ids
 from cutover.engine.notifier import NoteKey, NotifyReport, deliver, find_notification, prepare_notification
 from cutover.engine.status import IN_PROGRESS, READY_NOTIFIED, canonical
 
@@ -112,6 +113,7 @@ class FollowupFacts:
     manager_emails: tuple[str, ...] = ()  # in addition to CUTOVER_MANAGER_EMAIL
     leadership_emails: tuple[str, ...] = ()
     planned_end_derived: bool = False  # planned_end came from CUTOVER_START + durations
+    auto_summary: bool = False  # Phase 12: completes from its children; never followed up
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,8 @@ def ineligible_reason(f: FollowupFacts) -> str | None:
     """Why this task gets no follow-ups right now (None = eligible)."""
     if f.removed:
         return "removed from the plan"
+    if f.auto_summary:
+        return "Auto summary task (completes from its children)"
     if f.quarantined:
         return "quarantined"
     status = canonical(f.status)
@@ -335,6 +339,7 @@ def load_facts(s: Session, tz: tzinfo, task_ids: list[str] | None = None,
 
     leads, managers, leadership = load_contacts(s)
     derived = _derived_ends(s, tz, settings)
+    autos = auto_summary_ids(s)
     out: dict[str, FollowupFacts] = {}
     for t in tasks:
         planned_end = _aware(t.planned_end_utc, tz)
@@ -353,7 +358,8 @@ def load_facts(s: Session, tz: tzinfo, task_ids: list[str] | None = None,
             episode=t.followup_episode or 0,
             episode_started_at=_aware(overrides.get(t.task_id), tz) if t.followup_episode else None, done=done,
             stream=t.stream, lead_emails=leads.get((t.stream or "").strip().casefold(), ()),
-            manager_emails=managers, leadership_emails=leadership, planned_end_derived=is_derived)
+            manager_emails=managers, leadership_emails=leadership, planned_end_derived=is_derived,
+            auto_summary=t.task_id in autos)
     return out
 
 

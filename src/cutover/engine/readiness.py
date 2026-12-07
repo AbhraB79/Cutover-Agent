@@ -38,6 +38,7 @@ class TaskView:
     quarantine_reason: str | None = None
     removed: bool = False
     sheet_row: int = 0  # plan order, for stable output
+    auto_summary: bool = False  # Phase 12: completed by code from its children, never ready/overdue
 
 
 @dataclass(frozen=True)
@@ -115,9 +116,10 @@ def is_ready(task: TaskView, tasks: Mapping[str, TaskView], now: datetime, pause
 
 
 def is_overdue(task: TaskView, now: datetime) -> bool:
-    """Past planned end and not Completed. No planned end -> never overdue."""
+    """Past planned end and not Completed. No planned end -> never overdue. Auto summary: never."""
     return (
         not task.removed
+        and not task.auto_summary
         and task.planned_end is not None
         and now > task.planned_end
         and not is_status(task.status, COMPLETED)
@@ -128,8 +130,8 @@ def evaluate(tasks: Mapping[str, TaskView], now: datetime, paused: bool) -> Read
     """Sort every task into ready / unassigned_ready / held_by_pause / waiting, plus overdue."""
     result = ReadinessResult()
     for task in _plan_order(tasks.values()):
-        if task.removed:
-            continue
+        if task.removed or task.auto_summary:
+            continue  # an Auto summary task is in no list: code completes it (engine.summary)
         if is_overdue(task, now):
             late = int((now - task.planned_end).total_seconds() // 60)
             result.overdue.append(OverdueItem(task.task_id, task.name, task.status, task.planned_end, late))
@@ -155,7 +157,7 @@ def newly_ready_after(task_id: str, tasks: Mapping[str, TaskView], now: datetime
     if paused:
         return release
     for succ in _plan_order(t for t in tasks.values() if task_id in t.predecessors):
-        if succ.removed or readiness_reasons(succ, tasks, now):
+        if succ.removed or succ.auto_summary or readiness_reasons(succ, tasks, now):
             continue
         (release.ready if succ.primary_email else release.unassigned_ready).append(succ)
     return release

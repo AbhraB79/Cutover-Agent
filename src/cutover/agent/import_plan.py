@@ -13,7 +13,7 @@ import argparse
 import sys
 from collections import Counter
 
-from cutover.adapters.plan_excel import ExcelPlanSource
+from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.db import init_db, make_engine
@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = get_settings()
     if args.strict:
         settings = settings.model_copy(update={"import_strict": True})
-    source = ExcelPlanSource(args.path or settings.plan_path)
+    source = make_plan_source(settings, args.path)
 
     if args.validate:
         report = validate_plan(source, settings)

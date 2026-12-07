@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from cutover.db import Base, init_db, make_engine
 
-HEAD = "0008_test_cycles"
+HEAD = "0009_summary_tasks"
 
 
 def version(engine) -> str:
@@ -284,4 +284,30 @@ def test_0008_downgrades_with_one_cycle(tmp_path):
     assert [uc["column_names"] for uc in insp.get_unique_constraints("dashboard_digests")] == [["slot_key"]]
     with engine.connect() as c:
         assert c.execute(text("SELECT state FROM notifications")).scalar_one() == "sent"
+    engine.dispose()
+
+
+def test_0009_summary_columns_upgrade_and_downgrade(tmp_path):
+    """Existing tasks get no parent and Manual; the downgrade drops the columns in place (FKs kept)."""
+    from alembic import command
+
+    from cutover.migrate import alembic_config
+
+    engine = make_engine(f"sqlite:///{tmp_path / 's.db'}")
+    with engine.begin() as c:
+        command.upgrade(alembic_config(c), "0008_test_cycles")
+        c.execute(text("INSERT INTO tasks (task_id, name, critical, quarantined, removed, status, "
+                       "followup_episode, created_utc, updated_utc) VALUES "
+                       "('T1', 'x', 0, 0, 0, 'Completed', 0, '2026-01-01', '2026-01-01')"))
+        c.execute(text("INSERT INTO task_deps (task_id, depends_on) VALUES ('T1', 'T1')"))
+    init_db(engine)
+    with engine.connect() as c:
+        row = c.execute(text("SELECT parent_id, completion_mode, auto_completed_sim_utc FROM tasks")).one()
+    assert tuple(row) == (None, "Manual", None)
+    with engine.begin() as c:
+        command.downgrade(alembic_config(c), "0008_test_cycles")
+    cols = {col["name"] for col in inspect(engine).get_columns("tasks")}
+    assert not cols & {"parent_id", "completion_mode", "auto_completed_sim_utc"}
+    with engine.connect() as c:
+        assert c.execute(text("SELECT COUNT(*) FROM task_deps")).scalar_one() == 1
     engine.dispose()

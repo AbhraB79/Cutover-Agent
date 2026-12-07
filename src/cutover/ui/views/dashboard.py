@@ -6,6 +6,9 @@ chart has a table view; plan text is shown as plain table cells only.
 
 Layout (Phase 10): KPI tiles and the forecast headline stay visible; every other
 section is a collapsed one-line section (ui/layout.py).
+
+Phase 12: "Delay what-if" (Cutover Manager only, engine.whatif): outside the auto-refreshing
+fragment so the inputs are not interrupted. Read-only: it writes nothing and sends nothing.
 """
 
 from __future__ import annotations
@@ -18,7 +21,9 @@ from sqlalchemy.orm import Session
 
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
+from cutover.engine.access import Role
 from cutover.engine.dashboard_email import last_and_next
+from cutover.engine.whatif import MAX_DELAY_MIN, WhatIfResult, candidates, load_inputs, run_what_if
 from cutover.engine.queries import (
     GROUP_LABEL,
     GROUPS,
@@ -273,3 +278,65 @@ def render() -> None:
 
 
 render()
+
+
+def _what_if_result(r: WhatIfResult) -> None:
+    if r.cannot_forecast:
+        st.warning(f"Cannot forecast: {md_escape(r.cannot_forecast)}")
+        return
+    at_least = "≥ " if r.lower_bound else ""
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Predicted end now", at_least + _fmt(r.current_end))
+    c2.metric(f"With +{r.delay_min} min", at_least + _fmt(r.new_end))
+    c3.metric("Extra delay on cutover end", f"{r.extra_end_min} min")
+    c4.metric("On critical path", "yes" if r.on_critical_path else "no")
+    if r.extra_end_min == 0:
+        st.success(f"Absorbed by slack: the cutover end does not move ({r.absorbed_min} min absorbed).")
+    elif r.absorbed_min:
+        st.info(f"{r.absorbed_min} min of the delay is absorbed by slack; {r.extra_end_min} min reaches the end.")
+    st.markdown(f"**Tasks pushed past their planned end** ({len(r.pushed_late)})")
+    if r.pushed_late:
+        st.dataframe(pd.DataFrame([{"Task ID": p.task_id, "Task": p.name, "Planned end": _fmt(p.planned_end),
+                                    "Forecast end": _fmt(p.forecast_end), "Minutes late": p.late_min}
+                                   for p in r.pushed_late]), hide_index=True, width="stretch")
+    else:
+        st.caption("None: no task that is on time now becomes late.")
+    st.markdown("**New critical path**")
+    st.caption(" → ".join(r.new_critical_path) or "-")
+    if r.partial:
+        st.caption(f"Partial: {r.partial} task(s) elsewhere in the plan cannot be forecast and are not included.")
+
+
+def what_if_section() -> None:
+    """Cutover Manager only (checked here AND in engine.whatif before anything is read)."""
+    if principal.role != Role.CUTOVER_MANAGER:
+        return
+    now = clock.now()
+    with section("Delay what-if", "If one task finishes later: the effect on the cutover end, slack and "
+                 "the critical path (read-only: nothing is saved or sent)", key="sec_dash_whatif",
+                 icon=":material/science:"):
+        inputs, _ = load_inputs(get_readonly_engine(), settings, now)
+        options = dict(candidates(inputs))
+        if not options:
+            st.caption("No open task to delay.")
+            return
+        pick = st.selectbox("Task (type to search)", list(options),
+                            format_func=lambda tid: f"{tid} · {options[tid]}", key="whatif_task")
+        a, b = st.columns([2, 1])
+        amount = a.number_input("Delay", min_value=1, max_value=MAX_DELAY_MIN, value=30, step=5, key="whatif_amount")
+        unit = b.radio("Unit", ["minutes", "hours"], horizontal=True, key="whatif_unit")
+        minutes = int(amount) * (60 if unit == "hours" else 1)
+        if st.button("Run", key="whatif_run"):
+            if minutes > MAX_DELAY_MIN:
+                st.error(f"At most {MAX_DELAY_MIN // 60} hours.")
+            else:
+                st.session_state["whatif_result"] = run_what_if(principal, get_readonly_engine(), settings, now,
+                                                                pick, minutes)
+        result = st.session_state.get("whatif_result")
+        if isinstance(result, WhatIfResult):
+            st.caption(f"Result for {result.task_id} · {result.name}, +{result.delay_min} min "
+                       f"(simulated now {_fmt(now)})")
+            _what_if_result(result)
+
+
+what_if_section()

@@ -93,6 +93,29 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
 - **A broken file** is reported once (`plan_reload_failed`) and the previous plan stays in force. Fix the file and save again.
 - **Manual import:** Plan & Validation page (Validate, then Import), or `docker compose exec agent python -m cutover.agent.import_plan`.
 
+### Plan layout: summary tasks (Phase 12)
+
+- **The two optional columns:**
+  - `Parent Task ID`: on a child row, its parent's Task ID.
+  - `Completion Mode`: `Auto`, or `Manual`/blank.
+  
+  If your plan uses other header names, set `PLAN_PARENT_COLUMN` / `PLAN_COMPLETION_MODE_COLUMN`. A plan without these columns works as before.
+- **An Auto summary task completes by itself** once all its children are Completed (`task_status_changed` by `system:auto-complete`). No one is emailed about it.
+- **A summary task "On Hold - Manager" with reason "child task(s) … left Completed"** means a child was reopened after the auto-complete. Check the child. When it is done again, override the summary task to Not Started (or Completed) with a reason; Not Started lets the code complete it again.
+- **Import errors:**
+  - `unknown_parent`, `parent_self` and `parent_cycle` quarantine the tasks named. Fix the Parent Task ID cells and save.
+  - With `IMPORT_STRICT=true` they fail the whole import.
+- **Upgrading to Phase 12** adds migration `0009_summary_tasks` (3 columns on `tasks`). Take a backup first (section 8): `docker compose exec agent python -m cutover.tools.backup_db`, then `docker compose up --build -d`.
+
+### Delay what-if (Phase 12)
+
+- **Where:** Dashboard → "Delay what-if". Cutover Manager only.
+- **Use it to answer** "if task X slips by N, does go-live move?" before you decide to escalate or re-sequence.
+- **It is read-only:**
+  - no status, email, chat or audit row changes;
+  - it uses the simulated now and the effective cutover start (Test lab or `CUTOVER_START`).
+- **"Cannot forecast"** means the task or something upstream has no duration or start. Fix the plan, or set the cutover start.
+
 ## 6. Messages that failed or were interrupted
 
 Simulated Inbox → **Notification** expander → In-progress test. (Old tests cannot be resent.)
@@ -143,6 +166,10 @@ Changing `UI_ADMIN_PASSWORD` logs out every UI session that was unlocked.
 - **What to do:**
   1. Wait for the API, or check the key (section 9).
   2. Release the held tasks with status overrides after checking each reply.
+- **Chat during an outage:** Leadership and Cutover Manager questions about overdue tasks or
+  the schedule cannot be recognised, so they fall back to the normal chat, which shows its
+  fallback answer. The Dashboard shows the same numbers. Audit events record `topic_check`
+  with the error.
 
 ## 11. What is logged
 

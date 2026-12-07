@@ -41,7 +41,7 @@ PLAN_FIELDS = (
     "name", "section", "system", "phase", "assigned_to", "backup", "primary_email",
     "backup_email", "support_team_email", "predecessors_raw", "planned_start_utc",
     "planned_end_utc", "duration_min", "stream", "team", "extra_teams", "plan",
-    "critical", "quarantined", "quarantine_reason", "removed",
+    "critical", "quarantined", "quarantine_reason", "removed", "parent_id", "completion_mode",
 )
 
 
@@ -153,6 +153,8 @@ def _plan_fields(t: ParsedTask) -> dict[str, Any]:
         "quarantined": t.quarantined,
         "quarantine_reason": t.quarantine_reason,
         "removed": False,
+        "parent_id": t.parent_id,
+        "completion_mode": t.completion_mode,
     }
 
 

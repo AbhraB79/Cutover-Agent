@@ -53,9 +53,9 @@ def is_retryable(exc: BaseException) -> bool:
 
 class AnthropicLLMClient:
     def __init__(self, settings: Settings, *, client: anthropic.Anthropic | None = None,
-                 sleep=time.sleep) -> None:  # noqa: ANN001 - sleep injectable for tests
+                 sleep=time.sleep, model: str | None = None) -> None:  # noqa: ANN001 - sleep injectable for tests
         self._settings = settings
-        self._model = settings.anthropic_model
+        self._model = model or settings.anthropic_model
         self._client = client
         self._sleep = sleep
 
@@ -218,3 +218,69 @@ def _log_chat(model: str, started: float, attempts: int, **fields) -> None:  # n
 
 def make_chat_llm(settings: Settings) -> ChatLLM:
     return AnthropicChatLLM(settings)
+
+
+# --- Phase 12: is this an overdue / schedule question? (structured output, two values) ------
+
+
+class TopicClassifier(Protocol):
+    def classify_topic(self, question: str):  # noqa: ANN201 - engine.leader_brief.TopicResult
+        """Must never raise: return TopicResult(error=...) and the caller uses the normal chat."""
+        ...
+
+
+class AnthropicTopicClassifier:
+    """The fast model (ANTHROPIC_MODEL_FAST) fills engine.leader_brief.QuestionTopic via structured
+    outputs. It never sees task data: only the question, delimited as untrusted text. Logs carry
+    metadata only (never the question)."""
+
+    def __init__(self, settings: Settings, *, client: anthropic.Anthropic | None = None,
+                 sleep=time.sleep) -> None:  # noqa: ANN001
+        self._inner = AnthropicLLMClient(settings, client=client, sleep=sleep, model=settings.anthropic_model_fast)
+        self._settings = settings
+
+    def classify_topic(self, question: str):  # noqa: ANN201
+        from cutover.engine.leader_brief import TOPIC_SYSTEM, QuestionTopic, TopicResult, topic_message
+
+        started = time.monotonic()
+        model = self._inner.model
+        attempts = 0
+        try:
+            for attempt in Retrying(
+                retry=retry_if_exception(is_retryable),
+                stop=stop_after_attempt(self._settings.llm_max_retries + 1),
+                wait=wait_exponential(multiplier=1, min=1, max=20),
+                sleep=self._inner._sleep,
+                reraise=True,
+            ):
+                with attempt:
+                    attempts += 1
+                    response = self._inner._get_client().messages.parse(
+                        model=model, max_tokens=self._settings.llm_max_tokens, system=TOPIC_SYSTEM,
+                        messages=[{"role": "user", "content": topic_message(question)}],
+                        output_format=QuestionTopic, output_config={"effort": "low"})
+        except Exception as exc:  # noqa: BLE001 - any failure: the normal chat answers instead
+            _log_topic(model, started, attempts, error=type(exc).__name__)
+            return TopicResult(error=_describe(exc))
+
+        usage = getattr(response, "usage", None)
+        tokens = {"input_tokens": getattr(usage, "input_tokens", None),
+                  "output_tokens": getattr(usage, "output_tokens", None)}
+        parsed = getattr(response, "parsed_output", None)
+        error = {"refusal": "model refused", "max_tokens": "output truncated (max_tokens)"}.get(response.stop_reason)
+        if error is None and not isinstance(parsed, QuestionTopic):
+            error = "model returned no structured output"
+        _log_topic(model, started, attempts, request_id=getattr(response, "_request_id", None),
+                   stop_reason=response.stop_reason, error=error, topic=None if error else parsed.topic, **tokens)
+        return TopicResult(topic=None if error else parsed.topic, error=error, **tokens)
+
+
+def _log_topic(model: str, started: float, attempts: int, **fields) -> None:  # noqa: ANN003
+    level = logging.WARNING if fields.get("error") else logging.INFO
+    log.log(level, "llm topic", extra={"fields": {"event": "llm_topic", "model": model, "attempts": attempts,
+                                                  "latency_ms": round((time.monotonic() - started) * 1000),
+                                                  **fields}})
+
+
+def make_topic_classifier(settings: Settings) -> TopicClassifier:
+    return AnthropicTopicClassifier(settings)

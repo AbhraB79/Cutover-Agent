@@ -10,6 +10,9 @@ Roles:
 - Workstream Lead  tasks of one stream
 - Cutover Manager  everything
 - Leadership       everything (read-only like every role here)
+
+Auto summary tasks (Phase 12: completed by code from their children) are visible to the
+Cutover Manager and Leadership only.
 """
 
 from __future__ import annotations
@@ -99,4 +102,9 @@ def visible_task_ids(s: Session, p: Principal) -> set[str]:
         q = q.where(func.lower(func.trim(Task.stream)) == (p.stream or "").strip().lower())
     elif not p.sees_everything:  # pragma: no cover - every Role is handled above
         return set()
-    return set(s.scalars(q))
+    ids = set(s.scalars(q))
+    if not p.sees_everything:
+        from cutover.engine.summary import auto_summary_ids  # local: summary imports db only, but keep access lean
+
+        ids -= auto_summary_ids(s)
+    return ids

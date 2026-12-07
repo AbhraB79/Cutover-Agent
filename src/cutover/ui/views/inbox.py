@@ -31,7 +31,7 @@ from cutover.adapters.mail_factory import make_mail_provider
 from cutover.adapters.mail_mock import simulate_reply
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
-from cutover.adapters.plan_excel import ExcelPlanSource
+from cutover.adapters.plan_excel import make_plan_source
 from cutover.db import Interpretation, Message, Notification, Person, Task, current_cycle_id
 from cutover.engine import handlers
 from cutover.engine.notifier import RESENDABLE, resend_notification, run_now
@@ -95,7 +95,7 @@ if WRITE:
     if st.button("Process replies now", key="run_replies"):
         try:
             rr = handlers.run_now(engine, make_mail_provider(settings, engine, clock), make_llm_client(settings),
-                                  settings, clock, ExcelPlanSource(settings.plan_path), actor=ACTOR)
+                                  settings, clock, make_plan_source(settings), actor=ACTOR)
         except ValueError as exc:
             _flash("warning", f"Replies not processed: {exc}")
         if rr.paused:

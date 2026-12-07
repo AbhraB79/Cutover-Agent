@@ -32,7 +32,7 @@ from cutover.adapters.llm import LLMClient, make_llm_client
 from cutover.adapters.mail_base import MailProvider
 from cutover.adapters.mail_factory import make_mail_provider
 from cutover.adapters.plan_base import PlanSource
-from cutover.adapters.plan_excel import ExcelPlanSource
+from cutover.adapters.plan_excel import make_plan_source
 from cutover.agent.lease import LEASE_FACTOR, acquire, current_holder, new_holder_id, release
 from cutover.clock import Clock, SimulatedClock
 from cutover.config import Settings, get_settings
@@ -53,6 +53,7 @@ from cutover.engine.forecast_alert import check_forecast
 from cutover.engine.handlers import process_replies
 from cutover.engine.overdue_chat import process_overdue_chats
 from cutover.engine.plan_watch import check_plan_file
+from cutover.engine.summary import run_summaries
 from cutover.engine.notifier import notify_ready
 from cutover.engine.test_lab import HANDLERS as CONTROL_HANDLERS
 from cutover.logging_setup import setup_logging
@@ -98,6 +99,9 @@ def tick(
     if mailer is not None and llm is not None:
         steps.append(("replies", lambda: _log_replies(process_replies(engine, mailer, llm, settings, clock,
                                                                       plan_source))))
+    # Phase 12: Auto summary tasks complete (or go on hold) before follow-ups and ready emails,
+    # so a released successor is emailed in this same tick and a done group is never chased.
+    steps.append(("summaries", lambda: _log_summaries(run_summaries(engine, clock, plan_source))))
     if mailer is not None:
         steps.append(("followups", lambda: _log_followups(process_followups(engine, mailer, settings, clock))))
     if chat is not None:
@@ -148,6 +152,12 @@ def run_step(engine: Engine, clock: Clock, name: str, step: Callable[[], None]) 
     except Exception:  # noqa: BLE001
         log.error("step recovery not recorded", extra={"fields": {"event": "step_recovery_unrecorded", "step": name}})
     return True
+
+
+def _log_summaries(actions) -> None:  # noqa: ANN001
+    if actions:
+        log.info("summaries", extra={"fields": {"event": "summaries",
+                                                "changed": [(a.task_id, a.kind) for a in actions]}})
 
 
 def _log_requests(ids: list[int]) -> None:
@@ -201,7 +211,7 @@ def run() -> None:
     mailer = make_mail_provider(settings, engine, clock)
     chat = make_chat_provider(settings, engine, clock)
     llm = make_llm_client(settings)
-    plan_source = ExcelPlanSource(settings.plan_path)
+    plan_source = make_plan_source(settings)
     if not settings.anthropic_api_key.get_secret_value():
         log.warning("no ANTHROPIC_API_KEY", extra={"fields": {
             "event": "llm_not_configured",

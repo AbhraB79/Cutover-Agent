@@ -95,6 +95,9 @@ class Task(Base):
     quarantined: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     quarantine_reason: Mapped[str | None] = mapped_column(Text)
     removed: Mapped[bool] = mapped_column(Boolean, default=False)  # gone from the latest plan
+    # Phase 12 summary tasks (plan-owned): parent Task ID (None = top level) and Auto | Manual
+    parent_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    completion_mode: Mapped[str] = mapped_column(String(10), default="Manual", server_default="Manual")
     # runtime (DB-owned after creation)
     status: Mapped[str] = mapped_column(String(50), default="Not Started", index=True)
     percent_complete: Mapped[float | None] = mapped_column(Float)
@@ -106,6 +109,8 @@ class Task(Base):
     # follow-up episode (a Cutover Manager status override starts a new one).
     ready_notified_sim_utc: Mapped[datetime | None] = mapped_column(DateTime)
     followup_episode: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Phase 12: set when system:auto-complete completed this summary task (cleared by any other change)
+    auto_completed_sim_utc: Mapped[datetime | None] = mapped_column(DateTime)
     created_utc: Mapped[datetime] = mapped_column(DateTime)
     updated_utc: Mapped[datetime] = mapped_column(DateTime)
 

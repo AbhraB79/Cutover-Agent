@@ -32,6 +32,12 @@ Method (critical-path method, calendar time, unlimited resources):
    predecessor(s) whose forecast finish set the successor's start. Started tasks end
    the walk (nothing upstream can delay them any more).
 
+5. Auto summary tasks (Phase 12) have no work of their own, so nothing is counted twice:
+       span = earliest child start .. latest child finish (a planned date given in the plan
+       is kept as its baseline); Completed = its actual end. It is ordered after its children,
+       is never overdue or "at risk" itself, and the driving path passes through it to the
+       child that sets its finish. If a child cannot be forecast, neither can the summary.
+
 WHY "cannot forecast" instead of a guess (golden rule 2): a task with no duration, a
 quarantined task (unknown predecessor / cycle), an unknown status, or a root task with
 no planned start and no CUTOVER_START gets a reason, and so does everything downstream
@@ -71,6 +77,9 @@ class ForecastInput:
     quarantined: bool = False
     quarantine_reason: str | None = None
     sheet_row: int = 0
+    auto_summary: bool = False  # Phase 12: span of its children, no duration of its own
+    children: tuple[str, ...] = ()
+    extra_delay_min: int = 0  # Phase 12 what-if only: this open task finishes that much later
 
 
 @dataclass(frozen=True)
@@ -144,7 +153,7 @@ def _order(tasks: dict[str, ForecastInput]) -> tuple[list[str], set[str]]:
     indeg = {tid: 0 for tid in tasks}
     succs: dict[str, list[str]] = {tid: [] for tid in tasks}
     for tid, t in tasks.items():
-        for p in set(t.predecessors):
+        for p in set(_upstream(t)):
             if p in tasks:
                 indeg[tid] += 1
                 succs[p].append(tid)
@@ -162,6 +171,11 @@ def _order(tasks: dict[str, ForecastInput]) -> tuple[list[str], set[str]]:
     return order, set(tasks) - set(order)
 
 
+def _upstream(t: ForecastInput) -> tuple[str, ...]:
+    """What must be computed before t: its predecessors, and for an Auto summary its children."""
+    return t.predecessors + t.children if t.auto_summary else t.predecessors
+
+
 def _own_reason(t: ForecastInput, known: set[str]) -> str | None:
     if t.quarantined:
         return f"quarantined: {t.quarantine_reason or 'plan problem'}"
@@ -170,6 +184,8 @@ def _own_reason(t: ForecastInput, known: set[str]) -> str | None:
     missing = [p for p in t.predecessors if p not in known]
     if missing:
         return f"unknown predecessor {', '.join(missing)}"
+    if t.auto_summary:
+        return None if t.children else "Auto summary task without children"
     if t.duration_min is None and not (t.planned_start and t.planned_end):
         return "no duration in the plan"
     return None
@@ -187,6 +203,21 @@ def _baseline(w: _Work, preds: list[_Work], cutover_start: datetime | None) -> N
     w.b_start = max(starts)
     w.b_end = t.planned_end if t.planned_end is not None else w.b_start + w.duration
     w.derived = t.planned_start is None or t.planned_end is None
+
+
+def _summary(w: _Work, kids: list[_Work], now: datetime) -> None:
+    """Auto summary task: baseline and forecast are the span of its children (no own duration)."""
+    t = w.t
+    w.b_start = t.planned_start or min(k.b_start for k in kids)
+    w.b_end = t.planned_end or max(k.b_end for k in kids)
+    w.derived = t.planned_start is None or t.planned_end is None
+    w.f_start = min(k.f_start for k in kids)
+    if canonical(t.status) == COMPLETED:
+        w.f_end = t.actual_end or max(k.f_end for k in kids)
+    else:
+        w.f_end = max(k.f_end for k in kids)
+        w.lower = any(k.lower for k in kids if k.f_end == w.f_end)
+    w.started = False  # the driving-path walk always continues into the driving child
 
 
 def _forecast(w: _Work, preds: list[_Work], now: datetime, min_remaining: timedelta) -> None:
@@ -223,6 +254,9 @@ def _forecast(w: _Work, preds: list[_Work], now: datetime, min_remaining: timede
         starts = [now] + ([w.anchor] if w.anchor else []) + [p.f_end for p in preds]
         w.f_start = max(starts)
         w.f_end = w.f_start + w.duration
+    if t.extra_delay_min and status != COMPLETED:  # what-if: an in-memory copy, never the DB
+        w.f_end += timedelta(minutes=t.extra_delay_min)
+        w.notes.append(f"what-if: +{t.extra_delay_min} min")
     if any(p.lower for p in preds) and status not in (COMPLETED,):
         if not w.lower:
             w.notes.append("upstream is a lower bound")
@@ -244,6 +278,9 @@ def _driving_path(works: dict[str, _Work], order: list[str]) -> tuple[set[str], 
             continue
         on.add(tid)
         w = works[tid]
+        if w.t.auto_summary:
+            stack.extend(c for c in w.t.children if works[c].f_end == w.f_end)
+            continue
         if w.started:
             continue
         for p in w.t.predecessors:
@@ -252,8 +289,13 @@ def _driving_path(works: dict[str, _Work], order: list[str]) -> tuple[set[str], 
                 stack.append(p)
     # one readable chain: from the first end task (plan order) back through the latest driver
     chain: list[str] = []
-    cur: _Work | None = min(ends, key=lambda w: (w.t.sheet_row, w.t.task_id))
+    real_ends = [w for w in ends if not w.t.auto_summary] or ends
+    cur: _Work | None = min(real_ends, key=lambda w: (w.t.sheet_row, w.t.task_id))
     while cur is not None:
+        if cur.t.auto_summary:  # pass through to the child that sets its finish; not listed itself
+            drivers = [works[c] for c in cur.t.children if works[c].f_end == cur.f_end]
+            cur = min(drivers, key=lambda w: (w.t.sheet_row, w.t.task_id)) if drivers else None
+            continue
         chain.append(cur.t.task_id)
         if cur.started:
             break
@@ -283,12 +325,15 @@ def forecast(
         w = works[tid]
         w.reason = _own_reason(w.t, known)
         if w.reason is None:
-            bad = [p for p in w.t.predecessors if works[p].reason is not None]
+            bad = [p for p in _upstream(w.t) if works[p].reason is not None]
             if bad:
                 w.reason = f"upstream cannot be forecast ({', '.join(bad)})"
         if w.reason is not None:
             continue
         t = w.t
+        if t.auto_summary:
+            _summary(w, [works[c] for c in t.children], now)
+            continue
         w.duration = (timedelta(minutes=t.duration_min) if t.duration_min is not None
                       else t.planned_end - t.planned_start)
         preds = [works[p] for p in t.predecessors]
@@ -306,9 +351,10 @@ def forecast(
             continue
         status = canonical(t.status)
         slip = _minutes(w.f_end - w.b_end)
-        overdue = status != COMPLETED and now > w.b_end
+        overdue = status != COMPLETED and now > w.b_end and not t.auto_summary
         critical = t.critical_flag or tid in on_path
-        at_risk = (status != COMPLETED and slip >= slip_threshold_min) or (critical and overdue)
+        at_risk = not t.auto_summary and ((status != COMPLETED and slip >= slip_threshold_min)
+                                          or (critical and overdue))
         out[tid] = TaskForecast(
             tid, t.name, t.status, baseline_start=w.b_start, baseline_end=w.b_end, baseline_derived=w.derived,
             forecast_start=w.f_start, forecast_end=w.f_end, lower_bound=w.lower, slip_min=slip, overdue=overdue,

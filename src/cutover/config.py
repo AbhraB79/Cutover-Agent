@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     # true: any unknown predecessor / cycle / duplicate Task ID fails the whole import;
     # false: affected tasks (and their dependents) are quarantined, the rest imports
     import_strict: bool = False
+    # Phase 12 summary tasks: optional plan columns, matched by header name (case/space-insensitive)
+    plan_parent_column: str = Field("Parent Task ID", min_length=1)
+    plan_completion_mode_column: str = Field("Completion Mode", min_length=1)
     poll_interval_seconds: int = Field(30, gt=0)
     no_response_minutes: int = Field(20, gt=0)
     reminder_interval_min: int = Field(30, gt=0)

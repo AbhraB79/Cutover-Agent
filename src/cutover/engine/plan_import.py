@@ -16,6 +16,12 @@ Row classification (Task ID is the key):
 Dependency problems (unknown predecessor, cycle, duplicate Task ID) QUARANTINE the
 affected task and everything depending on it, so they can never become ready, and
 the rest imports. With strict=True (IMPORT_STRICT) they fail the whole import.
+
+Phase 12 summary tasks (optional columns "Parent Task ID" / "Completion Mode"): a task is a
+summary task when another row names it as its parent. Hierarchy problems (unknown parent, a
+task naming itself, a parent loop) quarantine the tasks involved, exactly like dependency
+problems. An Auto summary task has no duration of its own; missing planned dates are derived
+from its children. A plan without these columns imports exactly as before.
 """
 
 from __future__ import annotations
@@ -31,6 +37,11 @@ from cutover.adapters.plan_base import KEY_TO_HEADER, PersonRow, PlanData, RawRo
 from cutover.engine.access import Role
 
 DEFAULT_STATUS = "Not Started"
+AUTO, MANUAL = "Auto", "Manual"  # Completion Mode values (blank = Manual)
+# Phase 12 report codes about summary tasks (shown together in the Plan page / Test lab report)
+SUMMARY_CODES = frozenset({
+    "unknown_parent", "parent_self", "parent_cycle", "parent_case_mismatch", "bad_completion_mode",
+    "auto_without_children", "summary_manual", "summary_predecessors_not_inherited", "summary_duration_ignored"})
 _TASK_DATA_KEYS = ("system", "phase", "predecessors")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _DURATION_RE = re.compile(
@@ -84,6 +95,11 @@ class ImportReport:
         return cls(**d)
 
 
+def summary_items(report: ImportReport) -> list[ReportItem]:
+    """Errors first, then warnings, about Parent Task ID / Completion Mode (Phase 12)."""
+    return [i for i in report.errors + report.warnings if i.code in SUMMARY_CODES]
+
+
 def _item(level: str, code: str, message: str, row: RawRow | None, task_id: str | None) -> ReportItem:
     return ReportItem(
         level=level,
@@ -123,6 +139,9 @@ class ParsedTask:
     critical: bool = False
     quarantined: bool = False
     quarantine_reason: str | None = None
+    parent_id: str | None = None  # Phase 12: resolved parent Task ID (None = top level or bad link)
+    completion_mode: str = MANUAL  # Auto | Manual
+    end_derived: bool = False  # planned end = start + duration (no End Date cell)
 
 
 @dataclass
@@ -286,6 +305,17 @@ def parse_percent(value: Any) -> float | None:
     return pct
 
 
+def parse_completion_mode(value: Any) -> str:
+    """'Auto' / 'Manual' / blank (= Manual). Anything else is refused, never guessed as Auto."""
+    s = _text(value)
+    if s is None:
+        return MANUAL
+    for mode in (AUTO, MANUAL):
+        if s.casefold() == mode.casefold():
+            return mode
+    raise ValueError(f"Completion Mode {s!r} is not Auto or Manual")
+
+
 def parse_critical(value: Any) -> bool:
     """Critical (Y/N): blank = N. Anything unclear is refused, not guessed."""
     if value is None or (isinstance(value, str) and not value.strip()):
@@ -346,11 +376,16 @@ def build_plan(data: PlanData, *, tz: ZoneInfo, day_hours: float, strict: bool) 
     _warn_duplicate_names(tasks, report)
     deps, unknown_seeds = _link_dependencies(tasks, report)
     cycle_seeds = _detect_cycles(tasks, deps, report)
+    hier_seeds = _link_hierarchy(tasks, report)
 
     seeds = _merge_reasons(dup_seeds, unknown_seeds, cycle_seeds)
     if strict and seeds:
         return _fail(report, f"IMPORT_STRICT is on and {len(seeds)} task(s) have dependency problems "
                              "(unknown predecessor, cycle or duplicate Task ID); nothing imported")
+    if strict and hier_seeds:
+        return _fail(report, f"IMPORT_STRICT is on and {len(hier_seeds)} task(s) have parent problems "
+                             "(unknown Parent Task ID, a task naming itself or a parent loop); nothing imported")
+    seeds = _merge_reasons(seeds, hier_seeds)
 
     _quarantine(tasks, deps, seeds, report)
 
@@ -488,8 +523,10 @@ def _parse_task(
     end = _read_dt(row, "end_date", "end_time", "end", tz, warn, task_id)
     if start is None and not _text(row.get("start_date")):
         warn("missing_planned_start", f"{task_id} has no planned start")
+    end_derived = False
     if end is None and start is not None and duration is not None:
         end = start + timedelta(minutes=duration)
+        end_derived = True
     if start and end and end < start:
         warn("end_before_start", f"{task_id}: planned end {end:%Y-%m-%d %H:%M} is before start {start:%Y-%m-%d %H:%M}")
 
@@ -524,6 +561,12 @@ def _parse_task(
     except ValueError as exc:
         warn("bad_critical", f"{task_id}: {exc}; treated as N")
 
+    mode = MANUAL
+    try:
+        mode = parse_completion_mode(row.get("completion_mode"))
+    except ValueError as exc:
+        warn("bad_completion_mode", f"{task_id}: {exc}; treated as Manual")
+
     if row.merged:
         warn("merged_cells", f"{task_id} uses merged cells across rows; values read from the top row")
 
@@ -551,6 +594,9 @@ def _parse_task(
         team=_text(row.get("team")),
         plan=_text(row.get("plan")),
         critical=critical,
+        parent_id=_text(row.get("parent_id")),
+        completion_mode=mode,
+        end_derived=end_derived,
     )
 
 
@@ -698,6 +744,108 @@ def _detect_cycles(tasks: list[ParsedTask], deps: list[tuple[str, str]], report:
         for m in members:
             seeds[m] = f"dependency cycle ({loop})"
     return seeds
+
+
+def _link_hierarchy(tasks: list[ParsedTask], report: ImportReport) -> dict[str, str]:
+    """Resolve Parent Task ID links (Phase 12). Returns quarantine seeds {task_id: reason}.
+
+    WHY quarantine: a wrong parent link means the planner's grouping is unclear, and an Auto
+    summary task would complete on the wrong evidence. No action on ambiguity (golden rule 2).
+    Bad links are cleared (parent_id=None) so no code ever follows them.
+    """
+    by_id = {t.task_id: t for t in tasks}
+    by_fold = {t.task_id.casefold(): t.task_id for t in tasks}
+    seeds: dict[str, str] = {}
+
+    def err(code: str, t: ParsedTask, msg: str) -> None:
+        report.errors.append(ReportItem("error", code, msg, t.sheet_row, t.row_no, t.task_id))
+
+    for t in tasks:
+        raw = t.parent_id
+        if raw is None:
+            continue
+        if raw.casefold() == t.task_id.casefold():
+            err("parent_self", t, f"{t.task_id} names itself as its Parent Task ID")
+            seeds[t.task_id], t.parent_id = "names itself as its parent", None
+        elif raw in by_id:
+            continue
+        elif raw.casefold() in by_fold:
+            t.parent_id = by_fold[raw.casefold()]
+            report.warnings.append(ReportItem("warning", "parent_case_mismatch",
+                f"{t.task_id}: Parent Task ID '{raw}' matched '{t.parent_id}' ignoring case",
+                t.sheet_row, t.row_no, t.task_id))
+        else:
+            err("unknown_parent", t, f"{t.task_id}: unknown Parent Task ID '{raw}'")
+            seeds[t.task_id], t.parent_id = f"unknown Parent Task ID '{raw}'", None
+
+    graph = {t.task_id: [t.parent_id] if t.parent_id else [] for t in tasks}
+    for members in find_cycle_members(graph):
+        loop = " -> ".join(members)
+        first = by_id[members[0]]
+        err("parent_cycle", first, f"Parent Task ID loop between: {loop}")
+        for m in members:
+            seeds[m] = _merge_reasons(seeds, {m: f"parent loop ({loop})"})[m]
+            by_id[m].parent_id = None
+
+    children: dict[str, list[ParsedTask]] = defaultdict(list)
+    for t in tasks:
+        if t.parent_id:
+            children[t.parent_id].append(t)
+    for t in tasks:
+        kids = children.get(t.task_id, [])
+        if t.completion_mode == AUTO and not kids:
+            _twarn(report, "auto_without_children", t, f"{t.task_id}: Completion Mode is Auto but no task names it as "
+                   "its parent; it is handled as an ordinary (Manual) task")
+        elif kids and t.completion_mode == MANUAL:
+            _twarn(report, "summary_manual", t, f"{t.task_id} groups {len(kids)} task(s) with Completion Mode Manual "
+                   "(info): it is an ordinary task that a person completes")
+    for t in _bottom_up(tasks, children):
+        if t.completion_mode == AUTO and children.get(t.task_id):
+            _shape_auto_summary(t, children[t.task_id], report)
+    return seeds
+
+
+def _bottom_up(tasks: list[ParsedTask], children: dict[str, list[ParsedTask]]) -> list[ParsedTask]:
+    """Tasks ordered so every child comes before its parent (nested summaries derive inner first)."""
+    out: list[ParsedTask] = []
+    done: set[str] = set()
+    for root in tasks:
+        stack = [(root, False)]
+        while stack:
+            t, expanded = stack.pop()
+            if t.task_id in done:
+                continue
+            if expanded:
+                done.add(t.task_id)
+                out.append(t)
+                continue
+            stack.append((t, True))
+            stack.extend((c, False) for c in reversed(children.get(t.task_id, [])) if c.task_id not in done)
+    return out
+
+
+def _shape_auto_summary(t: ParsedTask, kids: list[ParsedTask], report: ImportReport) -> None:
+    """An Auto summary task has no work of its own: drop its duration, derive missing dates."""
+    if t.predecessors:
+        _twarn(report, "summary_predecessors_not_inherited", t,
+               f"{t.task_id}: predecessors of an Auto summary task are NOT inherited by its children; "
+               "put them on the child rows if the children must wait")
+    if t.duration_minutes is not None:
+        _twarn(report, "summary_duration_ignored", t, f"{t.task_id}: Duration of an Auto summary task is ignored "
+               "(its span comes from its children)")
+        t.duration_minutes = None
+        if t.end_derived:
+            t.planned_end, t.end_derived = None, False
+    if t.planned_start is None and all(k.planned_start for k in kids):
+        t.planned_start = min(k.planned_start for k in kids)
+        report.warnings[:] = [w for w in report.warnings
+                              if not (w.code == "missing_planned_start" and w.task_id == t.task_id)]
+    if t.planned_end is None and all(k.planned_end for k in kids):
+        t.planned_end = max(k.planned_end for k in kids)
+
+
+def _twarn(report: ImportReport, code: str, t: ParsedTask, message: str) -> None:
+    report.warnings.append(ReportItem("warning", code, message, t.sheet_row, t.row_no, t.task_id))
 
 
 def _merge_reasons(*sources: dict[str, str]) -> dict[str, str]:

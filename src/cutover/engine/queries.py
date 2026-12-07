@@ -88,6 +88,10 @@ class TaskRow:
     at_risk: bool = False
     cannot_forecast: str | None = None
     forecast_note: str = ""
+    # Phase 12: Auto summary task (completed by code; excluded from every KPI count) and child progress
+    auto_summary: bool = False
+    children_done: int = 0
+    children_total: int = 0
 
 
 @dataclass(frozen=True)
@@ -221,6 +225,10 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
     reasons = _status_reasons(s, visible)
     tasks = {t.task_id: t for t in s.scalars(select(Task).where(Task.task_id.in_(visible)))}
     fc = compute_forecast(s, now, settings)
+    kids: dict[str, list[str]] = {}
+    for tid, parent in s.execute(select(Task.task_id, Task.parent_id).where(Task.removed.is_(False),
+                                                                           Task.parent_id.is_not(None))):
+        kids.setdefault(parent, []).append(tid)
 
     snap = Snapshot(now=now, paused=paused, principal=principal,
                     forecast=_forecast_view(fc, visible, s, principal, settings))
@@ -251,14 +259,24 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
             planned_end_derived=derived, forecast_end=tf.forecast_end if tf else None,
             forecast_lower_bound=bool(tf and tf.lower_bound), slip_min=tf.slip_min if tf else None,
             on_critical_path=bool(tf and tf.on_critical_path), at_risk=bool(tf and tf.at_risk),
-            cannot_forecast=tf.cannot_forecast if tf else None, forecast_note=tf.note if tf else ""))
+            cannot_forecast=tf.cannot_forecast if tf else None, forecast_note=tf.note if tf else "",
+            auto_summary=v.auto_summary,
+            children_done=sum(canonical(views[c].status) == COMPLETED for c in kids.get(tid, []) if c in views),
+            children_total=sum(c in views for c in kids.get(tid, []))))
     return snap
 
 
 # --- aggregations (pure: used by the dashboard and the progress_summary tool) ----------
 
 
+def work_rows(rows: list[TaskRow]) -> list[TaskRow]:
+    """Rows that are real work. Auto summary tasks are left out of every count (Phase 12):
+    they only mirror their children, so counting them would count the same work twice."""
+    return [r for r in rows if not r.auto_summary]
+
+
 def kpis(rows: list[TaskRow]) -> dict[str, int | float]:
+    rows = work_rows(rows)
     groups = Counter(r.group for r in rows)
     total = len(rows)
     return {
@@ -276,6 +294,7 @@ def progress_by(rows: list[TaskRow], dim: str) -> list[dict]:
     """One dict per phase/stream: counts per status group, total and % complete. Plan order."""
     if dim not in ("phase", "stream"):
         raise ValueError("dim must be 'phase' or 'stream'")
+    rows = work_rows(rows)
     order: list[str] = []
     counts: dict[str, Counter] = {}
     for r in rows:
@@ -295,12 +314,14 @@ def progress_by(rows: list[TaskRow], dim: str) -> list[dict]:
 
 def forecast_kpis(rows: list[TaskRow]) -> dict[str, int]:
     """Counts over the viewer's rows: at risk, on the critical path, cannot be forecast."""
+    rows = work_rows(rows)
     return {"at_risk": sum(r.at_risk for r in rows), "on_critical_path": sum(r.on_critical_path for r in rows),
             "cannot_forecast": sum(r.cannot_forecast is not None for r in rows)}
 
 
 def completion_curve(rows: list[TaskRow]) -> dict[str, list[tuple[datetime, int]]]:
     """Cumulative completed tasks over time: planned (by planned end) vs actual (by actual end)."""
+    rows = work_rows(rows)
     planned = sorted(r.planned_end for r in rows if r.planned_end)
     actual = sorted(r.actual_end for r in rows if r.actual_end and r.group == "completed")
     return {"planned": [(t, i + 1) for i, t in enumerate(planned)],
@@ -387,6 +408,12 @@ def last_notifications(s: Session, task_ids: set[str] | list[str]) -> dict[str, 
     return {tid: (sim.replace(tzinfo=UTC), bool(dry)) for tid, sim, dry in rows}
 
 
+def summary_label(r: TaskRow) -> str:
+    """'Summary (auto) · 12/19 done', plus the status once it is not simply Not Started."""
+    label = f"Summary (auto) · {r.children_done}/{r.children_total} done"
+    return label if canonical(r.status) == NOT_STARTED else f"{label} · {r.status}"
+
+
 def task_table(rows: list[TaskRow], last: dict[str, tuple[datetime, bool]], tz: tzinfo, *,
                statuses: list[str] | None = None, streams: list[str] | None = None) -> list[dict]:
     """One display row per task (rows are already scoped to the viewer). Empty filter = all."""
@@ -402,7 +429,7 @@ def task_table(rows: list[TaskRow], last: dict[str, tuple[datetime, bool]], tz: 
         sent = last.get(r.task_id)
         out.append({
             "Task ID": r.task_id, "Name": r.name, "Stream": r.stream or "", "Assignee": r.primary_email or "",
-            "Status": r.status, "Planned start": fmt(r.planned_start),
+            "Status": summary_label(r) if r.auto_summary else r.status, "Planned start": fmt(r.planned_start),
             "Planned end": fmt(r.planned_end) + (" (derived)" if r.planned_end and r.planned_end_derived else ""),
             "Last notification": (fmt(sent[0]) + (" (dry run)" if sent[1] else "")) if sent else "-",
             "Next follow-up": f"{r.next_followup} at {fmt(r.next_followup_at)}" if r.next_followup_at else "-",

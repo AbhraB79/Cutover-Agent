@@ -22,6 +22,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from cutover.adapters.plan_base import (
     COLUMN_MAP,
+    DEFAULT_SUMMARY_HEADERS,
     HEADER_LOOKUP,
     KEY_TO_HEADER,
     REQUIRED_KEYS,
@@ -49,8 +50,11 @@ def _clean(value: Any) -> Any:
 
 
 class ExcelPlanSource(PlanSource):
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, summary_headers: Mapping[str, str] | None = None) -> None:
+        """summary_headers: canonical key ('parent_id' / 'completion_mode') -> header text in the sheet.
+        Default: DEFAULT_SUMMARY_HEADERS. Production code builds it from settings (make_plan_source)."""
         self.path = Path(path)
+        self.summary_headers = dict(summary_headers or DEFAULT_SUMMARY_HEADERS)
 
     # --- reading ----------------------------------------------------------------
 
@@ -59,7 +63,8 @@ class ExcelPlanSource(PlanSource):
         wb = openpyxl.load_workbook(self.path, data_only=True)
         try:
             data = PlanData(source=self.path.name)
-            located = _locate_task_sheet(wb)
+            extra = {normalise_header(h): k for k, h in self.summary_headers.items()}
+            located = _locate_task_sheet(wb, extra)
             if located is None:
                 data.missing_required = [KEY_TO_HEADER[k] for k in REQUIRED_KEYS]
                 data.notes.append("No sheet with a 'Task ID' header row was found")
@@ -216,6 +221,12 @@ class ExcelPlanSource(PlanSource):
             raise
 
 
+def make_plan_source(settings, path: str | Path | None = None) -> ExcelPlanSource:  # noqa: ANN001 - Settings
+    """The Excel plan source with the summary-column header names from settings (Phase 12)."""
+    return ExcelPlanSource(path or settings.plan_path, {"parent_id": settings.plan_parent_column,
+                                                        "completion_mode": settings.plan_completion_mode_column})
+
+
 # --- helpers --------------------------------------------------------------------
 
 _DATE_PAIRS = (("start_date", "start_time"), ("end_date", "end_time"))
@@ -270,11 +281,15 @@ def _find_sheet(wb: Workbook, names: set[str]) -> Worksheet | None:
     return None
 
 
-def _locate_task_sheet(wb: Workbook) -> tuple[Worksheet, int, dict[str, int]] | None:
+def _locate_task_sheet(wb: Workbook, extra: Mapping[str, str] | None = None,
+                       ) -> tuple[Worksheet, int, dict[str, int]] | None:
     """First sheet (not People/SupportTeams) with a 'Task ID' header in its top rows.
 
+    extra: more normalised header -> key pairs (the optional Phase 12 summary columns; only
+    the reader passes them, write-back never touches those columns).
     Returns (sheet, header_row, canonical key -> 1-based column index).
     """
+    lookup = {**(extra or {}), **HEADER_LOOKUP}  # a standard column name always wins
     skip = PEOPLE_SHEETS | SUPPORT_SHEETS
     for ws in wb.worksheets:
         if normalise_header(ws.title) in skip:
@@ -282,7 +297,7 @@ def _locate_task_sheet(wb: Workbook) -> tuple[Worksheet, int, dict[str, int]] | 
         for row_idx, cells in enumerate(ws.iter_rows(max_row=HEADER_SCAN_ROWS, values_only=True), start=1):
             cols: dict[str, int] = {}
             for col_idx, cell in enumerate(cells, start=1):
-                key = HEADER_LOOKUP.get(normalise_header(cell))
+                key = lookup.get(normalise_header(cell))
                 if key and key not in cols:
                     cols[key] = col_idx
             if "task_id" in cols:

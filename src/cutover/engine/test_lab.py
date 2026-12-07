@@ -23,7 +23,7 @@ from pathlib import Path
 from sqlalchemy import Engine, delete, func, select, update
 from sqlalchemy.orm import Session
 
-from cutover.adapters.plan_excel import ExcelPlanSource
+from cutover.adapters.plan_excel import ExcelPlanSource, make_plan_source
 from cutover.clock import CLOCK_OFFSET_KEY, Clock
 from cutover.config import Settings
 from cutover.db import (
@@ -120,7 +120,8 @@ def start_new_cycle(s: Session, *, actor: str, sim_utc: datetime, label: str | N
         task.comments = strip_agent_notes(task.comments)
     tasks_reset = s.execute(update(Task).values(
         status=NOT_STARTED, percent_complete=0.0, actual_start_utc=None, actual_end_utc=None,
-        ready_notified_sim_utc=None, followup_episode=0, updated_utc=now)).rowcount or 0
+        ready_notified_sim_utc=None, followup_episode=0, auto_completed_sim_utc=None,
+        updated_utc=now)).rowcount or 0
 
     set_state(s, CLOCK_OFFSET_KEY, "0")
     s.execute(delete(AppState).where(AppState.key == FORECAST_ALERT_KEY))
@@ -264,7 +265,7 @@ def validate_upload(name: str | None, data: bytes, settings: Settings) -> Import
     with tempfile.TemporaryDirectory(prefix="cutover-upload-") as d:
         path = Path(d) / "upload.xlsx"
         path.write_bytes(data)
-        return validate_plan(ExcelPlanSource(path), settings)
+        return validate_plan(make_plan_source(settings, path), settings)
 
 
 def reload_plan(engine: Engine, settings: Settings, clock: Clock, *, actor: str, statuses: str,
@@ -310,7 +311,7 @@ def reload_plan(engine: Engine, settings: Settings, clock: Clock, *, actor: str,
                                f"({safe_error(exc)})") from None
         result.update(upload=name, plan_backup=backup_path.name)
 
-    report = run_import(engine, ExcelPlanSource(plan), settings, clock, actor=actor)
+    report = run_import(engine, make_plan_source(settings, plan), settings, clock, actor=actor)
     if not report.ok:
         if backup_path is not None:  # validated, yet failed: put the previous plan back
             _atomic_write(plan, backup_path.read_bytes())
@@ -459,7 +460,7 @@ def _shift_planned_dates(engine: Engine, settings: Settings, clock: Clock, targe
         res = ExcelPlanSource(plan).shift_dates(pv.delta, settings.tz)
     except Exception as exc:  # noqa: BLE001 - the save is atomic: the plan is unchanged
         raise ReloadFailed(f"nothing changed: the planned dates could not be shifted ({safe_error(exc)})") from None
-    report = run_import(engine, ExcelPlanSource(plan), settings, clock, actor=actor)
+    report = run_import(engine, make_plan_source(settings, plan), settings, clock, actor=actor)
     if not report.ok:
         _atomic_write(plan, backup_path.read_bytes())
         remember_own_write(engine, plan)

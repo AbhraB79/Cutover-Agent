@@ -60,6 +60,7 @@ from cutover.engine.status import (
     READY_NOTIFIED,
     canonical,
 )
+from cutover.engine.summary import apply_summaries, auto_summary_ids, sync_summaries
 
 log = logging.getLogger("cutover.handlers")
 AGENT = "agent"
@@ -101,6 +102,7 @@ class TaskSnap:
     primary_email: str | None
     backup_email: str | None
     backup_already_asked: bool = False  # a backup email for this task was already sent / queued
+    auto_summary: bool = False  # Phase 12: completed by code from its children, never by a reply
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,14 @@ def decide(msg: ReplyIn, task: TaskSnap | None, settings: Settings,
         why = (f"unknown task ID {msg.tag_task_id} in the subject" if msg.tag_task_id
                else "no [CUT:<ID>] tag in the subject (or more than one task tagged)")
         return Decision(Action.ESCALATE_UNMATCHED, why)
+
+    # 3b. An Auto summary task completes from its children only (Phase 12): a reply about it
+    # changes nothing; the Cutover Manager is told (no action on ambiguity, rule 2).
+    if task.auto_summary:
+        if is_manager:
+            return Decision(Action.NO_ACTION, f"{task.task_id} is an Auto summary task; use a status override to act")
+        return Decision(Action.ESCALATE_UNMATCHED, f"{task.task_id} is an Auto summary task: it completes "
+                                                   "automatically from its children; the reply changed nothing")
 
     # 4. Only the task's primary or backup assignee may report on it.
     if not is_assignee:
@@ -297,7 +307,7 @@ def _snapshot(s: Session, msg: Message) -> tuple[ReplyIn, TaskSnap | None]:
         Notification.state.in_(("sent", "reserved", "dry_run"))).limit(1)) is not None
     return reply, TaskSnap(task_id=task.task_id, name=task.name, status=task.status,
                            primary_email=task.primary_email, backup_email=task.backup_email,
-                           backup_already_asked=asked)
+                           backup_already_asked=asked, auto_summary=task.task_id in auto_summary_ids(s))
 
 
 def _process_one(engine: Engine, mailer: MailProvider, llm: LLMClient, settings: Settings, clock: Clock,
@@ -327,6 +337,7 @@ def _process_one(engine: Engine, mailer: MailProvider, llm: LLMClient, settings:
                                     "being processed; nothing done", decision.result, decision.evidence_ok)
             interp = _interpretation(s, msg, snap, decision, sim)
             _apply(s, task, interp, decision, sim, clock, settings)
+            summaries = apply_summaries(s, clock) if decision.action in _STATUS_ACTIONS else []
             to_send = _queue_emails(s, mailer, settings, clock, task, interp, msg, decision, sim, report)
             record_event(s, actor=AGENT, event_type="reply_processed", sim_utc=sim, entity_type="message",
                          entity_id=msg.message_id,
@@ -344,6 +355,7 @@ def _process_one(engine: Engine, mailer: MailProvider, llm: LLMClient, settings:
 
     if snap is not None and decision.action in _STATUS_ACTIONS:
         _sync_plan(engine, plan_source, snap.task_id, clock, report)
+        report.plan_errors += sync_summaries(engine, plan_source, summaries, clock)
 
     report.processed.append((snap.task_id if snap else None, decision.action.value))
     log.info("reply processed", extra={"fields": {

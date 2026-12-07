@@ -36,6 +36,7 @@ from cutover.engine.test_lab import (
     shift_preview,
     validate_upload,
 )
+from cutover.engine.plan_store import latest_import, report_of
 from cutover.ui.common import get_engine, local
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.plan_report import render_report
@@ -191,6 +192,14 @@ else:
         _submit(cr.RELOAD_PLAN, {"confirm": RELOAD_CONFIRM, "source": "upload" if upload else "current",
                                  "statuses": RESET if statuses == RESET_LABEL else KEEP},
                 payload=upload[1] if upload else None, name=upload[0] if upload else None)
+
+with Session(engine) as s:  # Phase 12: the reload's own report, incl. the summary-task errors/warnings
+    last_import = latest_import(s)
+if last_import is not None:  # a subheader, not a section: render_report has its own sections (no nesting)
+    st.markdown("**Latest import report**")
+    st.caption(f"#{last_import.id} · {local(last_import.real_utc, '%Y-%m-%d %H:%M:%S')} · source "
+               f"{last_import.source} · by {last_import.actor}")
+    render_report(report_of(last_import), "lab_last")
 
 # --- c. Cutover start time -----------------------------------------------------------------------------
 

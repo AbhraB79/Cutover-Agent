@@ -38,6 +38,16 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
    allow-listed senders. Never reply to automatic mail (Auto-Submitted). Record SPF/DKIM
    results; do not auto-complete a task if they did not pass. Credentials only in env vars.
 
+## Plan layout
+- Columns matched by header name; layout otherwise as in data/sample. Phase 12 adds two OPTIONAL
+  columns (header names are settings PLAN_PARENT_COLUMN / PLAN_COMPLETION_MODE_COLUMN):
+  "Parent Task ID" (child row -> parent's Task ID) and "Completion Mode" (Auto | Manual/blank).
+- Auto summary task = Completion Mode Auto + at least one child (engine/summary.auto_summary_ids is
+  THE definition). Code completes it (actor system:auto-complete); it is never emailed, ready,
+  overdue, followed up, chatted about or counted in KPIs; visible to Cutover Manager + Leadership only.
+- A plan without the two columns must import exactly as before (tests/test_plan_layout_snapshot.py).
+  Plan sources are built with adapters.plan_excel.make_plan_source(settings) (header names).
+
 ## Architecture
 - Adapters behind interfaces: PlanSource, MailProvider, ChatProvider, Directory, LLMClient.
   PoC: Excel, mock mail then SMTP/IMAP, mock chat, People sheet, Anthropic API. Azure later: Graph.
@@ -108,11 +118,15 @@ src/cutover/
   engine/            # deterministic cutover logic (readiness, states, escalation)
     interpreter.py   # reply classification schema + prompt (pure)
     handlers.py      # reply rules decide() + process_replies() (FR-06..08)
+    summary.py       # Phase 12 Auto summary tasks: pure decide_summaries() (complete / hold),
+                     #   apply in the same transaction as any status change + agent step 'summaries'
     followups.py     # overdue ladder: reminders -> backup -> Workstream Lead -> Cutover Manager ->
                      #   Leadership (FR-05, FR-04, FR-11); pure next_step(); contacts from People role/stream
     forecast.py      # FR-11 CPM schedule forecast (pure): baseline vs forecast, slip, critical path,
                      #   "cannot forecast" reasons; the effective cutover start anchors undated plans
     forecast_alert.py # one audit event when the forecast slip crosses/clears the threshold
+    whatif.py        # Phase 12 delay what-if (Cutover Manager only): forecast twice on an in-memory copy
+                     #   (ForecastInput.extra_delay_min); read-only, no email, no LLM
     overdue_chat.py  # FR-14 group chat per task+episode when > TEAMS_CHAT_OVERDUE_MIN overdue
     dashboard_email.py # FR-13 digest every DASHBOARD_EMAIL_INTERVAL_MIN (one per clock-aligned slot)
     outbound_guard.py # OutboundGuard: ALL send rules (idempotency, pause, allow-list, DRY_RUN, clock
@@ -125,6 +139,8 @@ src/cutover/
     cutover_start.py # effective cutover start: Test lab DB setting > CUTOVER_START > not set
     queries.py       # read-only snapshot shared by dashboard and chatbot (FR-10/12/13)
     chat.py          # chatbot: read-only scoped tools, loop, answer check/redaction
+    leader_brief.py  # Phase 12: Leadership/CM overdue+schedule brief built by code (<= 3 sentences,
+                     #   "Would you like the list?"); LLM only classifies the topic (2-value schema)
   adapters/          # PlanSource, MailProvider, ChatProvider (chat_base/chat_mock), Directory, LLMClient
     plan_excel.py    # Excel PlanSource: writes back only WRITABLE_KEYS; shift_dates() (Start/End
                      #   cells of Task-ID rows) is the one other write, used only by the Test lab

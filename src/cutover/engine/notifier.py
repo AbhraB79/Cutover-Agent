@@ -50,6 +50,7 @@ from cutover.engine.readiness import evaluate
 from cutover.redact import safe_error
 from cutover.engine.outbound_guard import OutboundGuard, Verdict
 from cutover.engine.status import NOT_STARTED, READY_NOTIFIED, is_status
+from cutover.engine.summary import auto_summary_ids
 from cutover.engine.task_repo import load_task_views
 
 log = logging.getLogger("cutover.notifier")
@@ -194,6 +195,9 @@ def _prepare(engine: Engine, provider: MailProvider, settings: Settings, clock: 
     with Session(engine) as s, s.begin():
         if is_paused(s):  # someone paused while we were looping
             report.paused = True
+            return None
+        if task_id in auto_summary_ids(s):  # defence in depth: readiness already excludes it (Phase 12)
+            report.skipped.append((task_id, "Auto summary task: never emailed"))
             return None
         key = NoteKey(task_id=task_id, kind=KIND_READY, recipient=recipient)
         render = cache(lambda: _email_for(s, s.get(Task, task_id), settings))

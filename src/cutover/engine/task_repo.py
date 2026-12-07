@@ -24,6 +24,8 @@ from cutover.engine.cutover_start import effective_cutover_start
 from cutover.engine.forecast import CutoverForecast, ForecastInput, forecast
 from cutover.engine.readiness import Release, TaskView, newly_ready_after
 from cutover.engine.status import COMPLETED, IN_PROGRESS, canonical
+from cutover.engine.summary import ACTOR as SUMMARY_ACTOR
+from cutover.engine.summary import apply_summaries, auto_summary_ids
 
 
 def _aware(dt: datetime | None, tz: tzinfo) -> datetime | None:
@@ -39,6 +41,7 @@ def load_task_views(session: Session, tz: tzinfo) -> dict[str, TaskView]:
 
     tasks = list(session.scalars(select(Task).where(Task.removed.is_(False))))
     order = {t.task_id: t.sheet_row or 0 for t in tasks}
+    autos = auto_summary_ids(session)
     out: dict[str, TaskView] = {}
     for t in tasks:
         raw = [p.strip() for p in (t.predecessors_raw or "").split(",") if p.strip()]
@@ -57,6 +60,7 @@ def load_task_views(session: Session, tz: tzinfo) -> dict[str, TaskView]:
             quarantine_reason=t.quarantine_reason,
             removed=t.removed,
             sheet_row=order[t.task_id],
+            auto_summary=t.task_id in autos,
         )
     return out
 
@@ -84,6 +88,7 @@ def set_task_status(
     before = {"status": task.status, "percent_complete": task.percent_complete,
               "followup_episode": task.followup_episode or 0}
     task.status = status
+    task.auto_completed_sim_utc = None  # the Cutover Manager's word now, not the code's (Phase 12)
     task.followup_episode = (task.followup_episode or 0) + 1
     if status == COMPLETED:
         task.percent_complete = 100.0
@@ -100,6 +105,7 @@ def set_task_status(
     record_event(session, actor=actor, event_type="task_status_override", sim_utc=sim,
                  entity_type="task", entity_id=task_id, before=before, after=after, reason=reason.strip())
     session.flush()
+    apply_summaries(session, clock)  # Phase 12: parents complete (or go on hold) in the same transaction
 
     if status != COMPLETED:
         return Release()
@@ -119,23 +125,34 @@ def override_status(engine: Engine, plan_source: PlanSource | None, task_id: str
     with Session(engine) as s, s.begin():
         task = s.get(Task, task_id)
         unchanged = task is not None and not task.removed and task.status == canonical(new_status)
+        before = {sid: s.get(Task, sid).status for sid in auto_summary_ids(s)}
         release = set_task_status(s, task_id, new_status, reason, actor=actor, clock=clock)
+        changed = [sid for sid, st in before.items() if sid != task_id and s.get(Task, sid).status != st]
     if unchanged:
         return release, None
-    return release, sync_task_to_plan(engine, plan_source, task_id, clock, actor=actor)
+    err = sync_task_to_plan(engine, plan_source, task_id, clock, actor=actor)
+    for sid in changed:  # auto-completed / held summary tasks: same write-back as the task itself
+        sync_task_to_plan(engine, plan_source, sid, clock, actor=SUMMARY_ACTOR)
+    return release, err
 
 
 def load_forecast_inputs(session: Session, tz: tzinfo) -> list[ForecastInput]:
     """ForecastInput for every non-removed task (same predecessor view as readiness)."""
     views = load_task_views(session, tz)
     tasks = {t.task_id: t for t in session.scalars(select(Task).where(Task.removed.is_(False)))}
+    children: dict[str, list[str]] = defaultdict(list)
+    for v in views.values():  # plan order
+        parent = tasks[v.task_id].parent_id
+        if parent in views and views[parent].auto_summary:
+            children[parent].append(v.task_id)
     return [
         ForecastInput(
             task_id=v.task_id, name=v.name, status=v.status, predecessors=v.predecessors,
             duration_min=tasks[v.task_id].duration_min, planned_start=v.planned_start, planned_end=v.planned_end,
             actual_start=_aware(tasks[v.task_id].actual_start_utc, tz),
             actual_end=_aware(tasks[v.task_id].actual_end_utc, tz), critical_flag=bool(tasks[v.task_id].critical),
-            quarantined=v.quarantined, quarantine_reason=v.quarantine_reason, sheet_row=v.sheet_row)
+            quarantined=v.quarantined, quarantine_reason=v.quarantine_reason, sheet_row=v.sheet_row,
+            auto_summary=v.auto_summary, children=tuple(children.get(v.task_id, ())))
         for v in views.values()
     ]
 

@@ -22,7 +22,7 @@ import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from cutover.adapters.plan_excel import ExcelPlanSource
+from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.db import Event, Person, PlanImport, SupportTeam, Task, TaskDep
@@ -73,7 +73,7 @@ else:
 
 if do_validate or do_import:
     try:
-        source = ExcelPlanSource(plan_path)
+        source = make_plan_source(settings, plan_path)
         if do_validate:
             st.session_state["validation"] = validate_plan(source, run_settings).to_dict()
         else:

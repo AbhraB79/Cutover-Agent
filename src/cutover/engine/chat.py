@@ -164,6 +164,8 @@ class ToolBox:
              "status": r.status, "status_group": GROUP_LABEL[r.group], "critical": r.critical,
              "planned_end": _when(r.planned_end, self.settings), "overdue_minutes": r.minutes_late,
              "primary": r.primary_email, "backup": r.backup_email}
+        if r.auto_summary:  # Phase 12: completed by code from its children; not counted in KPIs
+            d["auto_summary"] = f"{r.children_done}/{r.children_total} child tasks done"
         if detail:
             d.update({
                 "system": _txt(r.system), "planned_start": _when(r.planned_start, self.settings),

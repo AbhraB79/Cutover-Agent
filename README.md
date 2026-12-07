@@ -39,10 +39,92 @@ Anything unclear goes "On Hold - Manager".
 | FR-04/05 | Reminders, backup, escalation ladder | `engine/followups.py`; per-task view `ui/ladder_view.py` |
 | FR-06..08 | Reply handling, no action on ambiguity | `engine/interpreter.py`, `engine/handlers.py` |
 | FR-09 | Pause, status override | Readiness page, `db.set_paused`, `engine/task_repo.py` |
-| FR-10/12/13 | Role-based chatbot and dashboard | `engine/chat.py`, `engine/queries.py`, `ui/views/` |
+| FR-10/12/13 | Role-based chatbot and dashboard (brief overdue/schedule answer: Phase 12) | `engine/chat.py`, `engine/leader_brief.py`, `engine/queries.py`, `ui/views/` |
 | FR-11 | Forecast + hierarchical escalation to Leadership | `engine/forecast.py`, `engine/followups.py` |
 | FR-13 | Scheduled dashboard email | `engine/dashboard_email.py` |
 | FR-14 | Overdue group chat (mock Teams) | `engine/overdue_chat.py`, `adapters/chat_*.py` |
+
+## Plan layout
+
+The plan Excel layout is unchanged; columns are matched by header name. Phase 12 adds two
+**optional** columns for summary (group) tasks. Their header names are settings:
+
+| Column (default header) | Setting | Values |
+|---|---|---|
+| `Parent Task ID` | `PLAN_PARENT_COLUMN` | On a child row: the Task ID of its parent. Blank = top level. |
+| `Completion Mode` | `PLAN_COMPLETION_MODE_COLUMN` | `Auto`, or `Manual` / blank (= Manual). Anything else: warning, treated as Manual. |
+
+- A task is a **summary task** when at least one row names it as its parent.
+- **Auto** summary task: the code completes it when every child is Completed. The actor is
+  `system:auto-complete`, one audit event lists the children, and the actual end is the latest
+  child's actual end. Its successors are then released as usual. It is never emailed and never
+  gets reminders, escalations, Teams chats or digest lines. If a child is reopened afterwards,
+  the summary goes to **On Hold - Manager** with an audited reason (never a silent revert).
+- **Manual** summary task: an ordinary task that a person completes, shown with its group.
+- **Never** put "Auto" in Assigned To; only the Completion Mode column turns on automation.
+- **Children do not inherit** an Auto summary task's predecessors (warning
+  `summary_predecessors_not_inherited`).
+- **Dates and forecast:** an Auto summary task's Duration is ignored. Missing planned dates are
+  derived from its children, and the forecast spans its children without counting anything twice.
+- **KPIs:** the KPI counts (Tasks, Complete %, Ready, Overdue) leave Auto summary tasks out. On
+  All tasks they show as `Summary (auto) · 12/19 done`.
+- **Visibility:** Auto summary tasks are shown to the Cutover Manager and Leadership only.
+- **Import errors** (the tasks named are quarantined, like a bad predecessor):
+  - `unknown_parent`
+  - `parent_self`
+  - `parent_cycle`
+  - `duplicate_task_id`
+- **Import warnings:**
+  - `auto_without_children`
+  - `summary_manual` (info)
+  - `summary_duration_ignored`
+  - `summary_predecessors_not_inherited`
+  - `bad_completion_mode`
+  
+  The Plan page and the Test lab show them in a "Summary tasks" section of the report.
+- **Old plans:** a plan without the two columns imports exactly as before. This is guarded by
+  `tests/test_plan_layout_snapshot.py`.
+
+## Brief chat answers (Leadership, Cutover Manager)
+
+When Leadership or the Cutover Manager asks about overdue tasks or the schedule, the Chat page
+answers with at most three sentences, all built by code from the dashboard's own numbers:
+
+> 4 tasks are overdue, 1 of them critical. The cutover end is forecast 1 h 15 min late.
+> Would you like the list?
+
+- **Leadership:** the list appears only after **Yes**, either the button or typing yes/no. It
+  shows ID, name, owner and minutes late, worst first, 10 rows at a time with "Show more".
+- **Cutover Manager:** the same two sentences, then the list straight away.
+- **Nothing overdue:** one sentence, e.g. "No tasks are overdue, and the cutover end is
+  forecast on time."
+- **What the LLM does:** only decides whether the question is about overdue tasks or the
+  schedule. It uses the fast model (`ANTHROPIC_MODEL_FAST`) with a two-value structured output.
+  Any other question, or any classifier error, goes to the normal read-only chat.
+- **Other roles** are unchanged: no classifier call is made for them.
+
+`engine/leader_brief.py`, `ui/views/chat.py`.
+
+## Delay what-if (Cutover Manager)
+
+On the Dashboard, the Cutover Manager can open **Delay what-if** to see what happens if one
+task finishes later:
+
+1. Pick a task from the searchable dropdown.
+2. Enter a delay in minutes or hours.
+3. Press **Run**.
+
+It reruns the FR-11 forecast on an in-memory copy of the plan and shows:
+- the predicted end now, and the predicted end with the delay;
+- the extra delay on the cutover end (0 when slack absorbs it, and how much was absorbed);
+- whether the task is on the critical path;
+- the tasks the delay pushes past their planned end;
+- the new critical path.
+
+It **writes nothing and sends nothing**, and uses no LLM. Missing schedule data is shown as
+"cannot forecast" with the reason. Completed tasks and Auto summary tasks cannot be delayed;
+delay a child task instead. Access is checked in code (`engine/whatif.py`), not only by
+hiding the section.
 
 ## Test lab (rehearsals)
 

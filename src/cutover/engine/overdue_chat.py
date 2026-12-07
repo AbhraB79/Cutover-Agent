@@ -84,11 +84,14 @@ class ChatFacts:
     removed: bool = False
     quarantined: bool = False
     name: str = ""
+    auto_summary: bool = False  # Phase 12: never gets an overdue chat
 
 
 def ineligible_reason(f: ChatFacts) -> str | None:
     if f.removed:
         return "removed from the plan"
+    if f.auto_summary:
+        return "Auto summary task (completes from its children)"
     if f.quarantined:
         return "quarantined"
     if canonical(f.status) not in CHAT_ELIGIBLE:
@@ -138,7 +141,7 @@ def load_chat_facts(s: Session, tz, settings: Settings,  # noqa: ANN001 - tzinfo
                            primary_email=f.primary_email, backup_email=f.backup_email,
                            primary_manager=mgr(f.primary_email), backup_manager=mgr(f.backup_email),
                            manager_emails=f.manager_emails, episode=f.episode, removed=f.removed,
-                           quarantined=f.quarantined)
+                           quarantined=f.quarantined, auto_summary=f.auto_summary)
             for tid, f in base.items()}
 
 

@@ -18,7 +18,7 @@ import streamlit as st
 from sqlalchemy.orm import Session
 
 from cutover.adapters.mail_factory import make_mail_provider
-from cutover.adapters.plan_excel import ExcelPlanSource
+from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.db import is_paused, record_event, set_paused, to_naive_utc
@@ -149,7 +149,7 @@ if WRITE:
                 reason = st.text_input("Reason (required)")
                 if st.form_submit_button("Save status"):
                     try:
-                        rel, plan_err = override_status(engine, ExcelPlanSource(settings.plan_path), pick, new_status,
+                        rel, plan_err = override_status(engine, make_plan_source(settings), pick, new_status,
                                                         reason, actor=ACTOR, clock=clock)
                         released = [t.task_id for t in rel.ready + rel.unassigned_ready]
                         msg = f"{pick} set to {new_status}. Follow-ups restart from reminder 1 if it is still overdue."

@@ -273,3 +273,44 @@ def test_the_page_never_calls_an_engine_write_function(lab, monkeypatch, tmp_pat
         at.button(key=button).click()
         run(at)
     assert [r.kind for r in requests(engine)] == [cr.RESET_TEST, cr.RELOAD_PLAN, cr.SET_CUTOVER_START]
+
+
+# --- Phase 12: summary-task errors and warnings in the reload / upload report ---------------------------
+
+
+def test_reload_report_shows_summary_task_errors_and_warnings(tmp_path, monkeypatch):
+    from plan_helpers import SUMMARY_HEADERS, summary_task
+
+    rows = [summary_task("P", mode="Auto", duration=None), summary_task("C", parent="P"),
+            summary_task("X", parent="NOPE"), summary_task("M"), summary_task("K", parent="M")]
+    plan = write_plan(tmp_path / "plan.xlsx", rows, headers=SUMMARY_HEADERS)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'ui.db'}")
+    monkeypatch.setenv("PLAN_PATH", str(plan))
+    get_settings.cache_clear()
+    st.cache_resource.clear()
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    run_import(engine, ExcelPlanSource(plan), settings, SimulatedClock(engine, settings.tz), actor="test")
+    try:
+        at = run(manager(PAGE))
+        assert "Latest import report" in texts(at)
+        codes = {c for df in at.dataframe if "Code" in df.value.columns for c in df.value["Code"].tolist()}
+        assert {"unknown_parent", "summary_manual"} <= codes
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()
+        st.cache_resource.clear()
+
+
+def test_upload_validation_reports_summary_task_problems(tmp_path):
+    from cutover.engine.plan_import import summary_items
+    from cutover.engine.test_lab import validate_upload
+    from plan_helpers import SUMMARY_HEADERS, summary_task
+
+    rows = [summary_task("A", parent="B"), summary_task("B", parent="A"), summary_task("Q", mode="Auto")]
+    data = write_plan(tmp_path / "up.xlsx", rows, headers=SUMMARY_HEADERS).read_bytes()
+    report = validate_upload("up.xlsx", data, get_settings())
+    assert {(i.level, i.code) for i in summary_items(report)} == {("error", "parent_cycle"),
+                                                                ("warning", "auto_without_children")}
+    assert set(report.quarantined) == {"A", "B"}

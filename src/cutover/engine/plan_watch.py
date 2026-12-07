@@ -22,7 +22,7 @@ from pathlib import Path
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from cutover.adapters.plan_excel import ExcelPlanSource
+from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import Clock
 from cutover.config import Settings
 from cutover.db import get_state, record_event, set_state, to_naive_utc
@@ -84,4 +84,4 @@ def check_plan_file(engine: Engine, settings: Settings, clock: Clock, path: Path
 def run_import_safe(engine: Engine, path: Path, settings: Settings, clock: Clock):  # noqa: ANN201
     from cutover.engine.plan_store import run_import  # local: plan_store imports many engine modules
 
-    return run_import(engine, ExcelPlanSource(path), settings, clock, actor=ACTOR)
+    return run_import(engine, make_plan_source(settings, path), settings, clock, actor=ACTOR)
