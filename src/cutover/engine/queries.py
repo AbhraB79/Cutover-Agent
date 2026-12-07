@@ -341,7 +341,8 @@ class ChatView:
     topic: str
     members: tuple[str, ...]
     created: datetime  # simulated, aware
-    messages: tuple[tuple[datetime, str], ...]  # (simulated time, body) - body is untrusted text
+    # (simulated time, body, sender) - body is untrusted text; sender None = posted by the agent
+    messages: tuple[tuple[datetime, str, str | None], ...]
 
 
 @dataclass(frozen=True)
@@ -373,7 +374,7 @@ def visible_chats(s: Session, principal: Principal, tz: tzinfo, cycle_id: int | 
         members = tuple(json.loads(c.members_json or "[]"))
         if not (principal.sees_everything or c.task_id in visible or (me and me in members)):
             continue
-        msgs = tuple((_aware(m.sim_utc, tz), m.body) for m in s.scalars(
+        msgs = tuple((_aware(m.sim_utc, tz), m.body, m.sender_email) for m in s.scalars(
             select(MockChatMessage).where(MockChatMessage.chat_id == c.chat_id).order_by(MockChatMessage.sim_utc)))
         out.append(ChatView(c.chat_id, c.task_id, c.topic, members, _aware(c.sim_utc, tz), msgs))
     return out

@@ -95,7 +95,7 @@ def _emails(cycle_id: int) -> list[Message]:
 
 
 def _interpretations(cycle_id: int) -> list[Interpretation]:
-    q = select(Interpretation).where(Interpretation.cycle_id == cycle_id)
+    q = select(Interpretation).where(Interpretation.cycle_id == cycle_id, Interpretation.channel == "email")
     if WHO:
         q = q.where(Interpretation.sender == WHO)
     with Session(engine) as s:

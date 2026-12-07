@@ -29,6 +29,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
+    false,
     select,
 )
 from sqlalchemy.engine import make_url
@@ -314,6 +315,31 @@ class Interpretation(Base):
     real_utc: Mapped[datetime] = mapped_column(DateTime, index=True)
     sim_utc: Mapped[datetime] = mapped_column(DateTime)
     cycle_id: Mapped[int] = mapped_column(Integer, index=True)  # test cycle (filled by _fill_cycle_id)
+    # Teams replies: 'email' | 'teams' (the same pipeline decides both; only the intake differs)
+    channel: Mapped[str] = mapped_column(String(10), default="email", server_default="email", index=True)
+
+
+class ChatReply(Base):
+    """Agent-side copy of one inbound Teams chat reply (the email counterpart is `messages`).
+
+    task_id and chat_post_id come from the agent's own chat_posts row for the provider's chat
+    id (the thread), NEVER from the reply text. Body text is UNTRUSTED data (golden rule 3).
+    """
+
+    __tablename__ = "chat_replies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    provider: Mapped[str] = mapped_column(String(20))
+    message_id: Mapped[str] = mapped_column(String(255), unique=True)
+    chat_id: Mapped[str] = mapped_column(String(255), index=True)
+    chat_post_id: Mapped[int | None] = mapped_column(Integer)
+    task_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    sender: Mapped[str] = mapped_column(String(320), index=True)
+    body: Mapped[str] = mapped_column(Text)
+    sender_verified: Mapped[bool] = mapped_column(Boolean)
+    real_utc: Mapped[datetime] = mapped_column(DateTime, index=True)
+    sim_utc: Mapped[datetime] = mapped_column(DateTime)
+    cycle_id: Mapped[int] = mapped_column(Integer, index=True)  # test cycle (filled by _fill_cycle_id)
 
 
 class ChatPost(Base):
@@ -370,6 +396,8 @@ class MockChatMessage(Base):
     message_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     chat_id: Mapped[str] = mapped_column(ForeignKey("mock_chats.chat_id"), index=True)
     body: Mapped[str] = mapped_column(Text)
+    sender_email: Mapped[str | None] = mapped_column(String(320))  # NULL = posted by the agent
+    fetched: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     real_utc: Mapped[datetime] = mapped_column(DateTime)
     sim_utc: Mapped[datetime] = mapped_column(DateTime)
     cycle_id: Mapped[int] = mapped_column(Integer, index=True)  # test cycle (filled by _fill_cycle_id)
@@ -447,7 +475,7 @@ class ControlRequest(Base):
 
 # Every table with simulated traffic or an idempotency key (migration 0008).
 CYCLE_MODELS: tuple[type[Base], ...] = (Message, Notification, Interpretation, Followup, ChatPost, MockChat,
-                                        MockChatMessage, DashboardDigest)
+                                        MockChatMessage, DashboardDigest, ChatReply)
 
 
 def current_cycle_id(session: Session) -> int:

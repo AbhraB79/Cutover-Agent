@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from cutover.db import Base, init_db, make_engine
 
-HEAD = "0009_summary_tasks"
+HEAD = "0010_teams_replies"
 
 
 def version(engine) -> str:
@@ -310,4 +310,34 @@ def test_0009_summary_columns_upgrade_and_downgrade(tmp_path):
     assert not cols & {"parent_id", "completion_mode", "auto_completed_sim_utc"}
     with engine.connect() as c:
         assert c.execute(text("SELECT COUNT(*) FROM task_deps")).scalar_one() == 1
+    engine.dispose()
+
+
+def test_0010_teams_replies_upgrade_and_downgrade(tmp_path):
+    """Existing interpretations become 'email'; agent posts get no sender; the downgrade drops in place."""
+    from alembic import command
+
+    from cutover.migrate import alembic_config
+
+    engine = make_engine(f"sqlite:///{tmp_path / 't.db'}")
+    with engine.begin() as c:
+        command.upgrade(alembic_config(c), "0009_summary_tasks")
+        c.execute(text("INSERT INTO interpretations (message_id, sender, decision, real_utc, sim_utc, cycle_id) "
+                       "VALUES ('<m@x>', 'a@x.com', 'COMPLETE', '2026-01-01', '2026-01-01', 1)"))
+        c.execute(text("INSERT INTO mock_chats (chat_id, topic, members_json, external_key, real_utc, sim_utc, "
+                       "cycle_id) VALUES ('c1', 't', '[]', 'k1', '2026-01-01', '2026-01-01', 1)"))
+        c.execute(text("INSERT INTO mock_chat_messages (message_id, chat_id, body, real_utc, sim_utc, cycle_id) "
+                       "VALUES ('m1', 'c1', 'b', '2026-01-01', '2026-01-01', 1)"))
+    init_db(engine)
+    with engine.connect() as c:
+        assert c.execute(text("SELECT channel FROM interpretations")).scalar_one() == "email"
+        assert tuple(c.execute(text("SELECT sender_email, fetched FROM mock_chat_messages")).one()) == (None, 0)
+    assert "chat_replies" in inspect(engine).get_table_names()
+    with engine.begin() as c:
+        command.downgrade(alembic_config(c), "0009_summary_tasks")
+    insp = inspect(engine)
+    assert "chat_replies" not in insp.get_table_names()
+    assert "channel" not in {col["name"] for col in insp.get_columns("interpretations")}
+    with engine.connect() as c:
+        assert c.execute(text("SELECT COUNT(*) FROM mock_chat_messages")).scalar_one() == 1
     engine.dispose()

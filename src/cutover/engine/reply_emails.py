@@ -21,13 +21,14 @@ from sqlalchemy.orm import Session
 
 from cutover.adapters.mail_base import OutboundEmail, clean_header, task_tag
 from cutover.config import Settings
-from cutover.db import Interpretation, Message, Notification, Person, SupportTeam, Task
+from cutover.db import ChatPost, ChatReply, Interpretation, Message, Notification, Person, SupportTeam, Task
 
 KIND_ESCALATION = "escalation"
 KIND_SUPPORT = "support"
 KIND_BACKUP = "backup_handover"
 KIND_MANAGER_INFO = "manager_info"
-REPLY_KINDS = (KIND_ESCALATION, KIND_SUPPORT, KIND_BACKUP, KIND_MANAGER_INFO)
+KIND_TEAMS_UNAUTHORISED = "teams_unauthorised"  # Teams: a non-member posted in an agent chat (once per thread)
+REPLY_KINDS = (KIND_ESCALATION, KIND_SUPPORT, KIND_BACKUP, KIND_MANAGER_INFO, KIND_TEAMS_UNAUTHORISED)
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "templates"
 _TEMPLATES = {
@@ -35,6 +36,7 @@ _TEMPLATES = {
     KIND_SUPPORT: "support_blocked.txt",
     KIND_BACKUP: "backup_handover.txt",
     KIND_MANAGER_INFO: "manager_info.txt",
+    KIND_TEAMS_UNAUTHORISED: "escalation.txt",
 }
 
 
@@ -78,9 +80,12 @@ def _subject(settings: Settings, text: str) -> str:
     return clean_header(f"{prefix} {text}".strip())
 
 
-def render(kind: str, to: str, *, s: Session, task: Task | None, interp: Interpretation, msg: Message,
+def render(kind: str, to: str, *, s: Session, task: Task | None, interp: Interpretation, msg,  # noqa: ANN001
            settings: Settings) -> OutboundEmail:
-    """Build one reply-driven email. `to` is decided by handlers (deterministic code)."""
+    """Build one reply-driven email. `to` is decided by handlers (deterministic code).
+
+    msg: the email Message or the Teams reply (engine.handlers.InboundReply): from_addr, subject,
+    body and message_id are all that is read."""
     task_line = f"{task.task_id} - {task.name}" if task else "(no task matched)"
     common = {
         "task_line": task_line,
@@ -101,6 +106,12 @@ def render(kind: str, to: str, *, s: Session, task: Task | None, interp: Interpr
         body = _fill(kind, **common, reason=interp.decision_reason or "-", release_line=release)
         subj = (f"ESCALATION - manual action needed: {task.task_id} {task.name}" if task
                 else f"ESCALATION - unmatched reply from {msg.from_addr}")
+    elif kind == KIND_TEAMS_UNAUTHORISED:
+        body = _fill(kind, **common, reason=interp.decision_reason or "-",
+                     release_line="Nothing was changed. Further posts by this person in this chat are recorded and "
+                                  "audited without another email.")
+        subj = (f"TEAMS - reply from someone not asked into the chat: {task.task_id} {task.name}" if task
+                else f"TEAMS - reply from {msg.from_addr} in a chat the agent did not open")
     elif kind == KIND_SUPPORT:
         _, label = support_target(s, task, interp.suggested_support_team)
         body = _fill(kind, **common, team=label or "support team", system=task.system or "-",
@@ -148,9 +159,20 @@ def _fill(kind: str, **values: str) -> str:
 
 
 def render_for_notification(s: Session, n: Notification, settings: Settings) -> OutboundEmail:
-    """Re-render a stored reply-driven notification (sequence = interpretations.id)."""
-    interp = s.get(Interpretation, n.sequence)
+    """Re-render a stored reply-driven notification (sequence = interpretations.id; for a Teams
+    non-member email the sequence is (thread, sender), so the reply is found by its message id)."""
+    if n.kind == KIND_TEAMS_UNAUTHORISED:
+        interp = s.scalars(select(Interpretation).where(Interpretation.message_id == n.inbound_message_id)).first()
+    else:
+        interp = s.get(Interpretation, n.sequence)
     msg = s.scalars(select(Message).where(Message.message_id == n.inbound_message_id)).first()
+    if msg is None:  # a Teams reply: rebuilt from the agent's chat_replies copy
+        from cutover.engine.handlers import TEAMS, InboundReply
+
+        cr = s.scalars(select(ChatReply).where(ChatReply.message_id == n.inbound_message_id)).first()
+        post = s.get(ChatPost, cr.chat_post_id) if cr and cr.chat_post_id else None
+        msg = (InboundReply(TEAMS, cr.message_id, cr.sender, (post.topic if post else None) or "(Teams chat)",
+                            cr.body, cr.task_id, thread=cr.chat_id) if cr else None)
     if interp is None or msg is None:
         raise ValueError("the reply behind this notification is no longer available")
     task = s.get(Task, n.task_id) if n.task_id else None

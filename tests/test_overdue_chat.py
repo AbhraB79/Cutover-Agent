@@ -101,6 +101,9 @@ class FakeRealChat(ChatProvider):
         self.posts.append((chat_id, body))
         return f"m{len(self.posts)}"
 
+    def fetch_replies(self):  # Teams replies: the inbound side is not exercised by these outbound tests
+        return []
+
 
 class CrashingChat(MockChatProvider):
     def create_chat(self, chat):

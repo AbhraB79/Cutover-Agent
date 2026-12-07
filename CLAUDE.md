@@ -75,6 +75,7 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
 - Commands: `docker compose up --build`, `docker compose logs -f agent`, `pytest -q`.
 - Only notifier.deliver() and overdue_chat._post() may call a provider (send / create_chat /
   post_message), after check_at_send(); tests/test_outbound_guard.py enforces this.
+  ChatProvider.fetch_replies() is inbound and read-only (Teams replies; Graph adapter out of scope).
 - Every provider class declares is_real explicitly (no default). UI write actions use
   ui/guard.can_write(). New log fields: metadata only (no message text).
 - A role-restricted UI page calls viewer.require_role() before reading data (hiding it in
@@ -122,7 +123,9 @@ src/cutover/
   ui/ladder_panel.py # render_ladder(): overdue-task dropdown + step timeline (Dashboard + Readiness Follow-ups)
   engine/            # deterministic cutover logic (readiness, states, escalation)
     interpreter.py   # reply classification schema + prompt (pure)
-    handlers.py      # reply rules decide() + process_replies() (FR-06..08)
+    handlers.py      # reply rules decide() + handle_reply(): THE pipeline for email (process_replies) and
+                     #   Teams (process_chat_replies: task from the agent's chat_posts thread, sender must be a
+                     #   chat member, old-cycle chats refused, non-members -> CM once per sender+thread)
     summary.py       # Phase 12 Auto summary tasks: pure decide_summaries() (complete / hold),
                      #   apply in the same transaction as any status change + agent step 'summaries'
     followups.py     # overdue ladder: reminders -> backup -> Workstream Lead -> Cutover Manager ->

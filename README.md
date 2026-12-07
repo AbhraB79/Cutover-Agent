@@ -175,6 +175,20 @@ typed confirmation word.
      A search box finds a task by ID or name.
   3. **Old test chats:** "Delete all old-test chats permanently" at the top, then the same
      grouping inside each finished cycle. Read-only.
+- **Teams replies** go through the **same reply pipeline as email** (`engine/handlers.handle_reply`):
+  the same intents, confidence threshold, status changes, On Hold - Manager for anything
+  doubtful, and the same rules for completed tasks and overrides. Only the intake differs:
+  - **Task:** comes from the chat thread (the agent's own `chat_posts` row), never from the text.
+  - **Sender:** must be someone the agent asked into that chat. Anyone else is recorded and
+    audited, nothing changes, and the Cutover Manager gets one email per sender and thread.
+  - **Old tests:** a reply in a chat of a finished test is refused.
+  - **Where to try it:** Simulated Teams → section 1, "Reply as this person" (task limited to
+    tasks with a chat thread, person limited to that thread's members), then "Process replies
+    now", or wait for the agent's next tick. The interpretation table shows how each reply was
+    read. Replies appear in the task's thread with the author's name.
+  - **Out of scope:** real Microsoft Teams. `ChatProvider.fetch_replies()` is the drop-in point
+    for a Graph adapter (chat messages delta query; the sender is the Entra-authenticated user).
+    No acknowledgement is posted back into the chat.
 - **Deleting old tests:** both delete buttons need a typed `DELETE`, and mock mail and mock
   Teams. They remove the simulated data of **all finished cycles**. **Audit events and the
   test in progress are never deleted.**

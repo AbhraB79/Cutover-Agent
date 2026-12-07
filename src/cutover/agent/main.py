@@ -1,7 +1,7 @@
 """Agent entry point: `python -m cutover.agent.main`.
 
 Every POLL_INTERVAL_SECONDS: write a heartbeat row, then (FR-06..08) act on
-assignee replies, then (FR-05/FR-04/FR-11) send due follow-ups for overdue tasks,
+assignee replies (email, then Teams chat replies through the same pipeline), then (FR-05/FR-04/FR-11) send due follow-ups for overdue tasks,
 then (FR-14) open the overdue group chats, then record the FR-11 forecast alert,
 then (FR-03) email the assignees of newly ready tasks through the configured
 MailProvider, then (FR-13) send the scheduled dashboard email when its slot is due. Replies come first so a "DONE" stops a reminder in the same tick
@@ -50,7 +50,7 @@ from cutover.engine.control_requests import run_pending
 from cutover.engine.dashboard_email import send_digest
 from cutover.engine.followups import process_followups
 from cutover.engine.forecast_alert import check_forecast
-from cutover.engine.handlers import process_replies
+from cutover.engine.handlers import process_chat_replies, process_replies
 from cutover.engine.overdue_chat import process_overdue_chats
 from cutover.engine.plan_watch import check_plan_file
 from cutover.engine.summary import run_summaries
@@ -99,6 +99,9 @@ def tick(
     if mailer is not None and llm is not None:
         steps.append(("replies", lambda: _log_replies(process_replies(engine, mailer, llm, settings, clock,
                                                                       plan_source))))
+    if chat is not None and mailer is not None and llm is not None:  # Teams replies: the same pipeline
+        steps.append(("chat_replies", lambda: _log_replies(process_chat_replies(
+            engine, chat, mailer, llm, settings, clock, plan_source))))
     # Phase 12: Auto summary tasks complete (or go on hold) before follow-ups and ready emails,
     # so a released successor is emailed in this same tick and a done group is never chased.
     steps.append(("summaries", lambda: _log_summaries(run_summaries(engine, clock, plan_source))))

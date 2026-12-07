@@ -17,6 +17,7 @@ from cutover.db import (
     AppState,
     Base,
     ChatPost,
+    ChatReply,
     DashboardDigest,
     Event,
     Followup,
@@ -56,7 +57,7 @@ T = datetime(2026, 12, 1, 9, 0)
 # The 8 tables migration 0008 gave a cycle_id (kept literal on purpose: a new table must be added
 # to the migration, CYCLE_MODELS and this list together).
 CYCLE_TABLES = {"messages", "notifications", "interpretations", "followups", "chat_posts", "mock_chats",
-                "mock_chat_messages", "dashboard_digests"}
+                "mock_chat_messages", "dashboard_digests", "chat_replies"}
 
 
 @pytest.fixture
@@ -95,6 +96,8 @@ def _one_of_each(n: int, **cycle) -> list[Base]:
         MockChatMessage(message_id=f"cm{n}", chat_id=f"c{n}", body="b", real_utc=T, sim_utc=T, **cycle),
         DashboardDigest(slot_key=f"slot:{n}", trigger="scheduled", subject="s", body="b", recipients_json="[]",
                         sim_utc=T, real_utc=T, **cycle),
+        ChatReply(provider="mock", message_id=f"cr{n}", chat_id=f"c{n}", task_id="A", sender="a@x.com", body="b",
+                  sender_verified=True, real_utc=T, sim_utc=T, **cycle),
     ]
 
 
@@ -107,10 +110,10 @@ def test_cycle_models_are_exactly_the_tables_with_a_cycle_id():
     with_column = {t.name for t in Base.metadata.sorted_tables if "cycle_id" in t.c}
     assert with_column == CYCLE_TABLES
     assert {m.__tablename__ for m in CYCLE_MODELS} == CYCLE_TABLES
-    assert len(CYCLE_MODELS) == 8
+    assert len(CYCLE_MODELS) == 9  # Phase 13c: + chat_replies
 
 
-def test_new_rows_of_all_8_models_join_the_current_cycle(engine):
+def test_new_rows_of_all_cycle_models_join_the_current_cycle(engine):
     with Session(engine) as s, s.begin():
         assert current_cycle_id(s) == 1  # migration 0008
         s.add_all(_one_of_each(1))

@@ -107,6 +107,19 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
   - With `IMPORT_STRICT=true` they fail the whole import.
 - **Upgrading to Phase 12** adds migration `0009_summary_tasks` (3 columns on `tasks`). Take a backup first (section 8): `docker compose exec agent python -m cutover.tools.backup_db`, then `docker compose up --build -d`.
 
+### Teams replies (Phase 13c, mock Teams only)
+
+- **Handling:** a reply posted in an agent chat is handled exactly like an email reply. The agent
+  reads it on its next tick (step `chat_replies`), or press **Process replies now** on Simulated
+  Teams → section 1.
+- **Where to check:** section 1 of Simulated Teams shows how each reply was read and the
+  decision. The Audit log shows `reply_processed` with `channel: teams`.
+- **An email "TEAMS - reply from someone not asked into the chat"** means a person who isn't a
+  member of that chat posted there. Nothing changed. Talk to the person; if they should act on
+  the task, update the plan (assignee/backup) or override the status.
+- **Pause** holds Teams replies like email replies.
+- **Real Microsoft Teams is not connected:** replies only arrive through the mock chat.
+
 ### Delay what-if (Phase 12)
 
 - **Where:** Dashboard → "Delay what-if". Cutover Manager only.

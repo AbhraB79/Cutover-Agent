@@ -5,15 +5,18 @@ for the Cutover Manager alone (ui/nav.py), and the page calls viewer.require_rol
 anything, so a typed URL shows "Access denied" and nothing else.
 
 Three collapsed sections, top to bottom:
-  1. Chat actions and agent decisions: "Run overdue chats now" and, for the test in progress,
-     the agent's decision per chat (who was asked in, who was left out and why).
+  1. Chat actions and agent decisions: "Reply as this person" (Teams replies: task limited to
+     tasks with a chat thread, person limited to the people the agent asked into that thread),
+     "Process replies now", how the agent read each Teams reply (decision and reason), "Run
+     overdue chats now" and the agent's decision per chat - all for the test in progress.
+     Teams replies go through the SAME reply pipeline as email (engine.handlers.handle_reply).
   2. In-progress test chats (cycle, start, count in the header): the current cycle's chats GROUPED
      BY TASK ID, one collapsed expander per task (task ID, name, message count, latest message;
      newest activity first), the thread oldest first when opened. A search box filters by task ID
      or name.
   3. Old test chats: "Delete all old-test chats permanently" at the top, then per finished cycle
      the same per-task grouping and that cycle's agent decisions. Read-only.
-Message text is untrusted plan data: plain text only (st.text, escaped labels).
+Message text (plan data and people's replies) is untrusted: plain text only (st.text, escaped labels).
 """
 
 from __future__ import annotations
@@ -27,13 +30,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from cutover.adapters.chat_factory import make_chat_provider
+from cutover.adapters.chat_mock import simulate_chat_reply
+from cutover.adapters.llm import make_llm_client
+from cutover.adapters.mail_factory import make_mail_provider
+from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
-from cutover.db import Task
+from cutover.db import Interpretation, Task
+from cutover.engine import handlers
 from cutover.engine.access import Role
 from cutover.engine.overdue_chat import process_overdue_chats
 from cutover.engine.queries import ChatPostView, ChatView, chat_posts, visible_chats
-from cutover.ui.common import get_engine, get_readonly_engine, md_escape
+from cutover.ui.common import get_engine, get_readonly_engine, local, md_escape
 from cutover.ui.guard import actor, can_write
 from cutover.ui.layout import section
 from cutover.ui.old_tests import DeleteControls, current_description, cycles, old_tests
@@ -80,9 +88,9 @@ class TaskThread:
     chats: list[ChatView] = field(default_factory=list)
 
     @property
-    def messages(self) -> list[tuple[datetime, str, ChatView]]:
-        """Every post of every chat about the task, oldest first."""
-        return sorted(((when, body, c) for c in self.chats for when, body in c.messages), key=lambda x: x[0])
+    def messages(self) -> list[tuple[datetime, str, str | None]]:
+        """Every post of every chat about the task (agent and people), oldest first."""
+        return sorted(((when, body, who) for c in self.chats for when, body, who in c.messages), key=lambda x: x[0])
 
     @property
     def latest(self) -> datetime | None:
@@ -109,8 +117,8 @@ def _thread_view(items: list[TaskThread], key: str) -> None:
             for c in sorted(t.chats, key=lambda c: c.created):
                 st.caption(f"Chat opened {_fmt(c.created)} · members: {', '.join(c.members)}")
                 st.text(f"Topic: {c.topic}")  # plan text: plain text only
-            for when, body, _ in t.messages:  # oldest first
-                st.caption(f"SAP Cutover Agent · {_fmt(when)}")
+            for when, body, who in t.messages:  # oldest first, labelled with who wrote it
+                st.caption(f"{who or 'SAP Cutover Agent'} · {_fmt(when)}")
                 st.text(body)
 
 
@@ -134,6 +142,69 @@ def _decisions(cycle_id: int) -> list[ChatPostView]:
 
 # --- 1. Chat actions and agent decisions (test in progress) ------------------------------------------
 
+QUICK = ["DONE", "BLOCKED", "ON HOLD", "NEED HELP", "(free text only)"]
+
+
+def _teams_interpretations(cycle_id: int) -> list[Interpretation]:
+    with Session(get_readonly_engine()) as s:
+        return list(s.scalars(select(Interpretation).where(Interpretation.cycle_id == cycle_id,
+                                                           Interpretation.channel == "teams")
+                              .order_by(Interpretation.id.desc()).limit(200)))
+
+
+def _interpretation_table(rows: list[Interpretation]) -> None:
+    # a dataframe: every cell is plain text (replies are untrusted)
+    st.dataframe(pd.DataFrame([{
+        "When (sim)": local(i.sim_utc), "Task": i.task_id or "(no task)", "Sender": i.sender,
+        "Intent": i.intent or "not classified",
+        "Confidence": f"{i.confidence:.2f}" if i.confidence is not None else "-",
+        "Decision": i.decision, "Why": i.decision_reason, "Summary": i.summary, "Evidence": i.evidence_quote,
+        "Error": i.error,
+    } for i in rows]), hide_index=True, width="stretch")
+
+
+def _reply_form(chats: list[ChatView]) -> None:
+    """Reply in a chat of the test in progress, as one of the people the agent asked into it."""
+    latest: dict[str, ChatView] = {}
+    for c in sorted(chats, key=lambda c: c.created):  # the newest chat of a task is the thread to answer
+        if c.task_id:
+            latest[c.task_id] = c
+    if not latest:
+        st.caption("No chat threads in the test in progress yet: nobody can reply.")
+        return
+    tasks = sorted(latest)
+    r1, r2 = st.columns(2)
+    tid = r1.selectbox("Task (has a chat thread)", tasks, key="teams_reply_task",
+                       format_func=lambda t: f"{t} — {TASK_NAMES.get(t, '')}")
+    thread = latest[tid]
+    sender = r2.selectbox("Reply as (asked into this chat)", list(thread.members), key="teams_reply_from")
+    kind = st.selectbox("Reply", QUICK, key="teams_reply_kind")
+    text = st.text_area("Message", key="teams_reply_text", placeholder="e.g. NEED HELP: transport TR-42 fails")
+    if st.button("Send reply", key="teams_reply_send", disabled=not (WRITE and settings.chat_provider == "mock")):
+        body = text.strip() if kind == QUICK[-1] else f"{kind}\n\n{text.strip()}".strip()
+        try:
+            simulate_chat_reply(engine, clock, thread.chat_id, sender, body)
+            _flash("success", f"Teams reply stored in the chat about {tid}. The agent reads it on its next tick, "
+                              "or press Process replies now.")
+        except (ValueError, KeyError) as exc:
+            _flash("warning", f"Not stored: {exc}")
+
+
+def _process_replies_button() -> None:
+    if not (WRITE and st.button("Process replies now", key="teams_run_replies")):
+        return
+    try:
+        rr = handlers.run_chat_now(engine, make_chat_provider(settings, engine, clock),
+                                   make_mail_provider(settings, engine, clock), make_llm_client(settings), settings,
+                                   clock, make_plan_source(settings), actor=actor(principal))
+    except ValueError as exc:
+        _flash("warning", f"Teams replies not processed: {exc}")
+    if rr.paused:
+        _flash("warning", "Global pause is on: Teams replies were not processed.")
+    done = ", ".join(f"{t or '(no task)'} → {a}" for t, a in rr.processed) or "nothing new"
+    extra = f"; plan update failed for {', '.join(rr.plan_errors)}" if rr.plan_errors else ""
+    _flash("success", f"Teams replies processed: {done} (LLM calls: {rr.llm_calls}){extra}")
+
 
 def _run_chats_button() -> None:
     if not (WRITE and st.button("Run overdue chats now", key="run_chats")):
@@ -151,11 +222,22 @@ def _run_chats_button() -> None:
                    + ("; hourly cap reached: agent auto-paused" if rep.auto_paused else ""))
 
 
-with section("Chat actions and agent decisions", "Open overdue chats now, and see who the agent asked in or "
-             "left out and why (test in progress)", key="sec_teams_actions", icon=":material/psychology:"):
+with section("Chat actions and agent decisions", "Reply in a chat as an assignee, process Teams replies, open "
+             "overdue chats, and see how the agent read and decided (test in progress)", key="sec_teams_actions",
+             icon=":material/psychology:"):
+    st.markdown("**Reply as this person** · Teams")
+    _reply_form(_chats(CURRENT.id))
+    _process_replies_button()
+    replies = _teams_interpretations(CURRENT.id)
+    st.markdown(f"**Interpretation** · how the agent read each Teams reply ({len(replies)})")
+    if replies:
+        _interpretation_table(replies)
+    else:
+        st.caption("No Teams replies in the test in progress yet.")
+    st.divider()
     _run_chats_button()
     current_decisions = _decisions(CURRENT.id)
-    st.markdown(f"**Agent decisions** ({len(current_decisions)})")
+    st.markdown(f"**Agent decisions** · who was asked into each chat ({len(current_decisions)})")
     if current_decisions:
         _decisions_table(current_decisions)
     else:
@@ -182,7 +264,7 @@ with section("In-progress test chats", current_description(CURRENT, sum(len(t.me
 
 
 def _old(cycle_id: int) -> list:
-    return [*threads(_chats(cycle_id), query), *_decisions(cycle_id)]
+    return [*threads(_chats(cycle_id), query), *_decisions(cycle_id), *_teams_interpretations(cycle_id)]
 
 
 def _old_view(items: list) -> None:
@@ -195,6 +277,10 @@ def _old_view(items: list) -> None:
     if decisions:
         st.caption(f"Agent decisions ({len(decisions)})")
         _decisions_table(decisions)
+    interps = [x for x in items if isinstance(x, Interpretation)]
+    if interps:
+        st.caption(f"Teams replies as the agent read them ({len(interps)})")
+        _interpretation_table(interps)
 
 
 DELETE = DeleteControls(engine, settings, clock, actor=actor(principal), unlocked=WRITE, prefix="teams",

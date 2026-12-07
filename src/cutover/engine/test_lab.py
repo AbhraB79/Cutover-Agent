@@ -32,6 +32,7 @@ from cutover.db import (
     CYCLE_OLD,
     AppState,
     ChatPost,
+    ChatReply,
     ControlRequest,
     DashboardDigest,
     Followup,
@@ -477,7 +478,8 @@ HANDLERS[SET_CUTOVER_START] = _handle_cutover_start
 
 DELETE_CONFIRM = "DELETE"
 # Children before parents (mock_chat_messages -> mock_chats). Everything a cycle simulated.
-_CYCLE_DATA = (MockChatMessage, MockChat, ChatPost, Interpretation, Notification, Followup, DashboardDigest, Message)
+_CYCLE_DATA = (MockChatMessage, MockChat, ChatPost, ChatReply, Interpretation, Notification, Followup, DashboardDigest,
+               Message)
 
 
 def delete_refusal(settings: Settings) -> str | None:
@@ -544,7 +546,7 @@ def delete_old_cycles(engine: Engine, settings: Settings, *, cycles: list[int] |
 
 def _real_provider(s: Session, cid: int) -> str | None:
     """The first non-mock provider found in a cycle's records, or None (all simulated)."""
-    for model in (Message, Notification, ChatPost):
+    for model in (Message, Notification, ChatPost, ChatReply):
         found = s.scalar(select(model.provider).where(model.cycle_id == cid, model.provider.is_not(None),
                                                       model.provider != "mock").limit(1))
         if found:
