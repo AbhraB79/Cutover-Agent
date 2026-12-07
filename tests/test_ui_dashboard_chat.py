@@ -11,9 +11,10 @@ from streamlit.testing.v1 import AppTest
 from chat_helpers import NOW, T1, T3, build
 from cutover.config import get_settings
 from cutover.db import Event
-from cutover.engine.queries import completion_curve, ladder_counts, progress_by, snapshot
+from cutover.engine.queries import completion_curve, progress_by, snapshot
 from cutover.ui import charts
 from llm_fakes import ScriptedChatLLM, final_turn, tool_turn
+from ui_helpers import as_viewer
 
 VIEWS = Path(__file__).resolve().parents[1] / "src" / "cutover" / "ui" / "views"
 
@@ -97,14 +98,13 @@ def test_chart_builders(ui, mode):
         rows = snapshot(s, make_principal(s, role="Leadership"), NOW, get_settings()).rows
     pal = charts.palette(mode)
     fig = charts.status_by(progress_by(rows, "phase"), "phase", mode)
-    assert [t.name for t in fig.data] == ["Completed", "In Progress", "Ready", "Waiting", "On Hold", "Blocked"]
+    assert [t.name for t in fig.data] == ["✔ Completed", "▶ In Progress", "● Ready", "◷ Waiting", "⏸ On Hold",
+                                          "✖ Blocked"]  # Phase 10: icon + word, never colour alone
     assert [t.marker.color for t in fig.data] == [pal[g] for g in
                                                   ("completed", "in_progress", "ready", "waiting", "on_hold", "blocked")]
     assert len(charts.completion_curve(completion_curve(rows), NOW, mode).data) == 2
     over = charts.overdue_bars(rows, mode)
     assert over.data[0].y[0].startswith("★ ") and not over.layout.showlegend
-    ladder = charts.ladder_bars(ladder_counts(rows), mode)
-    assert len(ladder.data[0].x) == 9 and ladder.data[0].marker.color == pal["series1"]
     fc = charts.forecast_dumbbell(rows, NOW, mode)
     assert [t.name for t in fc.data[1:]] == ["Planned finish", "Forecast finish"]
     assert fc.data[2].marker.color == pal["series1"] and fc.data[1].marker.color == pal["series2"]
@@ -146,8 +146,8 @@ def test_dashboard_says_cannot_forecast_for_undated_plan_without_anchor(tmp_path
     get_settings.cache_clear()
     st.cache_resource.clear()
     try:
-        at = AppTest.from_file(str(VIEWS / "dashboard.py"), default_timeout=30).run()
-        at.selectbox(key="viewer_role_w").select("Cutover Manager").run()
+        at = as_viewer(AppTest.from_file(str(VIEWS / "dashboard.py"), default_timeout=30), "Cutover Manager",
+                       unlocked=True).run()  # Phase 10b: the Cutover Manager viewer needs the password
         assert not at.exception
         assert any("cannot be forecast" in w.value and "Set CUTOVER_START" in w.value for w in at.warning)
         assert any("Cannot forecast" in e.label for e in at.expander)

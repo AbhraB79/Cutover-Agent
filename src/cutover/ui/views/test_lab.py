@@ -1,7 +1,7 @@
 """Test lab (Phase 11): reset a rehearsal, reload the plan, set the cutover start time.
 
-Cutover Manager only. Every action needs the unlocked Cutover Manager (ui.guard.can_write: the
-admin password) AND a typed confirmation word, and it only ENQUEUES a control request: the agent
+Cutover Manager only (viewer.require_role; Phase 10: that viewer itself needs the admin password).
+Every action needs the unlocked Cutover Manager (ui.guard.can_write) AND a typed confirmation word, and it only ENQUEUES a control request: the agent
 executes it under its lease and re-checks every rule itself (engine.control_requests, test_lab).
 This page never writes to the plan or the runtime tables. When the agent is not running, a
 request waits, and the page says so.
@@ -39,7 +39,7 @@ from cutover.engine.test_lab import (
 from cutover.ui.common import get_engine, local
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.plan_report import render_report
-from cutover.ui.viewer import viewer_sidebar
+from cutover.ui.viewer import require_role, viewer_sidebar
 
 LABELS = {cr.RESET_TEST: "Reset test", cr.RELOAD_PLAN: "Reload plan data", cr.SET_CUTOVER_START: "Cutover start time",
           cr.DELETE_OLD_CYCLES: "Delete old tests"}
@@ -53,10 +53,7 @@ clock = SimulatedClock(engine, settings.tz)
 TZ = settings.timezone
 
 st.title("Test lab")
-principal = viewer_sidebar()
-if principal is None or principal.role != Role.CUTOVER_MANAGER:
-    st.info("The Test lab is for the Cutover Manager only.")
-    st.stop()
+principal = require_role(viewer_sidebar(), Role.CUTOVER_MANAGER, page="Test lab")  # Phase 10 page gate
 WRITE = can_write(principal)
 ACTOR = actor(principal)
 if "lab_flash" in st.session_state:
@@ -182,7 +179,7 @@ else:
                 st.error(f"Could not read the file ({type(exc).__name__}).")
             else:
                 st.markdown("**Validation report** (nothing saved yet)")
-                render_report(report)
+                render_report(report, "lab")
                 ready = report.ok
                 upload = (f.name, data)
     statuses = st.radio("Statuses", [KEEP_LABEL, RESET_LABEL] if not TEST_MODE_REFUSAL else [KEEP_LABEL],

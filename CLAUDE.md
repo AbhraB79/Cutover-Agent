@@ -67,6 +67,9 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   post_message), after check_at_send(); tests/test_outbound_guard.py enforces this.
 - Every provider class declares is_real explicitly (no default). UI write actions use
   ui/guard.can_write(). New log fields: metadata only (no message text).
+- A role-restricted UI page calls viewer.require_role() before reading data (hiding it in
+  ui/nav.py is not access control). Page details go in layout.section() (collapsed);
+  never an expander inside an expander.
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
 
 ## Working agreement
@@ -86,15 +89,22 @@ src/cutover/
   redact.py          # redact()/safe_error(): secrets + email addresses out of logs, reasons, UI
   agent/main.py      # agent loop (python -m cutover.agent.main); each step isolated (run_step)
   agent/lease.py     # single-instance DB lease; a second agent waits in standby
-  ui/app.py          # Streamlit UI (Dashboard, Chat, Status, Plan, Readiness incl. All tasks,
-                     #   Simulated Inbox, Simulated Teams (grouped by test cycle), Audit log:
-                     #   Cutover Manager/Leadership only, Test lab: Cutover Manager only)
+  ui/app.py          # Streamlit UI router (Dashboard, Chat, Status: Cutover Manager only, Plan, Readiness
+                     #   incl. All tasks, Simulated Inbox, Simulated Teams (grouped by test cycle),
+                     #   Audit log: CM/Leadership only, Test lab: Cutover Manager only)
+                     #   theme: .streamlit/config.toml (copied into the image)
   ui/views/test_lab.py # Test lab: Reset test, Reload plan data, Cutover start time; only ENQUEUES
   ui/old_tests.py    # in-progress / old test groups + Delete buttons (enqueue) on Inbox and Teams
   ui/plan_report.py  # the plan validation report shared by the Plan page and the Test lab
   ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
-  ui/guard.py        # write actions: Cutover Manager viewer + UI_ADMIN_PASSWORD (can_write)
-  ui/charts.py       # Plotly builders; colours from the validated dataviz palette
+  ui/guard.py        # UI_ADMIN_PASSWORD unlock: needed to BE the Cutover Manager viewer (10b) and to write
+  ui/charts.py       # Plotly builders; light colours from ui/theme.py
+  ui/theme.py        # palette "Harbour": ONE source for charts + .streamlit/config.toml (tests/test_theme.py)
+  ui/layout.py       # section(): collapsed one-line section (title, count, description), keyed
+  ui/nav.py          # pages_for(role): menu per role (cosmetic; pages check with viewer.require_role)
+  ui/ladder_view.py  # per-task follow-up ladder view model (read-only, access-checked); Done/Next/Pending/
+                     #   Skipped/Held per step; escalation addresses only for CM/Leadership viewers
+  ui/ladder_panel.py # render_ladder(): overdue-task dropdown + step timeline (Dashboard + Readiness Follow-ups)
   engine/            # deterministic cutover logic (readiness, states, escalation)
     interpreter.py   # reply classification schema + prompt (pure)
     handlers.py      # reply rules decide() + process_replies() (FR-06..08)

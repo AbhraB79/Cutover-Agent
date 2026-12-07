@@ -1,5 +1,5 @@
 """The plan validation / import report, shared by the Plan page and the Test lab (Phase 11),
-so both show exactly the same view of a plan."""
+so both show exactly the same view of a plan (Phase 10 layout: tiles visible, lists collapsed)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from cutover.engine.plan_import import ImportReport
+from cutover.ui.layout import section
 
 
 def _items_df(items) -> pd.DataFrame:
@@ -18,7 +19,9 @@ def _items_df(items) -> pd.DataFrame:
     )
 
 
-def render_report(report: ImportReport) -> None:
+def render_report(report: ImportReport, prefix: str) -> None:
+    """Tiles visible, lists collapsed. prefix keeps widget keys unique: the report renders twice
+    (validation result and latest import)."""
     if not report.ok:
         st.error(f"FAILED: {report.fatal}")
     c = report.counts
@@ -30,21 +33,35 @@ def render_report(report: ImportReport) -> None:
     ], strict=True):
         col.metric(label, c.get(key, 0))
 
-    if report.errors:
-        st.markdown("**Errors**")
-        st.dataframe(_items_df(report.errors), hide_index=True, width="stretch")
-    if report.quarantined:
-        st.markdown("**Quarantined tasks** (will never become ready until the plan is fixed and re-imported)")
-        st.dataframe(pd.DataFrame([{"Task ID": k, "Reason": v} for k, v in report.quarantined.items()]),
-                     hide_index=True, width="stretch")
-    if report.extra_teams:
-        st.markdown("**Additional teams from merged rows** (informational, not used for emails)")
-        st.dataframe(pd.DataFrame([{"Task ID": k, "Additional team(s)": "; ".join(v)}
-                                   for k, v in report.extra_teams.items()]), hide_index=True, width="stretch")
-    if report.warnings:
-        st.markdown("**Warnings by type**")
-        by_code = Counter(w.code for w in report.warnings)
-        for code, n in sorted(by_code.items(), key=lambda kv: -kv[1]):
-            with st.expander(f"{code} — {n}"):
-                st.dataframe(_items_df([w for w in report.warnings if w.code == code]),
-                             hide_index=True, width="stretch")
+    with section("Errors", "Rows the import rejected; fix them in the plan file and re-import",
+                 key=f"{prefix}_errors", count=len(report.errors), icon=":material/error:"):
+        if report.errors:
+            st.dataframe(_items_df(report.errors), hide_index=True, width="stretch")
+        else:
+            st.caption("No errors.")
+    with section("Quarantined tasks", "Never become ready until the plan is fixed and re-imported",
+                 key=f"{prefix}_quarantine", count=len(report.quarantined), icon=":material/lock:"):
+        if report.quarantined:
+            st.dataframe(pd.DataFrame([{"Task ID": k, "Reason": v} for k, v in report.quarantined.items()]),
+                         hide_index=True, width="stretch")
+        else:
+            st.caption("No task is quarantined.")
+    with section("Additional teams for merged rows", "Extra teams from continuation rows (informational, "
+                 "not used for emails)", key=f"{prefix}_extra", count=len(report.extra_teams),
+                 icon=":material/group_add:"):
+        if report.extra_teams:
+            st.dataframe(pd.DataFrame([{"Task ID": k, "Additional team(s)": "; ".join(v)}
+                                       for k, v in report.extra_teams.items()]), hide_index=True, width="stretch")
+        else:
+            st.caption("No merged rows with extra teams.")
+    with section("Warnings by type", "Problems the import worked around, grouped by warning code",
+                 key=f"{prefix}_warnings", count=len(report.warnings), icon=":material/warning:"):
+        if report.warnings:
+            by_code = sorted(Counter(w.code for w in report.warnings).items(), key=lambda kv: -kv[1])
+            st.dataframe(pd.DataFrame([{"Code": c, "Count": n} for c, n in by_code]), hide_index=True)
+            for tab, (code, _) in zip(st.tabs([f"{c} ({n})" for c, n in by_code]), by_code, strict=True):
+                with tab:
+                    st.dataframe(_items_df([w for w in report.warnings if w.code == code]),
+                                 hide_index=True, width="stretch")
+        else:
+            st.caption("No warnings.")

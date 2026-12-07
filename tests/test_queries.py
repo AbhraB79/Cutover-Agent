@@ -10,7 +10,7 @@ from chat_helpers import NOW, T1, T3, build, settings
 from cutover.adapters.mail_mock import MockMailProvider
 from cutover.engine.access import make_principal
 from cutover.engine.followups import process_followups
-from cutover.engine.queries import completion_curve, kpis, ladder_counts, progress_by, snapshot
+from cutover.engine.queries import completion_curve, kpis, progress_by, snapshot
 from cutover.engine.task_repo import override_status
 
 
@@ -63,8 +63,6 @@ def test_status_reason_and_ladder_stage(env):
     assert by["A"].ladder_stage == "reminder 1" and by["A"].next_followup == "reminder 2"
     assert by["C"].group == "on_hold" and by["C"].status_reason == "waiting for bank confirmation"
     assert by["C"].ladder_stage is None or by["C"].next_followup is None
-    counts = ladder_counts(list(by.values()))
-    assert counts["reminder 1"] >= 1 and set(counts) >= {"not started", "finished"}
 
 
 def test_aggregations(env):

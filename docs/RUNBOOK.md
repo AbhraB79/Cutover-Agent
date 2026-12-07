@@ -34,7 +34,16 @@ expires after 3 × poll interval (real time) and a restarted agent takes over.
   - Assignees see only their own tasks and mail.
   - A Workstream Lead sees their stream.
   - The Cutover Manager and Leadership see everything.
-- Every **write action** needs the viewer "Cutover Manager" plus `UI_ADMIN_PASSWORD`. That covers:
+  - The **Status page** (heartbeat, lease, digest "send now", configuration) is for the
+    Cutover Manager only. Every other role gets "Access denied", even with a typed URL.
+    Leadership finds the dashboard email schedule on the Dashboard ("Dashboard email" section).
+- Pages show headline numbers; details are in collapsed sections. Open one by clicking its line.
+- **Choosing the viewer "Cutover Manager" needs `UI_ADMIN_PASSWORD`** (Phase 10b). Until
+  the password is entered in the sidebar, the session is no viewer at all: Cutover Manager
+  pages such as Status say "Access denied". "Lock (leave Cutover Manager)" in the sidebar ends
+  it. After you rotate the password, every unlocked session falls back to locked.
+  Leadership needs no password: a known PoC gap until real sign-in.
+- The same unlock covers every **write action**:
   - time travel;
   - pause;
   - status override;
@@ -43,7 +52,7 @@ expires after 3 × poll interval (real time) and a restarted agent takes over.
   - Resend;
   - plan import;
   - sending the digest.
-- With an empty `UI_ADMIN_PASSWORD`, every write action is disabled.
+- With an empty `UI_ADMIN_PASSWORD`, nobody can view as Cutover Manager, so every write action is disabled.
 - Failed unlock attempts are audited (`ui_unlock_failed`). Audit rows name the viewer, e.g. `ui:Cutover Manager`.
 
 ## 3. Pause and resume (FR-09)
@@ -55,6 +64,12 @@ Readiness page → "Global pause" → enter a reason → **Pause agent**. While 
 - a message already queued is held back at the last moment.
 
 **Resume** continues with only the *next* step of each overdue task (no burst).
+
+**Follow-up ladder view.** Dashboard → "Follow-up ladder" and Readiness → "Follow-ups" show ONE
+overdue task at a time (dropdown, most minutes late first). Each step is Done (time + recipient),
+Next (due time), Pending (scheduled time, or "time unknown" when the task is not eligible),
+Skipped (nobody to contact or not delivered, with the reason) or Held (global pause is on).
+Times use `TIMEZONE`. Only Cutover Manager and Leadership viewers see escalation addresses.
 
 **Circuit breaker.** The agent pauses itself when the real emails + chat posts of the last
 hour reach `MAX_OUTBOUND_PER_HOUR` (events `circuit_breaker_tripped` and `pause_on`, actor

@@ -5,6 +5,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY alembic.ini .
 COPY src ./src
+COPY .streamlit ./.streamlit
 COPY tests ./tests
 RUN useradd -m appuser && mkdir -p /data && chown appuser /data
 USER appuser

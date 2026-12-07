@@ -492,3 +492,27 @@ def test_a_failed_backup_is_recorded_and_the_agent_survives(mail_env, tmp_path, 
     view = _lab_request(engine, clock, _lab_settings(tmp_path), confirm="RESET")
     assert view.state == "failed" and "nothing changed" in view.result["error"]
     assert _cycle(engine) == 1
+
+
+def test_the_follow_up_ladder_panel_shows_only_this_cycles_steps(mail_env):
+    """Phase 10 ladder view + Phase 11 cycles: an old test's reminder is not 'Done' in the new test."""
+    from cutover.engine.access import Principal, Role
+    from cutover.engine.queries import snapshot
+    from cutover.ui.ladder_view import load_ladder
+
+    engine, clock, _ = mail_env
+    manager_ = Principal(role=Role.CUTOVER_MANAGER)
+
+    def ladder_states(when):
+        with Session(engine) as s:
+            row = snapshot(s, manager_, when, fu_settings()).by_id()["A"]
+            v = load_ladder(s, manager_, row, when, fu_settings(), paused=False)
+        return {x.label: x.state for x in v.steps}
+
+    _notify(engine, clock, at(8, 30))
+    _followups(engine, clock, at(10, 20))  # cycle 1: reminder 1 sent
+    first = ladder_states(at(10, 25))
+    done_label = next(label for label, state in first.items() if state == "Done")
+    _reset(engine, clock)
+    _notify(engine, clock, at(8, 30))
+    assert ladder_states(at(10, 25))[done_label] != "Done"  # cycle 2: not sent yet

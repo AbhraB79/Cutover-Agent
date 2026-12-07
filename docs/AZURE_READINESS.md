@@ -7,7 +7,7 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
 - ☐ **Sign-in with Microsoft Entra ID** in place of the "Viewing as" picker. Options are App Service Easy Auth or MSAL in Streamlit.
   - Map the signed-in user to a `Principal` in `ui/viewer.py`.
   - Roles come from Entra groups: Cutover Manager, Workstream Lead (per stream), Leadership.
-  - Remove `UI_ADMIN_PASSWORD` once SSO is in place.
+  - Remove `UI_ADMIN_PASSWORD` once SSO is in place. Until then (Phase 10b) it gates choosing the Cutover Manager viewer; Leadership is still unprotected.
 - ☑ Role-based access is enforced in code (`engine/access.py`, `ui/guard.py`). Tools take the user from the session, never from LLM arguments.
 - ☐ Put the UI behind a private endpoint or VNet integration. Never expose it publicly without SSO.
 

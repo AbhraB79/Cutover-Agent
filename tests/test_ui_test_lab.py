@@ -83,14 +83,15 @@ def keys(at, kind) -> set[str]:
 @pytest.mark.parametrize("role", ["Leadership", "Workstream Lead", "Assignee"])
 def test_other_roles_see_no_test_lab(lab, role):
     at = run(as_viewer(AppTest.from_file(PAGE, default_timeout=30), role))
-    assert "for the Cutover Manager only" in texts(at)
-    assert "lab_reset" not in keys(at, "button")
+    assert "Access denied: the Test lab page is for the Cutover Manager only" in texts(at)
+    assert "lab_reset" not in keys(at, "button") and "Effective:" not in texts(at)
 
 
-def test_a_locked_manager_sees_status_but_no_actions(lab):
+def test_a_locked_manager_is_not_the_cutover_manager(lab):
+    """Phase 10b: without the admin password there is no Cutover Manager viewer, so no Test lab."""
     at = run(as_viewer(AppTest.from_file(PAGE, default_timeout=30), "Cutover Manager"))
+    assert "Access denied" in texts(at) and "Effective:" not in texts(at)
     assert {"lab_reset", "lab_reload", "lab_start"}.isdisjoint(keys(at, "button"))
-    assert "Cutover Manager only" in texts(at) and "Effective:" in texts(at)
 
 
 # --- agent status ----------------------------------------------------------------------------------------

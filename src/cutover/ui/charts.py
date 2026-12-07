@@ -1,18 +1,14 @@
 """Plotly figures for the dashboard (FR-13). Pure builders: rows in, figure out.
 
-Colours follow the dataviz reference palette and were checked with its validator:
-status groups use the fixed status steps (good / serious / critical) plus three
-categorical slots, in a stack order whose adjacent pairs pass the colour-blind and
-normal-vision checks. Light and dark are separate selected steps, not a flip.
-Identity is never colour alone: legend + hover on every chart, counts printed on the
-bars, and every chart has a table view next to it on the page.
+Light mode (the configured theme) takes every colour from ui/theme.py, the palette shared
+with .streamlit/config.toml and validated in tests/test_theme.py: status fills alternate
+dark / light along the stack order, so neighbours stay apart for colour-blind viewers, and the
+count printed on each segment uses that fill's ink (white or near-black, >= 4.5:1).
+Identity is never colour alone: legend names carry an icon, On hold and Blocked are hatched,
+hover + counts on every bar, and every chart has a table view next to it on the page.
 
-Ready is magenta (reference slot 5), not aqua: aqua next to the Completed green failed the
-validator's normal-vision floor (ΔE 12.1 light / 11.6 dark, < 15). With magenta, Completed vs
-Ready is ΔE 35.1 light / 38.2 dark (CVD 14.2 / 10.1), and every adjacent pair of the stack
-order completed, in_progress, ready, waiting, on_hold, blocked passes in both modes. (The
-status orange used for On hold sits just outside the dark lightness band; status steps are
-fixed by the palette and never re-stepped.)
+The dark palette is the Phase 8 fallback for a viewer who switches Streamlit to dark mode
+(the configured theme is light); its fills all use white ink.
 """
 
 from __future__ import annotations
@@ -21,20 +17,27 @@ from datetime import datetime
 
 import plotly.graph_objects as go
 
-from cutover.engine.queries import GROUP_LABEL, GROUPS, LADDER_STAGES, TaskRow
+from cutover.engine.queries import GROUP_LABEL, GROUPS, TaskRow
+from cutover.ui import theme
 
 PALETTES = {
-    "light": {"completed": "#0aac23", "in_progress": "#257de0", "ready": "#ee7fac", "waiting": "#6a4ce2",
-              "on_hold": "#f18a59", "blocked": "#dc3c3d", "series1": "#257de0", "series2": "#f47230",
-              "text2": "#666666", "grid": "#e6e6e6", "surface": "#ffffff", "now": "#9c9c9c", "on_fill": "#ffffff"},
+    "light": {**theme.STATUS_FILL, "series1": theme.SERIES_1, "series2": theme.SERIES_2,
+              "text2": theme.TEXT_SECONDARY, "grid": theme.GRID, "surface": theme.BACKGROUND, "now": "#6b7280",
+              "ink": dict(theme.STATUS_INK)},
     "dark": {"completed": "#0aac23", "in_progress": "#338ced", "ready": "#e24d8b", "waiting": "#9887ef",
              "on_hold": "#f18a59", "blocked": "#dc3c3d", "series1": "#338ced", "series2": "#e76624",
-             "text2": "#9c9c9c", "grid": "#383838", "surface": "#191919", "now": "#666666", "on_fill": "#ffffff"},
+             "text2": "#9c9c9c", "grid": "#383838", "surface": "#191919", "now": "#666666",
+             "ink": dict.fromkeys(GROUPS, "#ffffff")},
 }
 
 
 def palette(mode: str | None) -> dict:
     return PALETTES["dark" if mode == "dark" else "light"]
+
+
+def legend_name(group: str) -> str:
+    """'✖ Blocked': an icon next to the word, so the legend does not depend on colour."""
+    return f"{theme.STATUS_ICON[group]} {GROUP_LABEL[group]}"
 
 
 def _layout(fig: go.Figure, pal: dict, *, height: int, legend: bool = True, **kw) -> go.Figure:
@@ -56,13 +59,17 @@ def status_by(progress: list[dict], dim: str, mode: str | None) -> go.Figure:
     for g in GROUPS:
         counts = [p[g] for p in progress]
         totals = [p["total"] for p in progress]
+        marker = {"color": pal[g], "line": {"color": pal["surface"], "width": 2}}
+        if g in theme.STATUS_PATTERN:  # hatch: On hold / Blocked readable without colour
+            marker["pattern"] = {"shape": theme.STATUS_PATTERN[g], "fgcolor": pal["ink"][g], "fgopacity": 0.35,
+                                 "size": 8, "solidity": 0.15}
         fig.add_bar(
             y=cats, x=[100 * c / t if t else 0 for c, t in zip(counts, totals, strict=True)], orientation="h",
-            name=GROUP_LABEL[g], marker={"color": pal[g], "line": {"color": pal["surface"], "width": 2}},
+            name=legend_name(g), legendgroup=g, marker=marker,
             customdata=list(zip(counts, totals, strict=True)),
-            # the count on each segment (blank for 0); label ink on a fill is white (palette)
+            # the count on each segment (blank for 0), in the ink chosen for that fill (>= 4.5:1)
             text=[str(c) if c else "" for c in counts], textposition="inside", insidetextanchor="middle",
-            textfont={"color": pal["on_fill"], "size": 12}, constraintext="none",
+            textfont={"color": pal["ink"][g], "size": 12}, constraintext="none",
             hovertemplate=f"%{{y}}<br>{GROUP_LABEL[g]}: %{{customdata[0]}} of %{{customdata[1]}} "
                           "(%{x:.0f}%)<extra></extra>")
     _layout(fig, pal, height=max(160, 46 * len(cats) + 70), barmode="stack")
@@ -101,21 +108,6 @@ def overdue_bars(rows: list[TaskRow], mode: str | None, top: int = 20) -> go.Fig
     _layout(fig, pal, height=max(160, 26 * len(late) + 60), legend=False)
     fig.update_yaxes(autorange="reversed", automargin=True)
     fig.update_xaxes(title=None, ticksuffix=" min", rangemode="tozero")
-    return fig
-
-
-def ladder_bars(counts: dict[str, int], mode: str | None) -> go.Figure:
-    """Tasks per follow-up stage. One series in one colour: the x axis names every stage
-    (a 9-step blue ramp fails the palette validator's adjacent-step check)."""
-    pal = palette(mode)
-    stages = list(LADDER_STAGES)
-    fig = go.Figure(go.Bar(
-        x=stages, y=[counts.get(s, 0) for s in stages], marker={"color": pal["series1"]},
-        marker_cornerradius=4, hovertemplate="%{x}: %{y} task(s)<extra></extra>",
-        text=[str(counts.get(s, 0)) if counts.get(s, 0) else "" for s in stages], textposition="outside",
-        textfont={"color": pal["text2"]}, cliponaxis=False))
-    _layout(fig, pal, height=260, legend=False)
-    fig.update_yaxes(rangemode="tozero", dtick=1)
     return fig
 
 
