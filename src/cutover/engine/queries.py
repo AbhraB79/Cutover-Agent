@@ -92,6 +92,8 @@ class TaskRow:
     auto_summary: bool = False
     children_done: int = 0
     children_total: int = 0
+    team: str | None = None  # plan "Team" column (a workstream is the Stream column, not Team)
+    owner: str | None = None  # Assigned To, else the primary email
 
 
 @dataclass(frozen=True)
@@ -262,7 +264,8 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
             cannot_forecast=tf.cannot_forecast if tf else None, forecast_note=tf.note if tf else "",
             auto_summary=v.auto_summary,
             children_done=sum(canonical(views[c].status) == COMPLETED for c in kids.get(tid, []) if c in views),
-            children_total=sum(c in views for c in kids.get(tid, []))))
+            children_total=sum(c in views for c in kids.get(tid, [])),
+            team=t.team, owner=(t.assigned_to or t.primary_email)))
     return snap
 
 

@@ -166,10 +166,13 @@ Changing `UI_ADMIN_PASSWORD` logs out every UI session that was unlocked.
 - **What to do:**
   1. Wait for the API, or check the key (section 9).
   2. Release the held tasks with status overrides after checking each reply.
-- **Chat during an outage:** Leadership and Cutover Manager questions about overdue tasks or
-  the schedule cannot be recognised, so they fall back to the normal chat, which shows its
-  fallback answer. The Dashboard shows the same numbers. Audit events record `topic_check`
-  with the error.
+- **Chat during an outage:** every question gets the fallback answer. The Dashboard shows the
+  same numbers.
+- **"I could not verify that answer…" in Chat:** the model's answer contained a number, task
+  ID, name or email that no tool returned for that question, even after one correction. Nothing
+  wrong was shown. The audit event (`chat_query`) records `verification: failed`, without text.
+  - Asking more specifically usually works.
+  - If it happens often, check the model setting (`ANTHROPIC_MODEL`).
 
 ## 11. What is logged
 

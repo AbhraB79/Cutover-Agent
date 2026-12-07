@@ -1,5 +1,13 @@
 """Read-only chatbot (FR-10 leadership status, FR-12 role-based work queue, FR-13 via chat).
 
+Phase 12 change request: ONE conversation loop for every role, with the whole conversation
+history each turn. Leadership / Cutover Manager / Workstream Leads get analysis tools
+(overdue_by, find_tasks with paging, completion_curve) and chart / table tools that render a
+STORED tool result by reference (the model chooses type and grouping, never the values).
+The Cutover Manager also gets delay_what_if. Every final answer passes the precision guard
+(engine.chat_guard): numbers, task IDs, names and emails must come from this question's tool
+results; one correction round, then "could not verify" (the unverified text is never shown).
+
 Code decides, the LLM only phrases (golden rule 1):
 - the model can only call the read-only tools below; there is no tool that writes;
 - every tool reads one Snapshot built for the session's Principal (engine.access),
@@ -29,16 +37,30 @@ from cutover.adapters.llm import ChatLLM, ToolCall
 from cutover.clock import Clock
 from cutover.config import Settings
 from cutover.db import Task, record_event, to_naive_utc
-from cutover.engine.access import Principal
+from cutover.engine import chat_guard
+from cutover.engine.access import AccessError, Principal, Role
 from cutover.engine.interpreter import clip, neutralise
-from cutover.engine.queries import GROUP_LABEL, Snapshot, TaskRow, kpis, progress_by, snapshot
+from cutover.engine.leader_brief import BRIEF_ROLES, build_brief, hm
+from cutover.engine.queries import (
+    GROUP_LABEL,
+    Snapshot,
+    TaskRow,
+    completion_curve,
+    kpis,
+    progress_by,
+    snapshot,
+    work_rows,
+)
 
 log = logging.getLogger("cutover.chat")
 
-MAX_ROUNDS = 6  # model calls per question
+MAX_ROUNDS = 8  # model calls per question (+1 correction round, see VERIFY_RETRIES)
+VERIFY_RETRIES = 1
 MAX_LIST = 50
 MAX_TEXT = 300
-HISTORY_TURNS = 4
+HISTORY_TURNS = 100  # the whole conversation (a hard cap only against runaway sessions)
+UNVERIFIED = ("I could not verify that answer against the cutover data, so I am not showing it. Please ask "
+              "again, more specifically, or check the Dashboard.")
 FALLBACK = ("Sorry, I could not answer that right now. The Dashboard page shows the current status; "
             "the Cutover Manager can help with anything else.")
 NOT_FOUND = "not found (no such task, or it is outside your view)"
@@ -76,9 +98,76 @@ TOOLS: list[dict] = [
                                "cutover end, slip in minutes, the critical path, tasks at risk and tasks that "
                                "cannot be forecast. Report these numbers as given; never compute your own.", {}),
     _tool("final_answer", "ALWAYS finish with this: the answer for the viewer and the task IDs it mentions.",
-          {"answer": {"type": "string", "description": "Short plain-text answer."},
-           "task_ids": {"type": "array", "items": {"type": "string"}}}),
+          {"answer": {"type": "string", "description": "Plain-text answer."},
+           "task_ids": {"type": "array", "items": {"type": "string"}},
+           "offers_choice": {"type": "boolean",
+                             "description": "true when the answer ends by offering a yes/no choice, e.g. "
+                                            "'Would you like the list?' (the app then shows Yes / No buttons)."}}),
 ]
+
+_NULL_STR = {"type": ["string", "null"]}
+DIMENSIONS = {  # dimension -> (TaskRow field, what it is in the plan)
+    "workstream": ("stream", "the plan's Stream column (a workstream IS a Stream; not the Team column)"),
+    "stream": ("stream", "the plan's Stream column"),
+    "team": ("team", "the plan's Team column"),
+    "phase": ("phase", "the plan's Cutover Phase column"),
+    "system": ("system", "the plan's System Details column"),
+    "owner": ("owner", "the plan's Assigned To column (or the primary email when it is blank)"),
+}
+GROUP_VALUES = ("overdue", "critical_overdue", "on_critical_path", "worst_minutes_late")
+SORTS = ("most_late", "plan_order", "planned_end")
+
+# Leadership, Cutover Manager, Workstream Lead (always within the viewer's scope)
+ANALYSIS_TOOLS: list[dict] = [
+    _tool("overdue_by", "Overdue tasks grouped by one dimension, with counts per group: overdue, critical_overdue, "
+                        "on_critical_path and worst_minutes_late. 'workstream' means the plan's Stream column (the "
+                        "same as 'stream'); 'team' is the separate Team column; 'owner' is Assigned To. Returns a "
+                        "result_id usable with make_chart and show_table.",
+          {"dimension": {"type": "string", "enum": list(DIMENSIONS)}}),
+    _tool("find_tasks", "List tasks with filters and paging (offset/limit). Filters are exact names (case-insensitive) "
+                        "or null. 'stream' is the workstream (Stream column); 'team' is the Team column; 'owner' is "
+                        "Assigned To. Returns total_matching, has_more, next_offset and a result_id for show_table.",
+          {"status_group": {"type": "string", "enum": list(STATUS_GROUPS)},
+           "stream": _NULL_STR, "team": _NULL_STR, "phase": _NULL_STR, "system": _NULL_STR, "owner": _NULL_STR,
+           "overdue_only": {"type": "boolean"}, "critical_only": {"type": "boolean"},
+           "sort": {"type": "string", "enum": list(SORTS)},
+           "offset": {"type": "integer", "description": "0 for the first page."},
+           "limit": {"type": "integer", "description": f"Rows per page, 1 to {MAX_LIST}."}}),
+    _tool("completion_curve", "Cumulative completed tasks over time: planned (by planned end) and actual (by actual "
+                              "end). Returns a result_id usable with make_chart (chart_type 'line').", {}),
+    _tool("make_chart", "Show a chart in the chat, built by the application from a STORED tool result (result_id). "
+                        "You choose the chart type and which value to plot; you cannot supply numbers. bar / pie: "
+                        "an overdue_by result; line: a completion_curve result (value 'cumulative').",
+          {"result_id": {"type": "string"}, "chart_type": {"type": "string", "enum": ["bar", "pie", "line"]},
+           "value": {"type": "string", "enum": [*GROUP_VALUES, "cumulative"]}}),
+    _tool("show_table", "Show a table in the chat, built by the application from a STORED tool result (result_id "
+                        "of overdue_tasks, find_tasks or overdue_by). max_rows: how many rows (1 to 50).",
+          {"result_id": {"type": "string"}, "max_rows": {"type": "integer"}}),
+]
+BRIEF_TOOL = _tool("cutover_brief", "The short status brief computed by code: number of overdue tasks, number of "
+                                    "critical overdue tasks, forecast delay of the cutover end, and suggested_brief "
+                                    "(at most three sentences) to copy word for word.", {})
+CM_TOOLS: list[dict] = [
+    _tool("delay_what_if", "Cutover Manager only. If one open task finishes delay_minutes later: predicted cutover "
+                           "end now and with the delay, extra delay on the cutover end (0 = absorbed by slack), "
+                           "whether the task is on the critical path, tasks pushed past their planned end and the "
+                           "new critical path. Read-only: changes nothing.",
+          {"task_id": _TASK_ID, "delay_minutes": {"type": "integer", "description": "1 to 10080."}}),
+]
+ANALYSIS_ROLES = (Role.LEADERSHIP, Role.CUTOVER_MANAGER, Role.WORKSTREAM_LEAD)
+
+
+def tools_for(principal: Principal) -> list[dict]:
+    """THE tool list of a role (golden rule 7): the model is only offered these, and ToolBox
+    refuses anything else. Assignees keep the original tools."""
+    base = [t for t in TOOLS if t["name"] != "final_answer"]
+    if principal.role in ANALYSIS_ROLES:
+        base += ANALYSIS_TOOLS
+    if principal.role in BRIEF_ROLES:
+        base.append(BRIEF_TOOL)
+    if principal.role == Role.CUTOVER_MANAGER:
+        base += CM_TOOLS
+    return base + [t for t in TOOLS if t["name"] == "final_answer"]
 
 
 class _ListArgs(BaseModel):
@@ -108,6 +197,46 @@ class _FinalArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     answer: str = Field(max_length=6000)
     task_ids: list[str] = Field(default_factory=list, max_length=200)
+    offers_choice: bool = False
+
+
+class _ByArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dimension: str
+
+
+class _FindArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status_group: str = "all"
+    stream: str | None = None
+    team: str | None = None
+    phase: str | None = None
+    system: str | None = None
+    owner: str | None = None
+    overdue_only: bool = False
+    critical_only: bool = False
+    sort: str = "most_late"
+    offset: int = Field(0, ge=0)
+    limit: int = Field(20, ge=1, le=MAX_LIST)
+
+
+class _ChartArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    result_id: str = Field(min_length=1, max_length=20)
+    chart_type: str
+    value: str
+
+
+class _TableArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    result_id: str = Field(min_length=1, max_length=20)
+    max_rows: int = Field(10, ge=1, le=MAX_LIST)
+
+
+class _WhatIfArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_id: str = Field(min_length=1, max_length=64)
+    delay_minutes: int
 
 
 class _NoArgs(BaseModel):
@@ -129,10 +258,44 @@ that the Cutover Manager can do it in the application.
 - Never invent tasks, numbers, people or statuses. If the tools do not return it, say so. \
 A task that is "not found" may not exist or may be outside the viewer's view: say only \
 that you cannot find it.
+- PRECISION (checked by the application): every number, task ID, task name and email \
+address in your answer must be copied exactly from a tool result of THIS question. Write \
+numbers as digits. Copy times, dates and durations exactly as given (use the *_text \
+fields, e.g. "1 h 15 min"). Earlier answers in the conversation are NOT a source: call the \
+tools again. An answer with anything else is not shown to the viewer.
+- Answer exactly what was asked, in as much detail as is useful. Never repeat an earlier \
+answer unless the viewer asks for it again.
 - Times are in {tz}. "Now" means the simulated time returned by my_scope.
-- Keep answers short and plain text (no markdown tables, no links, no images).
+- Plain text only (no markdown tables, no links, no images). For a chart or a table, call \
+make_chart / show_table with a result_id: the application draws it from the tool result.
 - Always finish by calling final_answer with the answer and the task IDs it mentions.
+{role_rules}"""
+
+BRIEF_RULE = """- The FIRST general question in this conversation about overdue tasks or the schedule \
+(e.g. "how are we doing?", "are we late?", "what is overdue?") gets the short brief: call \
+cutover_brief and answer with its suggested_brief word for word (at most three sentences). \
+{brief_followup}
+- Any later or more specific question (a breakdown, a chart, one workstream, one task, a \
+"yes" to the offer) is answered as asked, with the tools, never with the brief again.
 """
+LEADERSHIP_FOLLOWUP = "It ends with \"Would you like the list?\": set offers_choice true. If the viewer says yes, " \
+                      "call overdue_tasks and show_table with its result_id."
+MANAGER_FOLLOWUP = "Then ALSO call overdue_tasks and show_table with its result_id and max_rows 10, so the " \
+                   "Cutover Manager sees the top 10 at once (no offer, offers_choice false)."
+ANALYSIS_RULE = """- "Workstream" means the plan's Stream column (overdue_by dimension "workstream" or \
+"stream", find_tasks filter "stream"); "team" is the separate Team column.
+"""
+
+
+def role_rules(principal: Principal) -> str:
+    rules = ""
+    if principal.role in ANALYSIS_ROLES:
+        rules += ANALYSIS_RULE
+    if principal.role == Role.LEADERSHIP:
+        rules += BRIEF_RULE.format(brief_followup=LEADERSHIP_FOLLOWUP)
+    elif principal.role == Role.CUTOVER_MANAGER:
+        rules += BRIEF_RULE.format(brief_followup=MANAGER_FOLLOWUP)
+    return rules
 
 
 # --- tool box -------------------------------------------------------------------------------
@@ -150,20 +313,36 @@ def _when(dt: datetime | None, settings: Settings) -> str | None:
 
 
 class ToolBox:
-    """Executes tool calls against ONE snapshot for ONE principal. Read-only."""
+    """Executes tool calls against ONE snapshot for ONE principal and ONE question. Read-only.
 
-    def __init__(self, snap: Snapshot, settings: Settings) -> None:
+    results: every tool result that can be charted / tabled, by result_id ("r1", ...).
+    charts / tables: what make_chart / show_table produced (values copied from results by code).
+    evidence: every value the model was shown (engine.chat_guard checks the answer against it).
+    """
+
+    def __init__(self, snap: Snapshot, settings: Settings, *, whatif: tuple | None = None) -> None:
         self.snap = snap
         self.settings = settings
         self.rows = snap.by_id()
-        self.returned_ids: set[str] = set()  # every task ID any tool has shown so far
+        self.returned_ids: set[str] = set()  # every task ID any tool has shown this question
+        self.allowed = {t["name"] for t in tools_for(snap.principal)}
+        self.whatif = whatif  # (forecast inputs, cutover start) - Cutover Manager only
+        self.results: dict[str, dict] = {}
+        self.charts: list[dict] = []
+        self.tables: list[dict] = []
+        self.evidence = chat_guard.Evidence()
+
+    def _store(self, kind: str, data: dict) -> str:
+        rid = f"r{len(self.results) + 1}"
+        self.results[rid] = {"kind": kind, "data": data}
+        return rid
 
     def _row(self, r: TaskRow, detail: bool = False) -> dict:
         self.returned_ids.add(r.task_id)
         d = {"task_id": r.task_id, "name": _txt(r.name), "phase": _txt(r.phase), "stream": _txt(r.stream),
              "status": r.status, "status_group": GROUP_LABEL[r.group], "critical": r.critical,
              "planned_end": _when(r.planned_end, self.settings), "overdue_minutes": r.minutes_late,
-             "primary": r.primary_email, "backup": r.backup_email}
+             "primary": r.primary_email, "backup": r.backup_email, "team": _txt(r.team), "owner": _txt(r.owner)}
         if r.auto_summary:  # Phase 12: completed by code from its children; not counted in KPIs
             d["auto_summary"] = f"{r.children_done}/{r.children_total} child tasks done"
         if detail:
@@ -204,6 +383,7 @@ class ToolBox:
             "available": fv.available, "planned_end": _when(fv.planned_end, self.settings),
             "forecast_end": _when(fv.forecast_end, self.settings),
             "forecast_end_is_lower_bound": fv.lower_bound, "slip_minutes": fv.slip_min,
+            "slip_text": hm(fv.slip_min) if fv.slip_min is not None and fv.slip_min > 0 else None,
             "slip_threshold_minutes": fv.threshold_min, "over_threshold": fv.slipping,
             "critical_path": path,
             "at_risk": [{"task_id": r.task_id, "name": _txt(r.name), "status": r.status,
@@ -213,13 +393,132 @@ class ToolBox:
             "cannot_forecast_in_view": [{"task_id": r.task_id, "reason": _txt(r.cannot_forecast)} for r in cannot],
             "assumptions": list(fv.assumptions)}
 
+    # --- Phase 12 analysis tools (all over self.snap: the viewer's scope only) ------------------
+
+    def _overdue_by(self, a: _ByArgs) -> dict:
+        if a.dimension not in DIMENSIONS:
+            raise ValueError(f"dimension must be one of {', '.join(DIMENSIONS)}")
+        field_name, meaning = DIMENSIONS[a.dimension]
+        groups: dict[str, dict] = {}
+        overdue = [r for r in work_rows(self.snap.rows) if r.overdue]
+        for r in overdue:
+            key = _txt((getattr(r, field_name) or "").strip()) or "(none)"
+            g = groups.setdefault(key, {"group": key, "overdue": 0, "critical_overdue": 0, "on_critical_path": 0,
+                                        "worst_minutes_late": 0})
+            g["overdue"] += 1
+            g["critical_overdue"] += r.critical
+            g["on_critical_path"] += r.on_critical_path
+            g["worst_minutes_late"] = max(g["worst_minutes_late"], r.minutes_late)
+        out = sorted(groups.values(), key=lambda g: (-g["overdue"], g["group"]))
+        data = {"dimension": a.dimension, "dimension_means": meaning, "total_overdue": len(overdue), "groups": out}
+        data["result_id"] = self._store("overdue_by", data)
+        return data
+
+    def _find(self, a: _FindArgs) -> dict:
+        if a.status_group not in STATUS_GROUPS:
+            raise ValueError(f"status_group must be one of {', '.join(STATUS_GROUPS)}")
+        if a.sort not in SORTS:
+            raise ValueError(f"sort must be one of {', '.join(SORTS)}")
+
+        def eq(value: str | None, want: str | None) -> bool:
+            return want is None or (value or "").strip().casefold() == want.strip().casefold()
+
+        sel = [r for r in self.snap.rows
+               if (a.status_group == "all" or (r.overdue if a.status_group == "overdue" else r.group == a.status_group))
+               and eq(r.stream, a.stream) and eq(r.team, a.team) and eq(r.phase, a.phase)
+               and eq(r.system, a.system) and eq(r.owner, a.owner)
+               and (r.overdue or not a.overdue_only) and (r.critical or not a.critical_only)]
+        if a.sort == "most_late":
+            sel.sort(key=lambda r: (-r.minutes_late, r.task_id))
+        elif a.sort == "planned_end":
+            sel.sort(key=lambda r: (r.planned_end is None, r.planned_end or self.snap.now, r.task_id))
+        page = sel[a.offset:a.offset + a.limit]
+        nxt = a.offset + len(page)
+        data = {"total_matching": len(sel), "offset": a.offset, "returned": len(page), "has_more": nxt < len(sel),
+                "next_offset": nxt if nxt < len(sel) else None, "tasks": [self._row(r) for r in page]}
+        data["result_id"] = self._store("find_tasks", data)
+        return data
+
+    def _chart(self, a: _ChartArgs) -> dict:
+        """The chart's numbers are copied by code from a stored result: the model only picks."""
+        src = self.results.get(a.result_id)
+        if src is None:
+            raise ValueError(f"unknown result_id {a.result_id!r}: call overdue_by or completion_curve first")
+        kind, data = src["kind"], src["data"]
+        if kind == "overdue_by" and a.chart_type in ("bar", "pie") and a.value in GROUP_VALUES:
+            title = f"{a.value.replace('_', ' ').capitalize()} by {data['dimension']}"
+            series = [{"name": a.value, "x": [g["group"] for g in data["groups"]],
+                       "y": [g[a.value] for g in data["groups"]]}]
+        elif kind == "curve" and a.chart_type == "line" and a.value == "cumulative":
+            title = "Completed tasks over time (cumulative)"
+            series = [{"name": k, "x": [p["time"] for p in data[k]], "y": [p["cumulative"] for p in data[k]]}
+                      for k in ("planned", "actual")]
+        else:
+            raise ValueError(f"cannot draw a {a.chart_type} chart of {a.value!r} from a {kind} result "
+                             "(bar/pie: overdue_by values; line: completion_curve 'cumulative')")
+        chart = {"chart_id": f"c{len(self.charts) + 1}", "chart_type": a.chart_type, "title": title,
+                 "result_id": a.result_id, "series": series}
+        self.charts.append(chart)
+        return {"chart_id": chart["chart_id"], "shown": True, "chart_type": a.chart_type, "title": title}
+
+    def _table(self, a: _TableArgs) -> dict:
+        src = self.results.get(a.result_id)
+        if src is None:
+            raise ValueError(f"unknown result_id {a.result_id!r}")
+        kind, data = src["kind"], src["data"]
+        if kind in ("overdue_tasks", "find_tasks"):
+            cols = ["Task ID", "Task", "Owner", "Status", "Minutes late", "Critical"]
+            rows = [[t["task_id"], t["name"], t["owner"] or t["primary"] or "-", t["status"], t["overdue_minutes"],
+                     "yes" if t["critical"] else ""] for t in data["tasks"][:a.max_rows]]
+            total = data.get("total_overdue", data.get("total_matching"))
+        elif kind == "overdue_by":
+            cols = [data["dimension"].capitalize(), "Overdue", "Critical overdue", "On critical path",
+                    "Worst minutes late"]
+            rows = [[g["group"], g["overdue"], g["critical_overdue"], g["on_critical_path"], g["worst_minutes_late"]]
+                    for g in data["groups"][:a.max_rows]]
+            total = len(data["groups"])
+        else:
+            raise ValueError(f"a {kind} result cannot be shown as a table (use make_chart)")
+        table = {"table_id": f"t{len(self.tables) + 1}", "result_id": a.result_id, "columns": cols, "rows": rows,
+                 "total": total}
+        self.tables.append(table)
+        return {"table_id": table["table_id"], "shown": True, "rows_shown": len(rows), "total": total}
+
+    def _what_if(self, a: _WhatIfArgs) -> dict:
+        from cutover.engine.whatif import what_if
+
+        if self.whatif is None or self.snap.principal.role != Role.CUTOVER_MANAGER:
+            raise AccessError("delay_what_if is for the Cutover Manager only")
+        inputs, start = self.whatif
+        r = what_if(self.snap.principal, inputs, self.snap.now, a.task_id.strip(), a.delay_minutes,
+                    cutover_start=start, min_remaining_min=self.settings.forecast_min_remaining_min)
+        self.returned_ids.add(r.task_id)
+        if r.cannot_forecast:
+            return {"task_id": r.task_id, "cannot_forecast": _txt(r.cannot_forecast)}
+        self.returned_ids.update(p.task_id for p in r.pushed_late)
+        self.returned_ids.update(r.new_critical_path)
+        return {"task_id": r.task_id, "name": _txt(r.name), "delay_minutes": r.delay_min,
+                "delay_text": hm(r.delay_min),
+                "predicted_end_now": _when(r.current_end, self.settings),
+                "predicted_end_with_delay": _when(r.new_end, self.settings),
+                "extra_delay_on_cutover_end_minutes": r.extra_end_min,
+                "extra_delay_text": hm(r.extra_end_min), "absorbed_by_slack_minutes": r.absorbed_min,
+                "absorbed_text": hm(r.absorbed_min), "on_critical_path": r.on_critical_path,
+                "lower_bound": r.lower_bound,
+                "pushed_past_planned_end": [{"task_id": p.task_id, "name": _txt(p.name), "minutes_late": p.late_min,
+                                             "late_text": hm(p.late_min)} for p in r.pushed_late][:MAX_LIST],
+                "new_critical_path": list(r.new_critical_path)}
+
     def execute(self, call: ToolCall) -> tuple[str, bool]:
-        """Returns (JSON result, is_error)."""
+        """Returns (JSON result, is_error). A tool outside the viewer's list never runs."""
+        if call.name not in self.allowed:
+            return json.dumps({"error": f"invalid call: tool {call.name!r} is not available to this viewer"}), True
         try:
             data = self._dispatch(call.name, call.input or {})
         except (ValidationError, ValueError, KeyError) as exc:
             msg = exc.errors()[0]["msg"] if isinstance(exc, ValidationError) else str(exc)
             return json.dumps({"error": f"invalid call: {msg}"}), True
+        self.evidence.add(data)
         return json.dumps({"note": UNTRUSTED_NOTE, "data": data}, default=str), False
 
     def _dispatch(self, name: str, args: dict):  # noqa: ANN202
@@ -232,7 +531,7 @@ class ToolBox:
         if name == "ready_for_execution":
             _NoArgs(**args)
             return [self._row(r) for r in rows if r.group in ("ready", "in_progress")][:MAX_LIST]
-        if name == "list_tasks":
+        if name == "list_tasks":  # (unchanged: the original paging-free list)
             a = _ListArgs(**args)
             if a.status_group not in STATUS_GROUPS:
                 raise ValueError(f"status_group must be one of {', '.join(STATUS_GROUPS)}")
@@ -261,10 +560,34 @@ class ToolBox:
                 d.update({"followup_stage": r.ladder_stage, "next_followup": r.next_followup,
                           "next_followup_at": _when(r.next_followup_at, self.settings)})
                 out.append(d)
-            return {"total_overdue": len(sel), "tasks": out}
+            res = {"total_overdue": len(sel), "tasks": out}
+            res["result_id"] = self._store("overdue_tasks", res)
+            return res
         if name == "schedule_forecast":
             _NoArgs(**args)
             return self._forecast()
+        if name == "overdue_by":
+            return self._overdue_by(_ByArgs(**args))
+        if name == "find_tasks":
+            return self._find(_FindArgs(**args))
+        if name == "completion_curve":
+            _NoArgs(**args)
+            curve = completion_curve(rows)
+            data = {k: [{"time": _when(t, self.settings), "cumulative": n} for t, n in pts] for k, pts in curve.items()}
+            data["result_id"] = self._store("curve", data)
+            return data
+        if name == "make_chart":
+            return self._chart(_ChartArgs(**args))
+        if name == "show_table":
+            return self._table(_TableArgs(**args))
+        if name == "cutover_brief":
+            _NoArgs(**args)
+            b = build_brief(self.snap, self.snap.principal)
+            return {"suggested_brief": b.text, "overdue": b.overdue, "critical_overdue": b.critical_overdue,
+                    "cutover_delay_text": b.delay_text, "cutover_delay_minutes": b.delay_min,
+                    "offers_list": b.offer}
+        if name == "delay_what_if":
+            return self._what_if(_WhatIfArgs(**args))
         if name == "progress_summary":
             a = _ProgressArgs(**args)
             if a.group_by not in ("phase", "stream"):
@@ -290,6 +613,11 @@ class ChatResult:
     input_tokens: int = 0
     output_tokens: int = 0
     error: str | None = None
+    # Phase 12 change request
+    charts: list[dict] = field(default_factory=list)  # values copied by code from tool results
+    tables: list[dict] = field(default_factory=list)
+    offers_choice: bool = False  # show Yes / No shortcut buttons
+    verification: str = "n/a"  # passed | corrected | failed | n/a (no answer)
 
 
 MAX_QUESTION_CHARS = 2000
@@ -326,66 +654,106 @@ def redact(answer: str, all_ids: set[str], visible: set[str]) -> tuple[str, list
     return answer, found
 
 
+def _all_task_names(s: Session) -> set[str]:
+    return {n for n in s.scalars(select(Task.name)) if n}
+
+
 def answer_question(question: str, principal: Principal, *, ro_engine: Engine, llm: ChatLLM, settings: Settings,
                     clock: Clock, history: list[tuple[str, str]] | None = None,
                     snapshot_fn: Callable[[Session], Snapshot] | None = None) -> ChatResult:
-    """Answer one question for one viewer. Reads only through ro_engine; never writes."""
+    """Answer one question for one viewer, with the whole conversation so far. Reads only through
+    ro_engine; never writes. The final text passes the precision guard or is not shown."""
     started = time.monotonic()
+    now = clock.now()
+    whatif = None
     with Session(ro_engine) as s:
-        snap = (snapshot_fn or (lambda sess: snapshot(sess, principal, clock.now(), settings)))(s)
-        all_ids = _all_task_ids(s)
-    box = ToolBox(snap, settings)
-    system = SYSTEM_PROMPT.format(viewer=principal.label, tz=settings.timezone)
+        snap = (snapshot_fn or (lambda sess: snapshot(sess, principal, now, settings)))(s)
+        all_ids, all_names = _all_task_ids(s), _all_task_names(s)
+        if principal.role == Role.CUTOVER_MANAGER:  # delay_what_if needs the forecast inputs
+            from cutover.engine.whatif import load_inputs
+
+            whatif = load_inputs(ro_engine, settings, now)
+    box = ToolBox(snap, settings, whatif=whatif)
+    box.evidence.add(question)  # numbers the viewer typed may be repeated
+    tools = tools_for(principal)
+    system = SYSTEM_PROMPT.format(viewer=principal.label, tz=settings.timezone, role_rules=role_rules(principal))
     messages = build_messages(question, history or [])
     result = ChatResult(answer=FALLBACK)
-
     final: _FinalArgs | None = None
-    for _ in range(MAX_ROUNDS):
-        turn = llm.create(system=system, messages=messages, tools=TOOLS)
+    structured = False
+    retries = 0
+
+    while result.rounds < MAX_ROUNDS:
+        turn = llm.create(system=system, messages=messages, tools=tools)
         result.rounds += 1
         result.input_tokens += turn.input_tokens or 0
         result.output_tokens += turn.output_tokens or 0
         if turn.error:
             result.error = turn.error
             break
-        if not turn.tool_calls:  # plain text without final_answer: usable, but not structured
-            if turn.text.strip():
-                final = _FinalArgs(answer=turn.text.strip()[:6000], task_ids=[])
-                result.notes.append("answer did not use the structured final_answer")
-            break
-        messages.append({"role": "assistant", "content": turn.content})
+        final_call = None
         results = []
-        for call in turn.tool_calls:
-            result.tools_used.append(call.name)
-            if call.name == "final_answer":
-                try:
-                    final = _FinalArgs(**(call.input or {}))
-                    continue
-                except ValidationError:  # every tool_use needs a tool_result, or the next request fails
-                    results.append({"type": "tool_result", "tool_use_id": call.id, "is_error": True,
-                                    "content": json.dumps({"error": "invalid final_answer; call it again"})})
-                    continue
-            content, is_error = box.execute(call)
-            results.append({"type": "tool_result", "tool_use_id": call.id, "content": content,
-                            **({"is_error": True} if is_error else {})})
-        if final is not None:
+        if not turn.tool_calls:  # plain text without final_answer: usable, but not structured
+            if not turn.text.strip():
+                break
+            final, structured = _FinalArgs(answer=turn.text.strip()[:6000], task_ids=[]), False
+        else:
+            messages.append({"role": "assistant", "content": turn.content})
+            for call in turn.tool_calls:
+                result.tools_used.append(call.name)
+                if call.name == "final_answer":
+                    try:
+                        final, structured, final_call = _FinalArgs(**(call.input or {})), True, call
+                        continue
+                    except ValidationError:  # every tool_use needs a tool_result, or the next request fails
+                        results.append({"type": "tool_result", "tool_use_id": call.id, "is_error": True,
+                                        "content": json.dumps({"error": "invalid final_answer; call it again"})})
+                        continue
+                content, is_error = box.execute(call)
+                results.append({"type": "tool_result", "tool_use_id": call.id, "content": content,
+                                **({"is_error": True} if is_error else {})})
+        if final is None:
+            messages.append({"role": "user", "content": results})
+            continue
+        problems = chat_guard.check(final.answer, box.evidence, known_ids=all_ids, returned_ids=box.returned_ids,
+                                    known_names=all_names)
+        if not problems:
+            result.verification = "corrected" if retries else "passed"
             break
-        messages.append({"role": "user", "content": results})
+        if retries >= VERIFY_RETRIES:
+            result.verification = "failed"
+            break
+        retries += 1  # one correction round with the exact discrepancy (sent to the model only)
+        fix = ("VERIFICATION FAILED: these values in your answer are not in any tool result of this question: "
+               + "; ".join(problems[:20]) + ". Call the tools you need and answer again using only values copied "
+               "exactly from tool results (numbers as digits).")
+        if final_call is not None:
+            results.append({"type": "tool_result", "tool_use_id": final_call.id, "is_error": True,
+                            "content": json.dumps({"error": fix})})
+            messages.append({"role": "user", "content": results})
+        else:
+            messages.append({"role": "assistant", "content": final.answer})
+            messages.append({"role": "user", "content": f"<verification_failed>{fix}</verification_failed>"})
+        final = None
     else:
         result.error = result.error or f"no answer after {MAX_ROUNDS} rounds"
 
-    if final is not None and not result.error:
+    if final is not None and result.verification in ("passed", "corrected"):
         visible = set(box.rows)
-        cited = [t for t in dict.fromkeys(final.task_ids)]
-        unconfirmed = [t for t in cited if t not in box.returned_ids or t not in visible]
-        if unconfirmed:
-            result.notes.append(f"removed task IDs not returned by any tool: {', '.join(unconfirmed)}")
-        text, redacted = redact(final.answer, all_ids, visible)
+        cited = list(dict.fromkeys(final.task_ids))
+        result.task_ids = [t for t in cited if t in box.returned_ids and t in visible]
+        text, redacted = redact(final.answer, all_ids, visible)  # second layer: the guard already checked IDs
+        result.answer = text
+        result.charts, result.tables = box.charts, box.tables
+        result.offers_choice = final.offers_choice
+        if not structured:
+            result.notes.append("answer did not use the structured final_answer")
         if redacted:
             result.notes.append("redacted task IDs outside your view")
-        result.answer = text
-        result.task_ids = [t for t in cited if t not in unconfirmed]
-        result.verified = not result.notes
+        result.verified = structured and not redacted
+    elif result.verification == "failed":
+        result.answer, result.verified = UNVERIFIED, False  # the unverified text is never shown or stored
+        result.notes.append("the answer contained values that are not in the cutover data; it was not shown")
     else:
         result.verified = False
         result.error = result.error or "no answer"
@@ -393,6 +761,7 @@ def answer_question(question: str, principal: Principal, *, ro_engine: Engine, l
     log.info("chat answered", extra={"fields": {
         "event": "chat_answer", "role": str(principal.role), "rounds": result.rounds, "tools": result.tools_used,
         "input_tokens": result.input_tokens, "output_tokens": result.output_tokens, "verified": result.verified,
+        "verification": result.verification, "charts": len(result.charts), "tables": len(result.tables),
         "error": result.error, "latency_ms": round((time.monotonic() - started) * 1000)}})
     return result
 
@@ -404,5 +773,6 @@ def record_chat_audit(engine: Engine, principal: Principal, result: ChatResult, 
                      entity_type="chat", entity_id=str(principal.role),
                      after={"viewer_role": str(principal.role), "tools": result.tools_used, "rounds": result.rounds,
                             "input_tokens": result.input_tokens, "output_tokens": result.output_tokens,
-                            "verified": result.verified, "error": result.error},
+                            "verified": result.verified, "verification": result.verification,
+                            "charts": len(result.charts), "tables": len(result.tables), "error": result.error},
                      reason="chat question answered (text not stored)")

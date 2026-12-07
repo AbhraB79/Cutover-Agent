@@ -39,7 +39,7 @@ Anything unclear goes "On Hold - Manager".
 | FR-04/05 | Reminders, backup, escalation ladder | `engine/followups.py`; per-task view `ui/ladder_view.py` |
 | FR-06..08 | Reply handling, no action on ambiguity | `engine/interpreter.py`, `engine/handlers.py` |
 | FR-09 | Pause, status override | Readiness page, `db.set_paused`, `engine/task_repo.py` |
-| FR-10/12/13 | Role-based chatbot and dashboard (brief overdue/schedule answer: Phase 12) | `engine/chat.py`, `engine/leader_brief.py`, `engine/queries.py`, `ui/views/` |
+| FR-10/12/13 | Role-based chatbot and dashboard (Phase 12: conversation, charts, precision guard) | `engine/chat.py`, `engine/chat_guard.py`, `engine/leader_brief.py`, `engine/queries.py`, `ui/views/` |
 | FR-11 | Forecast + hierarchical escalation to Leadership | `engine/forecast.py`, `engine/followups.py` |
 | FR-13 | Scheduled dashboard email | `engine/dashboard_email.py` |
 | FR-14 | Overdue group chat (mock Teams) | `engine/overdue_chat.py`, `adapters/chat_*.py` |
@@ -85,25 +85,36 @@ The plan Excel layout is unchanged; columns are matched by header name. Phase 12
 - **Old plans:** a plan without the two columns imports exactly as before. This is guarded by
   `tests/test_plan_layout_snapshot.py`.
 
-## Brief chat answers (Leadership, Cutover Manager)
+## Chat: conversation, charts and the precision guard
 
-When Leadership or the Cutover Manager asks about overdue tasks or the schedule, the Chat page
-answers with at most three sentences, all built by code from the dashboard's own numbers:
+Every role uses the same read-only, tool-using conversation, and the whole conversation is
+sent each turn (`engine/chat.py`).
 
-> 4 tasks are overdue, 1 of them critical. The cutover end is forecast 1 h 15 min late.
-> Would you like the list?
+- **Brief:** the first general overdue or schedule question from Leadership gets the short
+  brief, built by code (`cutover_brief`, `engine/leader_brief.py`):
 
-- **Leadership:** the list appears only after **Yes**, either the button or typing yes/no. It
-  shows ID, name, owner and minutes late, worst first, 10 rows at a time with "Show more".
-- **Cutover Manager:** the same two sentences, then the list straight away.
-- **Nothing overdue:** one sentence, e.g. "No tasks are overdue, and the cutover end is
-  forecast on time."
-- **What the LLM does:** only decides whether the question is about overdue tasks or the
-  schedule. It uses the fast model (`ANTHROPIC_MODEL_FAST`) with a two-value structured output.
-  Any other question, or any classifier error, goes to the normal read-only chat.
-- **Other roles** are unchanged: no classifier call is made for them.
+  > 4 tasks are overdue, 1 of them critical. The cutover end is forecast 1 h 15 min late.
+  > Would you like the list?
 
-`engine/leader_brief.py`, `ui/views/chat.py`.
+  The Cutover Manager gets the same sentences plus the top 10 at once.
+- **Follow-ups:** a breakdown, a chart, one workstream or one task is answered exactly as
+  asked, never with the brief again. Yes/No buttons just send "yes" / "no" as a message.
+- **Analysis tools** (Leadership, Cutover Manager, Workstream Leads, always within the
+  viewer's scope):
+  - `overdue_by`: by workstream/stream, team, phase, system or owner;
+  - `find_tasks`: filters and paging;
+  - `completion_curve`;
+  - `delay_what_if`: Cutover Manager only.
+  
+  **Workstream = the plan's Stream column**, the same field the Workstream Lead role uses;
+  Team is a separate dimension. Assignees keep the original tools.
+- **Charts and tables:** the model calls `make_chart` / `show_table` with a `result_id` of an
+  earlier tool result. It chooses the type (bar/pie for groupings, line for the completion
+  curve) and the value, but the numbers are copied by code. Every chart has a table view.
+- **Precision guard** (`engine/chat_guard.py`): every number (digits or words), task ID,
+  task name and email in an answer must come from this question's tool results. The model
+  gets one correction round; after that the viewer sees "I could not verify that answer…".
+  The unverified text is never shown, logged or stored.
 
 ## Delay what-if (Cutover Manager)
 

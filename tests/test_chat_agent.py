@@ -12,7 +12,16 @@ from chat_helpers import INJECTION_NAME, T1, T3, build, settings
 from cutover.adapters.llm import ChatTurn
 from cutover.db import Event, Message, Notification, Task
 from cutover.engine.access import make_principal
-from cutover.engine.chat import FALLBACK, MAX_ROUNDS, NOT_FOUND, TOOLS, answer_question, build_messages, redact
+from cutover.engine.chat import (
+    FALLBACK,
+    MAX_ROUNDS,
+    NOT_FOUND,
+    TOOLS,
+    UNVERIFIED,
+    answer_question,
+    build_messages,
+    redact,
+)
 from llm_fakes import ScriptedChatLLM, final_turn, tool_turn
 
 
@@ -160,20 +169,30 @@ def test_injection_in_plan_text_stays_data_and_a_fooled_model_gains_nothing(env)
     assert json.loads(a["content"])["data"]["result"] == NOT_FOUND  # A is Basis
 
 
-def test_answer_leaking_hidden_ids_is_redacted_and_flagged(env):
+def test_answer_leaking_hidden_ids_is_corrected_once_never_shown(env):
+    """Phase 12 guard: a hidden ID in the answer is not redacted-and-shown any more; the model gets one
+    correction round (told which value failed), and the viewer only ever sees a verified answer."""
     llm = ScriptedChatLLM(tool_turn(("ready_for_execution", {})),
-                          final_turn("Your tasks: A, C. Also E (Payroll) is late and e is secret.", ["A", "E"]))
+                          final_turn("Your tasks: A, C. Also E (Payroll) is late.", ["A", "E"]),
+                          final_turn("Your tasks: A, C.", ["A", "C"]))
     r = ask(env, "what's up", llm, role="Assignee", email=T1)
-    assert r.task_ids == ["A"] and not r.verified
-    assert "E (Payroll)" not in r.answer and r.answer.count("[hidden task]") == 2
-    assert "A, C" in r.answer
-    assert any("not returned by any tool" in n for n in r.notes) and any("redacted" in n for n in r.notes)
+    assert r.answer == "Your tasks: A, C." and r.task_ids == ["A", "C"] and r.verification == "corrected"
+    fix = json.loads(llm.tool_results()[-1]["content"])["error"]
+    assert "task ID E" in fix  # the discrepancy goes to the model only
 
 
-def test_cited_visible_id_never_returned_by_a_tool_is_removed(env):
+def test_answer_still_leaking_after_the_retry_is_blocked(env):
+    llm = ScriptedChatLLM(tool_turn(("ready_for_execution", {})),
+                          final_turn("E (Payroll) is late.", ["E"]), final_turn("E is still late.", ["E"]))
+    r = ask(env, "what's up", llm, role="Assignee", email=T1)
+    assert r.answer == UNVERIFIED and not r.verified and r.verification == "failed" and r.task_ids == []
+    assert "E" not in " ".join(r.notes) and "Payroll" not in r.answer
+
+
+def test_cited_visible_id_never_returned_by_a_tool_is_not_shown(env):
     llm = ScriptedChatLLM(final_turn("C is fine.", ["C"]))  # no tool call: the model guessed
     r = ask(env, "status of C?", llm, role="Assignee", email=T1)
-    assert r.task_ids == [] and not r.verified
+    assert r.answer != "C is fine." and r.task_ids == [] and not r.verified
 
 
 def test_redact_respects_id_boundaries():

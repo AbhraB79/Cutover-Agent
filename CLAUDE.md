@@ -138,9 +138,11 @@ src/cutover/
                      #   delete_old_cycles + the agent's request handlers (re-check every rule)
     cutover_start.py # effective cutover start: Test lab DB setting > CUTOVER_START > not set
     queries.py       # read-only snapshot shared by dashboard and chatbot (FR-10/12/13)
-    chat.py          # chatbot: read-only scoped tools, loop, answer check/redaction
-    leader_brief.py  # Phase 12: Leadership/CM overdue+schedule brief built by code (<= 3 sentences,
-                     #   "Would you like the list?"); LLM only classifies the topic (2-value schema)
+    chat.py          # chatbot: ONE loop for all roles, whole history; tools_for(role) is THE tool gate;
+                     #   charts/tables only by result_id (values copied by code); workstream = Stream column
+    leader_brief.py  # Phase 12: the overdue+schedule brief FACTS for the chat tool cutover_brief (pure)
+    chat_guard.py    # precision guard: numbers/IDs/names/emails in a chat answer must come from this
+                     #   question's tool results; 1 correction round, else "could not verify" (never shown)
   adapters/          # PlanSource, MailProvider, ChatProvider (chat_base/chat_mock), Directory, LLMClient
     plan_excel.py    # Excel PlanSource: writes back only WRITABLE_KEYS; shift_dates() (Start/End
                      #   cells of Task-ID rows) is the one other write, used only by the Test lab

@@ -147,3 +147,47 @@ def forecast_dumbbell(rows: list[TaskRow], now: datetime, mode: str | None, top:
     _layout(fig, pal, height=max(180, 28 * len(picked) + 80))
     fig.update_yaxes(autorange="reversed", automargin=True, type="category")
     return fig
+
+
+# --- Phase 12: chat charts (values come from a stored tool result, never from the model) ----------
+
+
+def chat_chart(spec: dict, mode: str | None) -> go.Figure:
+    """bar / pie / line from engine.chat ToolBox._chart specs: {"chart_type", "title", "series": [{name, x, y}]}.
+
+    Every value is printed on the chart (and a table view sits next to it on the page), so the
+    figure never depends on colour alone."""
+    pal = palette(mode)
+    colours = theme.CHART_CATEGORICAL
+    fig = go.Figure()
+    kind = spec["chart_type"]
+    if kind == "pie":
+        s = spec["series"][0]
+        fig.add_pie(labels=s["x"], values=s["y"], sort=False, textinfo="label+value",
+                    marker={"colors": [colours[i % len(colours)] for i in range(len(s["x"]))],
+                            "line": {"color": pal["surface"], "width": 2}},
+                    hovertemplate="%{label}: %{value}<extra></extra>")
+        _layout(fig, pal, height=320, legend=True)
+    elif kind == "bar":
+        s = spec["series"][0]
+        fig.add_bar(x=s["x"], y=s["y"], marker={"color": pal["series1"]}, text=[str(v) for v in s["y"]],
+                    textposition="outside", hovertemplate="%{x}: %{y}<extra></extra>", name=s["name"])
+        _layout(fig, pal, height=320, legend=False)
+        fig.update_yaxes(rangemode="tozero")
+    else:  # line
+        for i, s in enumerate(spec["series"]):
+            fig.add_scatter(x=s["x"], y=s["y"], mode="lines+markers", name=s["name"], line_shape="hv",
+                            line={"color": colours[i % len(colours)], "width": 2},
+                            hovertemplate=f"{s['name']}: %{{y}} at %{{x}}<extra></extra>")
+        _layout(fig, pal, height=320)
+        fig.update_yaxes(rangemode="tozero")
+    fig.update_layout(title={"text": spec["title"], "font": {"size": 14, "color": pal["text2"]}, "x": 0},
+                      margin={"l": 8, "r": 8, "t": 40, "b": 8})
+    return fig
+
+
+def chat_chart_table(spec: dict) -> list[dict]:
+    """The same numbers as a table (one row per label; one column per series)."""
+    xs = list(dict.fromkeys(x for s in spec["series"] for x in s["x"]))
+    by = {s["name"]: dict(zip(s["x"], s["y"], strict=True)) for s in spec["series"]}
+    return [{"": x, **{name: vals.get(x, "") for name, vals in by.items()}} for x in xs]
