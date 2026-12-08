@@ -131,7 +131,7 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
 
 ## 6. Messages that failed or were interrupted
 
-Simulated Inbox → **In-progress test notifications** → Notification states. (Old tests are read-only and cannot be resent.)
+Simulated Inbox → **In-progress test notifications** → Notification states. (Old tests are read-only and cannot be resent.) To read what was sent about one task, use the search box in that section and open the task's group: its emails are listed oldest first by kind (First notification, Reminder n, escalations, replies).
 - **"reserved":** the agent stopped mid-send, so the email may or may not have arrived. Check with the recipient first, then **Resend** with a reason.
 - **"failed":** the provider refused it. The reason shows the error class only.
 - **"skipped":** it was not allowed: allow-list, pause or DRY_RUN. It is retried automatically once the cause is gone.

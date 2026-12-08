@@ -52,7 +52,8 @@ def test_inbox_shows_mail_and_sends_reply(ui_engine):
     assert not at.exception
     at.selectbox(key="inbox_person").select(T1).run()
     mails = [e for e in at.expander if (e.key or "").startswith("inbox_mail_")]  # In-progress test notifications
-    assert any("[CUT:A]" in e.label.replace("\\", "") for e in mails)  # labels are md-escaped
+    assert mails and all(e.label.replace("\\", "").startswith("First notification") for e in mails)
+    assert any("[CUT:A]" in t.value for t in at.text)  # subject shown as plain text in the email detail
     at.selectbox(key="reply_from").select(T1)
 
     at.selectbox(key="reply_task").select("A")

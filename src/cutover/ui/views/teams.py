@@ -45,6 +45,7 @@ from cutover.ui.common import get_engine, get_readonly_engine, local, md_escape
 from cutover.ui.guard import actor, can_write
 from cutover.ui.layout import section
 from cutover.ui.old_tests import DeleteControls, current_description, cycles, old_tests
+from cutover.ui.task_groups import group_by_task
 from cutover.ui.viewer import require_role, viewer_sidebar
 
 settings = get_settings()
@@ -98,15 +99,16 @@ class TaskThread:
         return max(times) if times else None
 
 
+def _chat_latest(c: ChatView) -> datetime:
+    return max([when for when, _, _ in c.messages] or [c.created])
+
+
 def threads(chats: list[ChatView], query: str = "") -> list[TaskThread]:
-    """Chats grouped by task ID, newest activity first; query filters by task ID or name (case-insensitive)."""
-    by: dict[str, TaskThread] = {}
-    for c in chats:
-        tid = c.task_id or "(no task)"
-        by.setdefault(tid, TaskThread(tid, TASK_NAMES.get(c.task_id or "", "") or "")).chats.append(c)
-    q = query.strip().casefold()
-    out = [t for t in by.values() if not q or q in t.task_id.casefold() or q in t.name.casefold()]
-    return sorted(out, key=lambda t: (t.latest is not None, t.latest), reverse=True)
+    """Chats grouped by task ID (ui/task_groups, shared with the Inbox), newest activity first;
+    query filters by task ID or name (case-insensitive)."""
+    groups = group_by_task(chats, task_of=lambda c: c.task_id or "(no task)", time_of=_chat_latest,
+                           names=TASK_NAMES, query=query, order="newest")
+    return [TaskThread(g.task_id, g.name, g.items) for g in groups]
 
 
 def _thread_view(items: list[TaskThread], key: str) -> None:

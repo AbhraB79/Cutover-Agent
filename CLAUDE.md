@@ -80,9 +80,10 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   ui/guard.can_write(). New log fields: metadata only (no message text).
 - A role-restricted UI page calls viewer.require_role() before reading data (hiding it in
   ui/nav.py is not access control). Page details go in layout.section() (collapsed);
-  never an expander inside an expander, EXCEPT on Simulated Inbox / Simulated Teams (Streamlit 1.68):
-  one expander per email or per task inside "In-progress test ...", and the collapsed per-cycle
-  "Old Test" groups (with per-task expanders on Teams) inside "Old test ..." (ui/old_tests.py).
+  never an expander inside an expander, EXCEPT on Simulated Inbox / Simulated Teams (Streamlit 1.68),
+  where nesting up to THREE levels is allowed: section -> task -> email (Inbox in progress),
+  section -> task (Teams), section -> old cycle -> task (old tests: emails there are a plain list,
+  never a fourth level). Groups come from ui/task_groups.py (natural task-ID order on the Inbox).
 - Simulated Inbox, Simulated Teams and Test lab are Cutover Manager only (nav.pages_for AND
   viewer.require_role on each page); the delete / reset actions keep their own engine checks.
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
@@ -109,6 +110,8 @@ src/cutover/
                      #   Audit log: CM/Leadership only, Test lab: Cutover Manager only)
                      #   theme: .streamlit/config.toml (copied into the image)
   ui/views/test_lab.py # Test lab: Reset test, Reload plan data, Cutover start time; only ENQUEUES
+  ui/task_groups.py  # shared per-task grouping (natural_key: TS-LEG-002 < TS-LEG-010), Inbox + Teams
+  ui/inbox_mail.py   # email kind labels: First notification, Reminder n, ladder steps, Reply from ...
   ui/old_tests.py    # Inbox/Teams: current-cycle header line, one collapsed "Old Test" per finished cycle
                      #   (combined above 5; read-only), the one "Delete all old-test ..." control (enqueue)
   ui/plan_report.py  # the plan validation report shared by the Plan page and the Test lab

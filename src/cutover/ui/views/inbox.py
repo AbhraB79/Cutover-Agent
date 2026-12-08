@@ -10,10 +10,15 @@ default "All recipients"):
   1. Reply as this person: the reply simulator (stored like a real IMAP reply with the [CUT:<ID>]
      tag), "Process replies now" and, under the form, how the agent read each reply
      (interpretations) - the test in progress ONLY.
-  2. In-progress test notifications (cycle, start, count in the header): every email of the
-     current cycle, newest first, one expander each, then the notification states with Resend.
-  3. Old test notifications: "Delete all old-test notifications permanently" at the top, then the
-     emails and interpretations of finished cycles per cycle. Read-only.
+  2. In-progress test notifications (cycle, start, count in the header): a search box (task ID or
+     name), then "General (not task-specific)" (emails with no task), then one collapsed group per
+     TASK in natural task-ID order (ui/task_groups, shared with Simulated Teams); inside a task its
+     emails and replies oldest first, each a collapsed expander labelled by kind and sequence
+     ("First notification", "Reminder 1", ladder steps, "Reply from ..."). Then the notification
+     states with Resend. Nesting: section -> task -> email.
+  3. Old test notifications: "Delete all old-test notifications permanently" at the top, then per
+     finished cycle the same grouping (emails as a plain chronological list inside a task, so the
+     nesting stays section -> cycle -> task) and that cycle's interpretations. Read-only.
 Rows are always loaded by cycle_id: no old email can reach section 2. Replies and the reply
 processor only ever see the test in progress (the mock mailbox fetches and threads per cycle).
 
@@ -34,14 +39,16 @@ from cutover.adapters.mail_mock import simulate_reply
 from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
-from cutover.db import Interpretation, Message, Notification, Person, Task
+from cutover.db import Followup, Interpretation, Message, Notification, Person, Task
 from cutover.engine import handlers
 from cutover.engine.access import Role
 from cutover.engine.notifier import RESENDABLE, resend_notification, run_now
 from cutover.ui.common import get_engine, local, md_escape
 from cutover.ui.guard import actor, can_write
+from cutover.ui.inbox_mail import MailItem, mail_label
 from cutover.ui.layout import section
 from cutover.ui.old_tests import DeleteControls, current_description, cycles, old_tests
+from cutover.ui.task_groups import group_by_task, without_task
 from cutover.ui.viewer import require_role, viewer_sidebar
 
 REPLY_KINDS = ["DONE", "BLOCKED", "UNAVAILABLE", "(free text only)"]
@@ -220,24 +227,80 @@ def _resend(notes: list[Notification]) -> None:
                 _flash("warning", f"Not resent: {exc}")
 
 
-def _email_label(m: Message) -> str:
-    """Date, direction, address and the (escaped, untrusted) subject."""
-    arrow = f"→ {m.to_addr}" if m.direction == "out" else f"← {m.from_addr}"
-    flag = " · DRY RUN (not delivered)" if m.dry_run else ""
-    return md_escape(f"{local(m.sim_utc)} · {arrow} · {m.subject}{flag}")
+def _mail_items(cycle_id: int) -> list[MailItem]:
+    """ONE cycle's emails and replies (recipient filter applied) with kind, sequence, state and reason."""
+    msgs = _emails(cycle_id)
+    with Session(engine) as s:
+        notes = {n.message_id: n for n in s.scalars(select(Notification).where(
+            Notification.cycle_id == cycle_id, Notification.message_id.in_([m.message_id for m in msgs])))}
+        reminder_ids = [n.sequence for n in notes.values() if n.kind == "reminder"]
+        numbers = dict(s.execute(select(Followup.id, Followup.number).where(Followup.id.in_(reminder_ids))).all())
+    out = []
+    for m in msgs:
+        n = notes.get(m.message_id)
+        label = mail_label(m.direction, n.kind if n else None,
+                           reminder_number=numbers.get(n.sequence) if n and n.kind == "reminder" else None,
+                           sender=m.from_addr)
+        out.append(MailItem(m.id, m.direction, m.task_id, m.sim_utc, label, m.from_addr, m.to_addr, m.subject,
+                            m.body, m.provider, m.dry_run, n.state if n else None, n.reason if n else None))
+    return out
 
 
-current_emails = _emails(CURRENT.id)
-with section("In-progress test notifications", current_description(CURRENT, len(current_emails), TZ),
+def _item_title(i: MailItem) -> str:
+    who = f"→ {i.recipient}" if i.direction == "out" else f"← {i.sender}"
+    flag = " · DRY RUN (not delivered)" if i.dry_run else ""
+    return md_escape(f"{i.label} · {local(i.when)} · {who}{flag}")
+
+
+def _item_detail(i: MailItem) -> None:
+    st.caption(md_escape(f"From {i.sender} · to {i.recipient or '-'} · state {i.state or '-'}"
+                         + (f" · reason {i.reason}" if i.reason else "") + f" · provider {i.provider}"))
+    st.text(f"Subject: {i.subject}\n\n{i.body}")  # plain text: never markdown/HTML
+
+
+def _group_title(name: str, items: list[MailItem]) -> str:
+    last = items[-1]
+    return md_escape(f"{name} · {len(items)} email(s) · latest: {last.label} at {local(last.when)}")
+
+
+def _mail_groups(items: list[MailItem], *, key: str, nested: bool) -> None:
+    """General first (emails with no task), then one collapsed group per task in natural task-ID order.
+
+    nested=True (in progress): every email is its own collapsed expander (section -> task -> email).
+    nested=False (old tests, already inside a cycle group): a plain chronological list, so the
+    nesting never goes deeper than section -> cycle -> task."""
+    general = without_task(items, task_of=lambda i: i.task_id, time_of=lambda i: i.when)
+    groups = group_by_task(items, task_of=lambda i: i.task_id, time_of=lambda i: i.when, names=task_names,
+                           query=QUERY)
+    blocks = ([("General (not task-specific)", "general", general)] if general and not QUERY else [])
+    blocks += [(f"{g.task_id} · {g.name}" if g.name else g.task_id, g.task_id, g.items) for g in groups]
+    if not blocks:
+        st.caption("No task matches the search." if QUERY and items else EMPTY_MAIL)
+        return
+    for title, gid, mails in blocks:
+        # unique across cycles and stable across reruns: the group and its first message
+        with st.expander(_group_title(title, mails), expanded=False, key=f"{key}_g_{gid}_{mails[0].message_pk}"):
+            for i in mails:  # oldest first
+                if nested:
+                    with st.expander(_item_title(i), expanded=False, key=f"inbox_mail_{i.message_pk}"):
+                        _item_detail(i)
+                else:
+                    st.markdown(f"**{_item_title(i)}**")
+                    _item_detail(i)
+
+
+EMPTY_MAIL = "No emails in the test in progress yet."
+current_mail = _mail_items(CURRENT.id)
+QUERY = ""
+with section("In-progress test notifications", current_description(CURRENT, len(current_mail), TZ),
              key="sec_inbox_current", icon=":material/mail:"):
     _run_notifier_button()
-    if current_emails:
-        for m in current_emails:  # newest first; the CURRENT cycle only
-            with st.expander(_email_label(m), expanded=False, key=f"inbox_mail_{m.id}"):
-                st.caption(f"From {m.from_addr} · to {m.to_addr} · provider {m.provider} · id {m.message_id}")
-                st.text(m.body)  # plain text: never markdown/HTML
+    QUERY = st.text_input("Find a task (ID or name)", key="inbox_find", placeholder="e.g. TS-LEG-002 or payroll",
+                          help="Filters the task groups here and in Old test notifications.")
+    if current_mail:
+        _mail_groups(current_mail, key="inbox_cur", nested=True)
     else:
-        st.caption("No emails in the test in progress yet.")
+        st.caption(EMPTY_MAIL)
     notes = _notifications(CURRENT.id)
     st.markdown(f"**Notification states** ({len(notes)})")
     if notes:
@@ -254,18 +317,16 @@ with section("In-progress test notifications", current_description(CURRENT, len(
 
 
 def _old(cycle_id: int) -> list:
-    return [*_emails(cycle_id), *_interpretations(cycle_id)]
+    return [*_mail_items(cycle_id), *_interpretations(cycle_id)]
 
 
 def _old_view(items: list) -> None:
-    mails = [x for x in items if isinstance(x, Message)]
+    """One finished cycle, read-only: the same General / per-task grouping, emails as a plain list."""
+    mails = [x for x in items if isinstance(x, MailItem)]
     interps = [x for x in items if isinstance(x, Interpretation)]
     st.caption(f"Emails ({len(mails)})")
     if mails:
-        st.dataframe(pd.DataFrame([{
-            "When (sim)": local(m.sim_utc), "Direction": m.direction, "From": m.from_addr, "To": m.to_addr,
-            "Task": m.task_id, "Subject": m.subject, "Body": m.body, "Dry run": m.dry_run,
-        } for m in mails]), hide_index=True, width="stretch")
+        _mail_groups(mails, key="inbox_old", nested=False)
     st.caption(f"Interpretations ({len(interps)})")
     if interps:
         _interpretation_table(interps)
@@ -277,4 +338,4 @@ with section("Old test notifications", "Emails and interpretations of finished t
              "(read-only)", key="sec_inbox_old", count=len(OLDS), icon=":material/history:"):
     DELETE.render(OLDS, DELETED)
     old_tests(OLDS, _old, _old_view, TZ, key="inbox_old",
-              count=lambda items: sum(isinstance(x, Message) for x in items))
+              count=lambda items: sum(isinstance(x, MailItem) for x in items))

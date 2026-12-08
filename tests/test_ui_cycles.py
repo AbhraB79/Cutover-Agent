@@ -184,8 +184,11 @@ def test_current_cycle_emails_only_in_section_2(two_tests):
     s2 = sec(at, "In-progress test notifications")
     ids = mail_ids(s2)
     assert len(ids) == 2 and cycle_of_mail(engine, ids) == {2}
-    assert ids == sorted(ids, reverse=True)  # newest first
-    assert any("[CUT:A]" in e.label.replace("\\", "") for e in s2.expander)
+    groups = [e for e in s2.expander if not (e.key or "").startswith("inbox_mail_")]
+    assert [plain(g.label).split(" · ")[0] for g in groups] == ["A", "B"]  # one group per task, natural order
+    assert all(plain(e.label).startswith("First notification · ") for e in s2.expander
+               if (e.key or "").startswith("inbox_mail_"))
+    assert any("[CUT:A]" in t.value for t in s2.text)  # the subject is in the detail, as plain text
     states = next(d.value for d in s2.dataframe if "State" in d.value.columns)
     assert list(states.columns) == ["Task", "Kind", "Recipient", "State", "Reason", "Updated"]
     assert "run_notifier" in {b.key for b in s2.button}
@@ -197,12 +200,13 @@ def test_old_emails_only_in_section_3_and_read_only(two_tests):
     [group] = old_groups(s3)
     assert "cycle 1" in group.label and "started 20" in group.label and "ended 20" in group.label
     assert " · 2 · " in group.label  # two old emails
-    mails = next(d.value for d in group.dataframe if "Body" in d.value.columns)
-    assert len(mails) == 2
+    tasks = group.expander  # section -> cycle -> task: no fourth level
+    assert [plain(t.label).split(" · ")[0] for t in tasks] == ["A", "B"] and all(not t.expander for t in tasks)
+    assert sum(plain(m.value).startswith("**First notification") for t in tasks for m in t.markdown) == 2
     assert next(d.value for d in group.dataframe if "Message id" in d.value.columns)["Message id"].tolist() == \
         ["<reply-c1@mock>"]
     assert not group.button and not group.get("form") and not group.text_input  # read-only
-    assert not mail_ids(sec(at, "Reply as this person")) and not mail_ids(s3)  # emails only as expanders in section 2
+    assert not mail_ids(sec(at, "Reply as this person")) and not mail_ids(s3)  # email expanders only in section 2
 
 
 def test_recipient_filter_applies_to_every_section(two_tests):

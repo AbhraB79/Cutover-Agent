@@ -6,8 +6,9 @@ open/closed state across label changes. Labels are built from fixed strings in o
 and integers only: plan or email text never goes into a label.
 
 Project rule: no expander inside a section (use tabs, e.g. "Chart" | "Table", or plain elements),
-except on Simulated Inbox / Simulated Teams: per-email / per-task expanders and the per-cycle "Old
-Test" groups (ui/old_tests.py). Streamlit 1.68 allows the nesting; the rule keeps other pages flat.
+except on Simulated Inbox / Simulated Teams, up to three levels: section -> task -> email, and
+section -> old cycle -> task (ui/old_tests.py, ui/task_groups.py). Streamlit 1.68 allows the
+nesting; the rule keeps other pages flat.
 """
 
 from __future__ import annotations

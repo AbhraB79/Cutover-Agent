@@ -159,14 +159,23 @@ typed confirmation word.
 - **Simulated Inbox** has three collapsed sections:
   1. **Reply as this person:** the reply form, "Process replies now" and, under them, how the
      agent read each reply in the test in progress.
-  2. **In-progress test notifications** (cycle, start time and count in the header): every email
-     of the current cycle, newest first, one per line to open, then the notification states
-     with Resend.
+  2. **In-progress test notifications** (cycle, start time and count in the header):
+     - **General (not task-specific)** comes first: emails with no task, such as the dashboard
+       digest.
+     - Then one collapsed group **per task**, in natural task-ID order (TS-LEG-002 before
+       TS-LEG-010, letters case-insensitive). Each title shows the task name, the number of
+       emails, and the kind and time of the latest one.
+     - Inside a task, its emails and replies are **oldest first**, each one to open: "First
+       notification", "Reminder 1", "Reminder 2", the ladder escalations, "Reply from …". Opening
+       one shows the recipient, state, reason, provider, subject and body.
+     - Then the notification states with Resend.
   3. **Old test notifications:** "Delete all old-test notifications permanently" at the top, then
-     the emails and interpretations of each finished cycle ("started … – ended …", count;
-     combined above 5 cycles). Read-only.
+     each finished cycle ("started … – ended …", count; combined above 5 cycles) grouped the
+     same way, with each task's emails as a plain list, plus that cycle's interpretations.
+     Read-only.
   
-  The **Recipient** filter (default "All recipients") applies to all three.
+  The **Recipient** filter (default "All recipients") applies to all three sections. The
+  **search box** (task ID or name) filters the task groups in sections 2 and 3.
 - **Simulated Teams** has three collapsed sections:
   1. **Chat actions and agent decisions:** "Run overdue chats now" and who the agent asked in
      or left out, and why.
