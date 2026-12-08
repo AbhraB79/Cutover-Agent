@@ -25,7 +25,13 @@ from cutover.engine.access import Role
 from cutover.engine.categories import DESCRIPTION as CATEGORY_DESCRIPTION
 from cutover.engine.categories import LABEL as CATEGORY_LABEL
 from cutover.engine.categories import ORDER as CATEGORY_ORDER
-from cutover.engine.categories import OVERDUE_DESCRIPTION, OVERDUE_LABEL, Category
+from cutover.engine.categories import (
+    OVERDUE_DESCRIPTION,
+    OVERDUE_LABEL,
+    PROGRESS_DESCRIPTION,
+    PROGRESS_LABEL,
+    Category,
+)
 from cutover.engine.dashboard_email import last_and_next
 from cutover.engine.whatif import MAX_DELAY_MIN, WhatIfResult, candidates, load_inputs, run_what_if
 from cutover.engine.queries import (
@@ -43,7 +49,7 @@ from cutover.ui import charts
 from cutover.ui.common import get_engine, get_readonly_engine, md_escape
 from cutover.ui.ladder_panel import render_ladder
 from cutover.ui.ladder_view import overdue_options
-from cutover.ui.layout import section
+from cutover.ui.layout import section, tile_row
 from cutover.ui.viewer import viewer_sidebar
 
 REFRESH_SECONDS = 30
@@ -103,8 +109,9 @@ def _forecast_headline(fv: ForecastView, rows: list[TaskRow]) -> None:
     tiles = [("Planned end", _fmt(fv.planned_end)), ("Forecast end", at_least + _fmt(fv.forecast_end)),
              ("Slip", _slip(fv.slip_min)), ("At risk", forecast_kpis(rows)["at_risk"]),
              ("Cannot forecast", fv.cannot_forecast_total)]
-    for col, (label, value) in zip(st.columns(len(tiles)), tiles, strict=True):
-        col.metric(label, value)
+    with tile_row("forecast", long_values=True):  # dates and durations: full text, smaller font
+        for label, value in tiles:
+            st.metric(label, value)
     if fv.slipping:
         st.error(f"🔴 Forecast cutover end slips by **{_slip(fv.slip_min)}**, at or over the "
                  f"{fv.threshold_min} min threshold (FORECAST_SLIP_THRESHOLD_MIN).")
@@ -188,12 +195,13 @@ def render() -> None:
     # --- always visible: KPI tiles and the forecast headline -----------------------------------
     # Phase 14: the six readiness categories (engine.categories; they add up to Tasks) + the overdue overlay
     tiles = [("Tasks", k["total"], "Every task in your view, Auto summary tasks excluded."),
-             ("Complete", f"{k['pct_complete']:.0f}%", "Share of tasks Completed."),
+             (PROGRESS_LABEL, f"{k['pct_complete']:.0f}%", PROGRESS_DESCRIPTION),
              *[(CATEGORY_LABEL[c], k[str(c)], CATEGORY_DESCRIPTION[c]) for c in CATEGORY_ORDER],
              (OVERDUE_LABEL, k["overdue"], OVERDUE_DESCRIPTION),
              ("Critical overdue", k["critical_overdue"], "Overdue and critical (Critical=Y or on the critical path).")]
-    for col, (label, value, help_) in zip(st.columns(len(tiles)), tiles, strict=True):
-        col.metric(label, value, help=help_)
+    with tile_row("kpi"):  # wraps: 2 rows of 5 on a desktop window, more rows when narrower
+        for label, value, help_ in tiles:
+            st.metric(label, value, help=help_)
     if snap.forecast is not None:
         _forecast_headline(snap.forecast, rows)
 
@@ -215,7 +223,7 @@ def render() -> None:
                                                                config={"displayModeBar": False}),
                     lambda data=data, dim=dim: st.dataframe(pd.DataFrame([
                         {dim.title(): d[dim], **{GROUP_LABEL[g]: d[g] for g in GROUPS}, "Total": d["total"],
-                         "% complete": d["pct_complete"]} for d in data]), hide_index=True, width="stretch"))
+                         PROGRESS_LABEL: d["pct_complete"]} for d in data]), hide_index=True, width="stretch"))
 
     curve = completion_curve(rows)
     with section("Completed tasks over time", "Cumulative completions: planned vs actual, with a 'now' line",
@@ -274,9 +282,9 @@ def render() -> None:
         with section("Dashboard email (FR-13)", "When the digest was last sent and when the next one is due",
                      key="sec_dash_digest", icon=":material/mail:"):
             last, nxt = last_and_next(get_readonly_engine(), settings, now)
-            d1, d2 = st.columns(2)
-            d1.metric("Last digest (simulated)", _fmt(last.sim_utc.replace(tzinfo=UTC)) if last else "none yet")
-            d2.metric("Next scheduled (simulated)", _fmt(nxt))
+            with tile_row("dash_digest", long_values=True):
+                st.metric("Last digest (simulated)", _fmt(last.sim_utc.replace(tzinfo=UTC)) if last else "none yet")
+                st.metric("Next scheduled (simulated)", _fmt(nxt))
             st.caption(f"Every {settings.dashboard_email_interval_min} min to the Cutover Manager(s) and "
                        "Leadership. The Cutover Manager can send one now on the Status page.")
 
@@ -289,11 +297,11 @@ def _what_if_result(r: WhatIfResult) -> None:
         st.warning(f"Cannot forecast: {md_escape(r.cannot_forecast)}")
         return
     at_least = "≥ " if r.lower_bound else ""
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Predicted end now", at_least + _fmt(r.current_end))
-    c2.metric(f"With +{r.delay_min} min", at_least + _fmt(r.new_end))
-    c3.metric("Extra delay on cutover end", f"{r.extra_end_min} min")
-    c4.metric("On critical path", "yes" if r.on_critical_path else "no")
+    with tile_row("whatif", long_values=True):
+        st.metric("Predicted end now", at_least + _fmt(r.current_end))
+        st.metric(f"With +{r.delay_min} min", at_least + _fmt(r.new_end))
+        st.metric("Extra delay on cutover end", f"{r.extra_end_min} min")
+        st.metric("On critical path", "yes" if r.on_critical_path else "no")
     if r.extra_end_min == 0:
         st.success(f"Absorbed by slack: the cutover end does not move ({r.absorbed_min} min absorbed).")
     elif r.absorbed_min:

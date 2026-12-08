@@ -42,7 +42,7 @@ from cutover.engine.access import AccessError, Principal, Role
 from cutover.engine.categories import DESCRIPTION as CATEGORY_DESCRIPTION
 from cutover.engine.categories import LABEL as CATEGORY_LABEL
 from cutover.engine.categories import ORDER as CATEGORY_ORDER
-from cutover.engine.categories import OVERDUE_DESCRIPTION, OVERDUE_LABEL, Category
+from cutover.engine.categories import OVERDUE_DESCRIPTION, OVERDUE_LABEL, PROGRESS_LABEL, Category
 from cutover.engine.interpreter import clip, neutralise
 from cutover.engine.leader_brief import BRIEF_ROLES, build_brief, hm
 from cutover.engine.queries import (
@@ -102,7 +102,8 @@ TOOLS: list[dict] = [
     _tool("overdue_tasks", "Tasks past their planned end and not completed, with minutes late and the next "
                            "automatic follow-up step.", {"critical_only": {"type": "boolean"}}),
     _tool("progress_summary", "Counts per category (Ready - Notified, Waiting, Blocked, Unassigned ready, Held by "
-                              "pause, Completed; they add up to the total) and % complete, grouped by phase or "
+                              "pause, Completed; they add up to the total) and " + PROGRESS_LABEL + " (share of tasks "
+                              "Completed), grouped by phase or "
                               "stream.",
           {"group_by": {"type": "string", "enum": ["phase", "stream"]}}),
     _tool("what_is_blocking", "Open (not completed) predecessors of one task.", {"task_id": _TASK_ID}),

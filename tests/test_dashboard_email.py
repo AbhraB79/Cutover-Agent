@@ -118,10 +118,10 @@ def test_content_counts_forecast_overdue_and_at_risk(env):
     engine, _, _ = env
     run(env, at(10, 30))  # A (2h from 08:00) not done: overdue 30 min, B waits
     [m] = digests(engine)
-    assert "Cutover status 2026-12-05 10:30: 0% complete, 1 overdue, forecast slip +2 h 30 min" in m.subject
+    assert "Cutover status 2026-12-05 10:30: Progress 0%, 1 overdue, forecast slip +2 h 30 min" in m.subject
     assert m.subject.startswith("[PoC]")
     b = m.body
-    assert "Tasks:            2   (0% complete" in b and "Overdue:          1" in b
+    assert "Tasks:            2   (Progress 0%)" in b and "Overdue:          1" in b
     assert "Planned end:     2026-12-05 12:00" in b and "Forecast end:    2026-12-05 14:30" in b
     assert "OVER the threshold of 30 min" in b and "Critical path:   A -> B" in b
     assert "- A  Task A  30 min late, Ready - Notified, CRITICAL" in b

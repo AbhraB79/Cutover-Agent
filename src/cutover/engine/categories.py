@@ -71,6 +71,17 @@ DESCRIPTION: dict[Category, str] = {
     Category.COMPLETED: "Finished: the assignee confirmed completion, the Cutover Manager set it, or all its child "
                         "tasks completed.",
 }
+# "Progress %" (share of tasks Completed) and the count "Completed" must differ at a glance: the old
+# "Complete" tile was cut to "Com..." next to "Completed". ONE label for Dashboard, digest and chat.
+PROGRESS_LABEL = "Progress %"
+PROGRESS_DESCRIPTION = "Share of tasks Completed (Auto summary tasks excluded)."
+
+
+def progress_text(pct: float) -> str:
+    """'Progress 40%': the same wording in running text (digest subject and body)."""
+    return f"{PROGRESS_LABEL.removesuffix(' %')} {pct:.0f}%"
+
+
 OVERDUE_LABEL = "Overdue"
 OVERDUE_DESCRIPTION = "Past its planned end and not completed; may also appear in another tab."
 SUMMARY_LABEL = "Summary tasks"

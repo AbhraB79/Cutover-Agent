@@ -47,7 +47,7 @@ from cutover.ui.common import get_engine, get_readonly_engine
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.ladder_panel import render_ladder
 from cutover.ui.ladder_view import overdue_options
-from cutover.ui.layout import section
+from cutover.ui.layout import section, tile_row
 from cutover.ui.task_groups import matches
 from cutover.ui.viewer import viewer_sidebar
 
@@ -190,10 +190,10 @@ summaries = [r for r in all_rows if r.auto_summary]
 
 with header:
     offset = clock.offset()
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Simulated now", now.strftime("%Y-%m-%d %H:%M"), help=settings.timezone)
-    c2.metric("Clock offset", f"+{offset}" if offset else "0 (real time)")
-    c3.metric("Global pause", "ON" if paused else "off")
+    with tile_row("ready_header", long_values=True):
+        st.metric("Simulated now", now.strftime("%Y-%m-%d %H:%M"), help=settings.timezone)
+        st.metric("Clock offset", f"+{offset}" if offset else "0 (real time)")
+        st.metric("Global pause", "ON" if paused else "off")
     if paused:
         st.error("Global pause is ON: no task is emailed (ready tasks are 'Held by pause') and no outbound action "
                  "is taken.")
@@ -204,10 +204,10 @@ with header:
 # tiles: the six categories (each task in exactly one; they add up to the plan total minus Auto summary
 # tasks) and the Overdue overlay
 k = kpis(rows)
-m = st.columns(len(CATEGORY_ORDER) + 1)
-for col, c in zip(m, CATEGORY_ORDER, strict=False):
-    col.metric(CATEGORY_LABEL[c], k[str(c)], help=CATEGORY_DESCRIPTION[c])
-m[-1].metric(OVERDUE_LABEL, k["overdue"], help=OVERDUE_DESCRIPTION)
+with tile_row("ready_kpi"):
+    for c in CATEGORY_ORDER:
+        st.metric(CATEGORY_LABEL[c], k[str(c)], help=CATEGORY_DESCRIPTION[c])
+    st.metric(OVERDUE_LABEL, k["overdue"], help=OVERDUE_DESCRIPTION)
 st.caption(f"{k['total']} tasks in your view; the six categories add up to it. Overdue may also be in another tab.")
 
 query = st.text_input("Find a task (ID or name)", key="ready_find", placeholder="e.g. TS-LEG-002 or payroll",

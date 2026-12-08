@@ -23,7 +23,7 @@ from cutover.engine.access import Role
 from cutover.engine.dashboard_email import last_and_next, send_digest
 from cutover.ui.common import get_engine
 from cutover.ui.guard import actor, can_write, locked_note
-from cutover.ui.layout import section
+from cutover.ui.layout import section, tile_row
 from cutover.ui.viewer import require_role, viewer_sidebar
 
 settings = get_settings()
@@ -69,10 +69,10 @@ with section("Heartbeat details", "Last agent loop: real and simulated time, loo
     if hb is None:
         st.caption("No heartbeat yet.")
     else:
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Last heartbeat (real)", _t(hb.real_utc))
-        c2.metric("Simulated time at heartbeat", _t(hb.simulated_utc))
-        c3.metric("Loop #", hb.loop_count)
+        with tile_row("status_hb", long_values=True):
+            st.metric("Last heartbeat (real)", _t(hb.real_utc))
+            st.metric("Simulated time at heartbeat", _t(hb.simulated_utc))
+            st.metric("Loop #", hb.loop_count)
         st.caption(f"host={hb.host} pid={hb.pid}")
 
 with section("Agent instance and clock", "Which agent holds the single-instance lease; simulated clock offset",
@@ -85,9 +85,9 @@ now = clock.now()
 last, nxt = last_and_next(engine, settings, now)
 with section("Dashboard email (FR-13)", "Last and next digest to the Cutover Manager and Leadership; send now",
              key="sec_status_digest", icon=":material/mail:"):
-    d1, d2 = st.columns(2)
-    d1.metric("Last digest (simulated)", _t(last.sim_utc, "%Y-%m-%d %H:%M") if last else "none yet")
-    d2.metric("Next scheduled (simulated)", nxt.strftime("%Y-%m-%d %H:%M"))
+    with tile_row("status_digest", long_values=True):
+        st.metric("Last digest (simulated)", _t(last.sim_utc, "%Y-%m-%d %H:%M") if last else "none yet")
+        st.metric("Next scheduled (simulated)", nxt.strftime("%Y-%m-%d %H:%M"))
     st.caption(f"Every {settings.dashboard_email_interval_min} min (DASHBOARD_EMAIL_INTERVAL_MIN) to the Cutover "
                "Manager(s) and Leadership. Same rules as all email: pause, allow-list, DRY_RUN, hourly cap.")
     if WRITE:

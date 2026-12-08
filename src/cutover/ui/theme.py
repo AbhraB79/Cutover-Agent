@@ -84,3 +84,42 @@ STREAMLIT_COLORS = {
 }  # name -> (color, background, text)
 
 CHART_CATEGORICAL = [SERIES_1, "#e69f00", "#007a5a", "#a8407e", "#56b4e9", SERIES_2]
+
+# --- KPI tiles (Dashboard layout fix) ------------------------------------------------------------
+# Streamlit draws st.metric labels and values on one line and cuts them with "...". WHY CSS here and
+# not on each page: ONE rule set, injected once by ui/app.py, reaches every tile row built with
+# ui/layout.tile_row(). Hooks are Streamlit's own data-testid attributes and the st-key-<key> class of
+# a keyed container; nothing is loaded from outside (tests/test_theme.py).
+TILE_KEY_PREFIX = "tiles_"            # short values: counts, yes/no
+TILE_LONG_KEY_PREFIX = "tileslong_"   # long values: dates "2026-12-09 04:34", durations "+19 h 15 min"
+TILE_MIN_WIDTH = "9.5rem"             # 10 tiles -> 2 rows of 5 on a desktop window, more rows when narrower
+TILE_LONG_MIN_WIDTH = "10.5rem"       # fits a full YYYY-MM-DD HH:MM at TILE_LONG_VALUE_SIZE
+TILE_LONG_VALUE_SIZE = "1.3rem"       # default metric value size is 2.25rem: too wide for a date
+
+TILE_CSS = f"""
+<style>
+/* every metric: labels may wrap onto two lines, values wrap instead of ending in an ellipsis */
+[data-testid="stMetricLabel"], [data-testid="stMetricLabel"] *,
+[data-testid="stMetricValue"], [data-testid="stMetricValue"] * {{
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+}}
+[data-testid="stMetricLabel"] p {{ line-height: 1.25; }}
+/* tile rows (ui/layout.tile_row): tiles share the row and wrap below a minimum width */
+[class*="st-key-{TILE_KEY_PREFIX}"] [data-testid="stElementContainer"]:has([data-testid="stMetric"]) {{
+  flex: 1 1 {TILE_MIN_WIDTH};
+  min-width: {TILE_MIN_WIDTH};
+}}
+[class*="st-key-{TILE_LONG_KEY_PREFIX}"] [data-testid="stElementContainer"]:has([data-testid="stMetric"]) {{
+  flex: 1 1 {TILE_LONG_MIN_WIDTH};
+  min-width: {TILE_LONG_MIN_WIDTH};
+}}
+/* long values (dates, durations): smaller font so the full text fits on one line */
+[class*="st-key-{TILE_LONG_KEY_PREFIX}"] [data-testid="stMetricValue"],
+[class*="st-key-{TILE_LONG_KEY_PREFIX}"] [data-testid="stMetricValue"] * {{
+  font-size: {TILE_LONG_VALUE_SIZE} !important;
+  line-height: 1.3;
+}}
+</style>
+"""

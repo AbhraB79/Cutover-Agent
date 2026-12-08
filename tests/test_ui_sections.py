@@ -69,7 +69,7 @@ def test_dashboard_tiles_and_headline_visible_details_collapsed(ui):
     # Phase 14: one Blocked section (Blocked + On Hold - Manager + quarantined), no separate On hold
     tiles = {m.label for m in at.metric}
     inside = {m.label for e in at.expander for m in e.metric}
-    kpis = {"Tasks", "Complete", "Ready - Notified", "Waiting", "Blocked", "Unassigned ready", "Held by pause",
+    kpis = {"Tasks", "Progress %", "Ready - Notified", "Waiting", "Blocked", "Unassigned ready", "Held by pause",
             "Completed", "Overdue", "Critical overdue", "Planned end", "Forecast end", "Slip", "At risk",
             "Cannot forecast"}  # Phase 14: the six readiness categories + the overdue overlay
     assert kpis <= tiles and not kpis & inside

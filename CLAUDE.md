@@ -84,6 +84,10 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   where nesting up to THREE levels is allowed: section -> task -> email (Inbox in progress),
   section -> task (Teams), section -> old cycle -> task (old tests: emails there are a plain list,
   never a fourth level). Groups come from ui/task_groups.py (natural task-ID order on the Inbox).
+- KPI tiles (st.metric) go in ui/layout.tile_row(key, long_values=...) (long_values for dates/durations),
+  never st.columns(n): labels and values must show in full, no ellipsis. Tile CSS lives ONLY in
+  ui/theme.TILE_CSS, injected once by ui/app.py (tests/test_ui_tiles.py, tests/test_theme.py).
+  The share-completed tile is "Progress %" (engine/categories.PROGRESS_LABEL; Dashboard, digest, chat).
 - Simulated Inbox, Simulated Teams and Test lab are Cutover Manager only (nav.pages_for AND
   viewer.require_role on each page); the delete / reset actions keep their own engine checks.
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
@@ -118,8 +122,10 @@ src/cutover/
   ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
   ui/guard.py        # UI_ADMIN_PASSWORD unlock: needed to BE the Cutover Manager viewer (10b) and to write
   ui/charts.py       # Plotly builders; light colours from ui/theme.py
-  ui/theme.py        # palette "Harbour": ONE source for charts + .streamlit/config.toml (tests/test_theme.py)
-  ui/layout.py       # section(): collapsed one-line section (title, count, description), keyed
+  ui/theme.py        # palette "Harbour": ONE source for charts + .streamlit/config.toml (tests/test_theme.py);
+                     #   TILE_CSS: tile labels/values wrap, never truncated; smaller font in long-value rows
+  ui/layout.py       # section(): collapsed one-line section (title, count, description), keyed;
+                     #   tile_row(): wrapping KPI tile row (keys tiles_* / tileslong_* that TILE_CSS styles)
   ui/nav.py          # pages_for(role): menu per role (cosmetic; pages check with viewer.require_role)
   ui/ladder_view.py  # per-task follow-up ladder view model (read-only, access-checked); Done/Next/Pending/
                      #   Skipped/Held per step; escalation addresses only for CM/Leadership viewers
@@ -136,6 +142,7 @@ src/cutover/
     categories.py    # Phase 14: THE readiness categories (Ready - Notified, Waiting, Blocked, Unassigned ready,
                      #   Held by pause, Completed; each task in exactly one) + labels/descriptions used everywhere.
                      #   Classification only: emails are still decided by readiness.evaluate()
+                     #   PROGRESS_LABEL "Progress %" + progress_text(): the share-completed wording everywhere
     forecast.py      # FR-11 CPM schedule forecast (pure): baseline vs forecast, slip, critical path,
                      #   "cannot forecast" reasons; the effective cutover start anchors undated plans
     forecast_alert.py # one audit event when the forecast slip crosses/clears the threshold

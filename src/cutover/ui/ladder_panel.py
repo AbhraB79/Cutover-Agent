@@ -17,6 +17,7 @@ from cutover.engine.access import Principal
 from cutover.engine.queries import TaskRow
 from cutover.ui.common import get_readonly_engine, md_escape
 from cutover.ui.ladder_view import DONE, HELD, NEXT, PENDING, SKIPPED, load_ladder, overdue_options
+from cutover.ui.layout import tile_row
 
 # Streamlit named colours, themed in .streamlit/config.toml (ui/theme.py STREAMLIT_COLORS)
 BADGE = {DONE: ("green", "✔"), NEXT: ("blue", "▶"), PENDING: ("gray", "◷"), SKIPPED: ("orange", "⊘"),
@@ -50,10 +51,10 @@ def render_ladder(principal: Principal, rows: list[TaskRow], now: datetime, sett
         view = load_ladder(s, principal, by_id[pick], now, settings, paused=paused)
 
     st.markdown(f"**{md_escape(view.task_id)}** · {md_escape(view.name)} · status: {md_escape(view.status)}")
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Task planned end" + (" (derived)" if view.planned_end_derived else ""), fmt(view.planned_end))
-    c2.metric("Task minutes late", view.minutes_late)
-    c3.metric("Reply delayed next step", "Yes" if view.reply_delayed else "No")
+    with tile_row(f"{key}_tiles", long_values=True):
+        st.metric("Task planned end" + (" (derived)" if view.planned_end_derived else ""), fmt(view.planned_end))
+        st.metric("Task minutes late", view.minutes_late)
+        st.metric("Reply delayed next step", "Yes" if view.reply_delayed else "No")
     st.caption(f"Assignee: {md_escape(view.assignee)} · Reply: {md_escape(view.reply_note)} · "
                f"times in {tz_name} (simulated)")
     if view.paused:

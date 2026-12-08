@@ -9,7 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from cutover.engine.plan_import import ImportReport, summary_items
-from cutover.ui.layout import section
+from cutover.ui.layout import section, tile_row
 
 
 def _items_df(items) -> pd.DataFrame:
@@ -26,13 +26,13 @@ def render_report(report: ImportReport, prefix: str) -> None:
     if not report.ok:
         st.error(f"FAILED: {report.fatal}")
     c = report.counts
-    cols = st.columns(8)
-    for col, (label, key) in zip(cols, [
-        ("Tasks", "tasks"), ("Section headers", "headers"), ("Invalid rows", "invalid"),
-        ("Merged extra rows", "continuation_rows"), ("Dependencies", "dependencies"),
-        ("Quarantined", "quarantined"), ("Errors", "errors"), ("Warnings", "warnings"),
-    ], strict=True):
-        col.metric(label, c.get(key, 0))
+    with tile_row(f"{prefix}_counts"):
+        for label, key in [
+            ("Tasks", "tasks"), ("Section headers", "headers"), ("Invalid rows", "invalid"),
+            ("Merged extra rows", "continuation_rows"), ("Dependencies", "dependencies"),
+            ("Quarantined", "quarantined"), ("Errors", "errors"), ("Warnings", "warnings"),
+        ]:
+            st.metric(label, c.get(key, 0))
 
     with section("Errors", "Rows the import rejected; fix them in the plan file and re-import",
                  key=f"{prefix}_errors", count=len(report.errors), icon=":material/error:"):

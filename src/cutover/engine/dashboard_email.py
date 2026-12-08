@@ -38,6 +38,7 @@ from cutover.db import DashboardDigest, Notification, current_cycle_id, is_pause
 from cutover.engine.access import Principal, Role
 from cutover.engine.categories import LABEL as CATEGORY_LABEL
 from cutover.engine.categories import ORDER as CATEGORY_ORDER
+from cutover.engine.categories import progress_text
 from cutover.engine.followups import load_contacts
 from cutover.engine.notifier import NoteKey, NotifyReport, deliver, prepare_notification
 from cutover.engine.queries import Snapshot, kpis, snapshot
@@ -120,7 +121,7 @@ def render(snap: Snapshot, settings: Settings) -> tuple[str, str]:
     body = Template(TEMPLATE.read_text(encoding="utf-8")).substitute(
         now=_when(snap.now, settings), timezone=settings.timezone,
         paused="PAUSED (no automatic emails or chats until the Cutover Manager resumes)" if snap.paused else "running",
-        total=k["total"], pct=f"{k['pct_complete']:.0f}",
+        total=k["total"], progress=progress_text(k["pct_complete"]),
         categories="\n".join(f"  {CATEGORY_LABEL[c] + ':':<18}{k[str(c)]}" for c in CATEGORY_ORDER),
         overdue=k["overdue"], critical_overdue=k["critical_overdue"], forecast=forecast,
         overdue_lines=lines(overdue, lambda r: f"  - {r.task_id}  {_clip(r.name)}  {r.minutes_late} min late, "
@@ -131,7 +132,7 @@ def render(snap: Snapshot, settings: Settings) -> tuple[str, str]:
         link=f"Dashboard: {settings.dashboard_url}" if settings.dashboard_url else "Dashboard: open the agent UI.",
         interval=settings.dashboard_email_interval_min)
     slip = f", forecast slip {_dur(fv.slip_min)}" if fv is not None and fv.available else ""
-    subject = f"Cutover status {_when(snap.now, settings)}: {k['pct_complete']:.0f}% complete, " \
+    subject = f"Cutover status {_when(snap.now, settings)}: {progress_text(k['pct_complete'])}, " \
               f"{k['overdue']} overdue{slip}"
     prefix = settings.email_subject_prefix.strip()
     return clean_header(f"{prefix} {subject}".strip()), body

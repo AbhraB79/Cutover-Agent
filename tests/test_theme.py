@@ -112,3 +112,32 @@ def test_light_chart_palette_comes_from_theme():
     pal = charts.palette("light")
     assert pal["series1"] == theme.SERIES_1 and pal["series2"] == theme.SERIES_2
     assert {g: pal[g] for g in GROUPS} == theme.STATUS_FILL
+
+
+def test_tile_css_shows_labels_and_values_in_full():
+    """Dashboard layout fix: ONE CSS block (ui/app.py injects it) for every tile row."""
+    css = theme.TILE_CSS
+    assert css.strip().startswith("<style>") and css.strip().endswith("</style>")
+    for hook in ('[data-testid="stMetricLabel"]', '[data-testid="stMetricValue"]'):
+        assert hook in css
+    assert "white-space: normal" in css and "text-overflow: clip" in css  # no ellipsis, labels wrap
+    assert f'st-key-{theme.TILE_KEY_PREFIX}' in css and f'st-key-{theme.TILE_LONG_KEY_PREFIX}' in css
+    assert f"min-width: {theme.TILE_MIN_WIDTH}" in css and f"min-width: {theme.TILE_LONG_MIN_WIDTH}" in css
+    assert f"font-size: {theme.TILE_LONG_VALUE_SIZE}" in css  # smaller font for dates and durations
+    assert not theme.TILE_KEY_PREFIX.startswith(theme.TILE_LONG_KEY_PREFIX)
+    assert theme.TILE_LONG_KEY_PREFIX.find(theme.TILE_KEY_PREFIX) == -1  # selectors never match each other
+
+
+def test_tile_css_loads_nothing_and_runs_nothing():
+    css = theme.TILE_CSS.lower()
+    for bad in ("url(", "@import", "<script", "javascript:", "expression("):
+        assert bad not in css, bad
+
+
+def test_tile_css_is_injected_once_by_the_router():
+    app = (CONFIG.parents[1] / "src" / "cutover" / "ui" / "app.py").read_text()
+    assert app.count("st.html(TILE_CSS)") == 1
+    ui_dir = CONFIG.parents[1] / "src" / "cutover" / "ui"
+    others = [p.name for p in ui_dir.rglob("*.py")
+              if p.name not in ("app.py", "theme.py") and "<style" in p.read_text()]
+    assert not others, f"tile CSS belongs in ui/theme.py only: {others}"
