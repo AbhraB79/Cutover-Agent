@@ -8,6 +8,12 @@ and is kept per viewer; the database stores one audit event per question, no tex
 Phase 12 (change request): one conversation for every role, the whole history each turn.
 Charts and tables are drawn from tool results by code (engine.chat ToolBox), with a table view
 under every chart. Yes / No buttons only SEND "yes" / "no" as an ordinary message.
+
+Phase 17 (perceived streaming, option A): while the agent works, a status box shows fixed labels for the
+steps code reports (ui/chat_progress.py; never model text) and is cleared when the answer appears. The
+answer reaches the page only after the precision guard, and only a verified answer is revealed
+(st.write_stream, whole tokens, <= 1.5 s), once, in the run that produced it: every rerun draws history
+statically. "Could not verify" / fallback messages, tables, charts and buttons appear whole.
 """
 
 from __future__ import annotations
@@ -20,7 +26,7 @@ from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.engine.access import Role
 from cutover.engine.chat import answer_question, record_chat_audit
-from cutover.ui import charts
+from cutover.ui import charts, chat_progress
 from cutover.ui.common import get_engine, get_readonly_engine, md_escape
 from cutover.ui.viewer import viewer_sidebar
 
@@ -62,42 +68,71 @@ def _theme() -> str | None:
 
 
 def _show(item: dict, idx: int, last: bool) -> None:
+    """A message from history: always static (never re-animated on a rerun)."""
     with st.chat_message("user"):
         st.markdown(md_escape(item["q"]))
     with st.chat_message("assistant"):
+        _answer(item, idx, last)
+
+
+def _answer(item: dict, idx: int, last: bool, *, animate: bool = False) -> None:
+    """Text first (revealed only when animate: a verified answer in the run that produced it), then
+    charts, tables, buttons and captions, whole."""
+    if animate:
+        st.write_stream(chat_progress.reveal(md_escape(item["a"])))
+    else:
         st.markdown(md_escape(item["a"]))
-        for c in item.get("charts", []):  # values copied by code from a tool result
-            st.plotly_chart(charts.chat_chart(c, _theme()), key=f"chat_chart_{idx}_{c['chart_id']}",
-                            config={"displayModeBar": False})
-            st.dataframe(pd.DataFrame(charts.chat_chart_table(c)), hide_index=True, width="stretch")
-        for t in item.get("tables", []):  # a dataframe, not markdown: task names are untrusted plan text
-            st.dataframe(pd.DataFrame(t["rows"], columns=t["columns"]), hide_index=True, width="stretch")
-            if t.get("total") is not None and t["total"] > len(t["rows"]):
-                st.caption(f"Showing {len(t['rows'])} of {t['total']}. Ask for more to see the rest.")
-        if last and item.get("offers_choice"):
-            c1, c2, _ = st.columns([1, 1, 6])
-            for col, word in ((c1, "Yes"), (c2, "No")):
-                if col.button(word, key=f"chat_{word.lower()}_{idx}"):
-                    st.session_state[SHORTCUT] = word.lower()  # sent as an ordinary message
-                    st.rerun()
-        if item.get("task_ids"):
-            st.caption("Tasks referenced: " + md_escape(", ".join(item["task_ids"])))
-        for note in item.get("notes", []):
-            st.caption(f"⚠ Not fully verified: {md_escape(note)}")
+    for c in item.get("charts", []):  # values copied by code from a tool result
+        st.plotly_chart(charts.chat_chart(c, _theme()), key=f"chat_chart_{idx}_{c['chart_id']}",
+                        config={"displayModeBar": False})
+        st.dataframe(pd.DataFrame(charts.chat_chart_table(c)), hide_index=True, width="stretch")
+    for t in item.get("tables", []):  # a dataframe, not markdown: task names are untrusted plan text
+        st.dataframe(pd.DataFrame(t["rows"], columns=t["columns"]), hide_index=True, width="stretch")
+        if t.get("total") is not None and t["total"] > len(t["rows"]):
+            st.caption(f"Showing {len(t['rows'])} of {t['total']}. Ask for more to see the rest.")
+    if last and item.get("offers_choice"):
+        c1, c2, _ = st.columns([1, 1, 6])
+        for col, word in ((c1, "Yes"), (c2, "No")):
+            if col.button(word, key=f"chat_{word.lower()}_{idx}"):
+                st.session_state[SHORTCUT] = word.lower()  # sent as an ordinary message
+                st.rerun()
+    if item.get("task_ids"):
+        st.caption("Tasks referenced: " + md_escape(", ".join(item["task_ids"])))
+    for note in item.get("notes", []):
+        st.caption(f"⚠ Not fully verified: {md_escape(note)}")
+
+
+def _ask(question: str) -> None:
+    """The new question: live status lines while the agent works, then the answer (revealed only if
+    verified), then it joins the history."""
+    with st.chat_message("user"):
+        st.markdown(md_escape(question))
+    with st.chat_message("assistant"):
+        slot = st.empty()
+        box = slot.status(chat_progress.STEP_LABELS[chat_progress.STEP_START], expanded=True)
+
+        def show(lines: list[str]) -> None:  # fixed labels only (chat_progress.STEP_LABELS)
+            box.update(label=lines[-1])
+            box.caption(lines[-1])
+
+        result = answer_question(question, principal, ro_engine=get_readonly_engine(),
+                                 llm=llm_mod.make_chat_llm(settings), settings=settings, clock=clock,
+                                 history=[(h["q"], h["a"]) for h in history],
+                                 on_step=chat_progress.StatusLines(show))
+        slot.empty()  # status lines go when the answer appears
+        record_chat_audit(engine, principal, result, clock, actor=ACTOR)
+        item = {"q": question, "a": result.answer, "task_ids": result.task_ids, "notes": result.notes,
+                "charts": result.charts, "tables": result.tables, "offers_choice": result.offers_choice}
+        history.append(item)
+        verified = result.verification in ("passed", "corrected") and result.error is None
+        _answer(item, len(history) - 1, last=True, animate=verified)
 
 
 question = st.chat_input("Ask about the cutover…") or st.session_state.pop(SHORTCUT, None)
+for i, item in enumerate(history):  # static; while a new question runs, the old last one has no Yes / No
+    _show(item, i, last=i == len(history) - 1 and not question)
 if question:
-    with st.spinner("Looking it up…"):
-        result = answer_question(question, principal, ro_engine=get_readonly_engine(),
-                                 llm=llm_mod.make_chat_llm(settings), settings=settings, clock=clock,
-                                 history=[(h["q"], h["a"]) for h in history])
-    record_chat_audit(engine, principal, result, clock, actor=ACTOR)
-    history.append({"q": question, "a": result.answer, "task_ids": result.task_ids, "notes": result.notes,
-                    "charts": result.charts, "tables": result.tables, "offers_choice": result.offers_choice})
-
-for i, item in enumerate(history):
-    _show(item, i, last=i == len(history) - 1)
+    _ask(question)
 
 if history and st.button("Clear conversation", key="chat_clear"):
     st.session_state[hist_key] = []

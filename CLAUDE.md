@@ -92,6 +92,11 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   the Phase 14 classifier; simple ratios at most) + render_header(). Its CSS lives ONLY in theme.HEADER_CSS
   (PAGE_CSS = TILE_CSS + HEADER_CSS, injected once). Its HTML holds only our labels, counts, dates (escaped),
   never plan/email text; tooltips via st.markdown(help=); colour never alone (label + note on every card).
+- Chat progress (Phase 17, perceived streaming): status lines only from ui/chat_progress.STEP_LABELS for the
+  code step keys of answer_question(on_step=...) (never model text; observe-only, a failing callback is
+  ignored). Only a VERIFIED answer is revealed (st.write_stream, split at whitespace only, <= 1.5 s), once,
+  in the run that produced it; history is always static; "could not verify", tables, charts, buttons whole.
+  No true token streaming: unverified text must never reach the screen.
 - Simulated Inbox, Simulated Teams and Test lab are Cutover Manager only (nav.pages_for AND
   viewer.require_role on each page); the delete / reset actions keep their own engine checks.
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
@@ -117,6 +122,7 @@ src/cutover/
                      #   incl. the readiness categories, Simulated Inbox + Simulated Teams (CM only; 3 sections),
                      #   Audit log: CM/Leadership only, Test lab: Cutover Manager only)
                      #   theme: .streamlit/config.toml (copied into the image)
+  ui/chat_progress.py # Chat (Phase 17): fixed step labels + StatusLines, reveal()/reveal_chunks() of verified text
   ui/views/test_lab.py # Test lab: Reset test, Reload plan data, Cutover start time; only ENQUEUES
   ui/task_groups.py  # shared per-task grouping (natural_key: TS-LEG-002 < TS-LEG-010), Inbox + Teams
   ui/inbox_mail.py   # email kind labels: First notification, Reminder n, ladder steps, Reply from ...
@@ -167,6 +173,7 @@ src/cutover/
     cutover_start.py # effective cutover start: Test lab DB setting > CUTOVER_START > not set
     queries.py       # read-only snapshot shared by dashboard and chatbot (FR-10/12/13)
     chat.py          # chatbot: ONE loop for all roles, whole history; tools_for(role) is THE tool gate;
+                     #   on_step(key): code step keys (STEP_START, KNOWN_TOOLS names, STEP_OTHER, STEP_VERIFY);
                      #   charts/tables only by result_id (values copied by code); workstream = Stream column
     leader_brief.py  # Phase 12: the overdue+schedule brief FACTS for the chat tool cutover_brief (pure)
     chat_guard.py    # precision guard: numbers/IDs/names/emails in a chat answer must come from this

@@ -184,6 +184,28 @@ def tools_for(principal: Principal) -> list[dict]:
     return base + [t for t in TOOLS if t["name"] == "final_answer"]
 
 
+# --- progress steps (Phase 17): code-chosen keys for the UI's live status, never model text ---------
+KNOWN_TOOLS: frozenset[str] = frozenset(t["name"] for t in (*TOOLS, *ANALYSIS_TOOLS, BRIEF_TOOL, *CM_TOOLS))
+STEP_START, STEP_VERIFY, STEP_OTHER = "start", "verify", "other"
+
+
+def step_key(tool_name: str) -> str:
+    """The step key for a tool call: our own tool name, or STEP_OTHER for anything the model made up
+    (the model's string is never passed on as is)."""
+    return tool_name if tool_name in KNOWN_TOOLS else STEP_OTHER
+
+
+def _emit(on_step: Callable[[str], None] | None, key: str) -> None:
+    """Observe-only: a failing progress callback must never change or break the answer."""
+    if on_step is None:
+        return
+    try:
+        on_step(key)
+    except Exception as exc:  # noqa: BLE001 - progress display is best effort
+        log.warning("chat progress callback failed", extra={"fields": {"event": "chat_progress_error",
+                                                                       "error": type(exc).__name__}})
+
+
 class _ListArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status_group: str
@@ -675,9 +697,14 @@ def _all_task_names(s: Session) -> set[str]:
 
 def answer_question(question: str, principal: Principal, *, ro_engine: Engine, llm: ChatLLM, settings: Settings,
                     clock: Clock, history: list[tuple[str, str]] | None = None,
-                    snapshot_fn: Callable[[Session], Snapshot] | None = None) -> ChatResult:
+                    snapshot_fn: Callable[[Session], Snapshot] | None = None,
+                    on_step: Callable[[str], None] | None = None) -> ChatResult:
     """Answer one question for one viewer, with the whole conversation so far. Reads only through
-    ro_engine; never writes. The final text passes the precision guard or is not shown."""
+    ro_engine; never writes. The final text passes the precision guard or is not shown.
+
+    on_step (Phase 17, optional): called with a step key chosen by code (STEP_START, a KNOWN_TOOLS name
+    or STEP_OTHER, STEP_VERIFY) as each step starts, for a live status line. It receives no model text
+    and cannot change the result."""
     started = time.monotonic()
     now = clock.now()
     whatif = None
@@ -698,6 +725,7 @@ def answer_question(question: str, principal: Principal, *, ro_engine: Engine, l
     structured = False
     retries = 0
 
+    _emit(on_step, STEP_START)
     while result.rounds < MAX_ROUNDS:
         turn = llm.create(system=system, messages=messages, tools=tools)
         result.rounds += 1
@@ -716,6 +744,7 @@ def answer_question(question: str, principal: Principal, *, ro_engine: Engine, l
             messages.append({"role": "assistant", "content": turn.content})
             for call in turn.tool_calls:
                 result.tools_used.append(call.name)
+                _emit(on_step, step_key(call.name))
                 if call.name == "final_answer":
                     try:
                         final, structured, final_call = _FinalArgs(**(call.input or {})), True, call
@@ -730,6 +759,7 @@ def answer_question(question: str, principal: Principal, *, ro_engine: Engine, l
         if final is None:
             messages.append({"role": "user", "content": results})
             continue
+        _emit(on_step, STEP_VERIFY)
         problems = chat_guard.check(final.answer, box.evidence, known_ids=all_ids, returned_ids=box.returned_ids,
                                     known_names=all_names)
         if not problems:
