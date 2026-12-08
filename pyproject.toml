@@ -1,6 +1,10 @@
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+# Hang guard (built into pytest, no package): a test running longer than 120 s prints the stack
+# trace of every thread to stderr, so a hang names its test and line. It does NOT stop the test;
+# the overall limit comes from the shell, e.g. `timeout 900 docker run ...`.
+faulthandler_timeout = 120
 
 [tool.coverage.run]
 source = ["cutover"]
