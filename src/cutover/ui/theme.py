@@ -179,4 +179,29 @@ HEADER_CSS = f"""
 </style>
 """
 
-PAGE_CSS = TILE_CSS + HEADER_CSS  # injected ONCE by ui/app.py
+# --- Dashboard "Progress by stream" (Phase 18, ui/stream_progress.py) -------------------------------------
+# Segment colours = the readiness category colours (STATUS_FILL): Complete = completed, Not started / In
+# progress = waiting, On Hold = blocked (hatched, as in the charts); Reviewed = PRIMARY, Not reviewed = waiting.
+STREAM_FILL = {"complete": STATUS_FILL["completed"], "not_started": STATUS_FILL["waiting"],
+               "on_hold": STATUS_FILL["blocked"], "reviewed": PRIMARY, "not_reviewed": STATUS_FILL["waiting"]}
+STREAM_CSS = f"""
+<style>
+.cut-sp-wrap {{ overflow-x: auto; }}
+.cut-sp {{ width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.875rem; }}
+.cut-sp th {{ text-align: right; font-weight: 600; color: {TEXT_SECONDARY}; padding: 0.35rem 0.4rem;
+  border-bottom: 1px solid {BORDER}; vertical-align: bottom; white-space: normal; line-height: 1.2; }}
+.cut-sp td {{ text-align: right; padding: 0.35rem 0.4rem; border-bottom: 1px solid {GRID}; white-space: nowrap;
+  color: {TEXT}; }}
+.cut-sp th:first-child, .cut-sp td:first-child {{ text-align: left; white-space: normal; overflow-wrap: anywhere;
+  min-width: 6rem; }}
+.cut-sp th.cut-sp-dist, .cut-sp td.cut-sp-dist {{ text-align: left; min-width: 5rem; width: 22%; }}
+.cut-sp tr.cut-sp-total td {{ font-weight: 600; border-top: 2px solid {BORDER}; border-bottom: none; }}
+.cut-sp-bar {{ display: flex; gap: {SEGMENT_GAP}; height: 0.75rem; border-radius: 3px; overflow: hidden;
+  background: {GRID}; }}
+.cut-sp-pct {{ color: {TEXT_SECONDARY}; }}
+.cut-sp-legend {{ display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; color: {TEXT_SECONDARY}; font-size: 0.8125rem;
+  margin: 0.25rem 0 0.5rem; }}
+</style>
+"""
+
+PAGE_CSS = TILE_CSS + HEADER_CSS + STREAM_CSS  # injected ONCE by ui/app.py

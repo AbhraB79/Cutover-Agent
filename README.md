@@ -292,11 +292,31 @@ All settings are environment variables, validated at start-up (`src/cutover/conf
 `.env.example` lists every one with its safe default. Secrets live only in `.env` / the
 environment, are masked on the Status page and redacted in logs.
 
+## Dashboard: Progress by stream (Phase 18)
+
+Cutover Manager and Leadership only (checked in code), under the Dashboard header, **open by
+default** (the one exception to the collapsed-section rule). It replaces the old "Progress by
+phase and stream" chart. Read-only; every number comes from the shared readiness classifier
+(`engine/stream_progress.py`), Auto summary tasks excluded.
+
+- **One row per Stream** (blank = "(No stream)", sorted by name) and a total row: a distribution
+  bar, Reviewed (count and %), Complete, Not started / In progress (Waiting, Ready - Notified incl.
+  status In Progress, Unassigned ready, Held by pause), On Hold (Blocked, On Hold - Manager,
+  quarantined), Total, Pending (Total − Complete) and **Due next 2 h** (not Completed, planned end
+  from the plan or derived by the forecast within `DUE_SOON_MINUTES`, default 120; tasks without a
+  planned end are never counted and the footnote says how many).
+- **Filters:** Phase and Category pills (from the plan's values; hidden when no task has one),
+  "Pending only", and Distribution: Task execution or Review status (the plan's Reviewed column).
+- **Export CSV:** the table as filtered; role-checked; cells starting with `=`, `+`, `-`, `@` (or
+  tab / CR) get a leading apostrophe; each export writes the audit event `dashboard_export` (actor,
+  filters, row count; never cell contents).
+
 ## UI layout and theme (Phase 10)
 
 - **Layout.** Each page keeps its headline numbers visible: KPI tiles, the forecast headline
   alert and the Readiness header. Every other part is a collapsed one-line section with a
   title, a count and a short description (`ui/layout.py`). Click a section to open it.
+  Exception: the Dashboard's "Progress by stream" starts open (Phase 18).
   Charts show their table view in a "Chart | Table" tab inside the section.
 - **Cutover Manager = password.** Choosing that viewer needs `UI_ADMIN_PASSWORD` (sidebar
   unlock, once per browser session; `ui/guard.py`). The same unlock covers all write actions.
@@ -307,8 +327,8 @@ environment, are masked on the Status page and redacted in logs.
   same palette for the Plotly charts. `tests/test_theme.py` keeps the two in sync and checks:
   - every text-on-colour pair is ≥ 4.5:1;
   - neighbouring status colours stay apart under protan / deutan / tritan simulation;
-  - status is never shown by colour alone: legend icons, hatched Held by pause / Blocked bars,
-    counts on bars, table views.
+  - status is never shown by colour alone: legend icons, hatched Held by pause / Blocked / On Hold
+    segments, counts in their own columns, table views.
 
 ## Tests
 

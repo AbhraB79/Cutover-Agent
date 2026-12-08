@@ -91,21 +91,25 @@ def test_two_chart_series_differ_for_everyone():
         assert delta_e(theme.SERIES_1, theme.SERIES_2, kind) >= 15
 
 
-PROGRESS = [{"phase": "Tech", "completed": 3, "ready_notified": 1, "unassigned": 2, "waiting": 1, "held": 1,
-             "blocked": 1, "total": 9}]
+def test_stream_bar_uses_theme_and_never_colour_alone():
+    """Phase 18 (replaces the Phase 10 status_by chart check): the Progress by stream bar takes the readiness
+    category colours, hatches On Hold, labels every segment and keeps every count in its own column."""
+    from cutover.engine.stream_progress import REVIEW_STATUS, TASK_EXECUTION, StreamRow
+    from cutover.ui import stream_progress as ui_sp
 
-
-def test_status_chart_uses_theme_and_never_colour_alone():
-    fig = charts.status_by(PROGRESS, "phase", "light")
-    by_group = {t.legendgroup: t for t in fig.data}
-    assert list(by_group) == list(theme.STATUS_ORDER)
-    for g, trace in by_group.items():
-        assert trace.marker.color == theme.STATUS_FILL[g]
-        assert trace.textfont.color == theme.STATUS_INK[g]
-        assert trace.name.startswith(theme.STATUS_ICON[g] + " ")  # icon + word in the legend
-        assert list(trace.text) == [str(PROGRESS[0][g])]  # the count is printed on the segment
-        shape = trace.marker.pattern.shape if trace.marker.pattern else None
-        assert (shape or None) == theme.STATUS_PATTERN.get(g), g  # Held by pause / Blocked are hatched
+    assert theme.STREAM_FILL["complete"] == theme.STATUS_FILL["completed"]
+    assert theme.STREAM_FILL["not_started"] == theme.STATUS_FILL["waiting"]
+    assert theme.STREAM_FILL["on_hold"] == theme.STATUS_FILL["blocked"]
+    row = StreamRow("Finance", complete=3, not_started=2, on_hold=1, reviewed=4)
+    segs = ui_sp.segments(row, TASK_EXECUTION)
+    assert [(label, n, hatched) for label, n, _, hatched in segs] == [
+        ("Complete", 3, False), ("Not started / In progress", 2, False), ("On Hold", 1, True)]
+    html = ui_sp.bar_html(row, TASK_EXECUTION)
+    for label, n, fill, _ in segs:
+        assert f'title="{label}: {n} of 6"' in html and fill in html
+    assert html.count("cut-hatch") == 1 and 'role="img"' in html
+    review = ui_sp.bar_html(row, REVIEW_STATUS)
+    assert 'title="Reviewed: 4 of 6"' in review and 'title="Not reviewed: 2 of 6"' in review
 
 
 def test_light_chart_palette_comes_from_theme():
@@ -135,8 +139,8 @@ def test_tile_css_loads_nothing_and_runs_nothing():
 
 
 def test_page_css_is_injected_once_by_the_router():
-    """Phase 16: PAGE_CSS = tile rows + Dashboard header, one injection for every page."""
-    assert theme.PAGE_CSS == theme.TILE_CSS + theme.HEADER_CSS
+    """Phase 16: PAGE_CSS = tile rows + Dashboard header (+ Phase 18 stream table), one injection for every page."""
+    assert theme.PAGE_CSS == theme.TILE_CSS + theme.HEADER_CSS + theme.STREAM_CSS
     app = (CONFIG.parents[1] / "src" / "cutover" / "ui" / "app.py").read_text()
     assert app.count("st.html(PAGE_CSS)") == 1 and "st.html(TILE_CSS)" not in app
     ui_dir = CONFIG.parents[1] / "src" / "cutover" / "ui"
@@ -167,3 +171,12 @@ def test_header_badge_colours_are_aa():
     for name in TONE_COLOR.values():
         _, background, text = theme.STREAMLIT_COLORS[name]
         assert contrast(text, background) >= AA, name
+
+
+def test_stream_css_tabular_numbers_wrapping_and_nothing_loaded():
+    css = theme.STREAM_CSS
+    assert "font-variant-numeric: tabular-nums" in css and f"gap: {theme.SEGMENT_GAP}" in css
+    assert "overflow-wrap: anywhere" in css and "text-overflow: ellipsis" not in css
+    lowered = css.lower()
+    for bad in ("url(", "@import", "<script", "javascript:", "expression("):
+        assert bad not in lowered, bad

@@ -49,9 +49,13 @@ def _titles(at: AppTest) -> list[str]:
     return [e.label.split("**")[1] for e in at.expander if e.label.startswith("**")]
 
 
+OPEN_BY_DEFAULT = {"Progress by stream"}  # Phase 18: the one documented exception (client demo, CLAUDE.md)
+
+
 def _all_collapsed(at: AppTest) -> None:
     assert at.expander, "page has no sections"
-    assert all(not e.proto.expanded for e in at.expander), [e.label for e in at.expander if e.proto.expanded]
+    opened = [e.label for e in at.expander if e.proto.expanded and e.label.split("**")[1] not in OPEN_BY_DEFAULT]
+    assert not opened, opened
 
 
 def test_section_label_shape():
@@ -63,9 +67,11 @@ def test_section_label_shape():
 def test_dashboard_tiles_and_headline_visible_details_collapsed(ui):
     at = _page("dashboard.py", "Leadership")
     _all_collapsed(at)
-    assert _titles(at) == ["Critical path", "Cannot forecast", "Forecast method and assumptions",
-                           "Progress by phase and stream", "Completed tasks over time", "Overdue", "Blocked",
+    # Phase 18: "Progress by stream" (open, under the header) replaced "Progress by phase and stream"
+    assert _titles(at) == ["Progress by stream", "Critical path", "Cannot forecast", "Forecast method and assumptions",
+                           "Completed tasks over time", "Overdue", "Blocked",
                            "Follow-up ladder", "Escalation contact warnings", "Dashboard email (FR-13)"]
+    assert [e.proto.expanded for e in at.expander if e.label.startswith("**Progress by stream**")] == [True]
     # Phase 14: one Blocked section (Blocked + On Hold - Manager + quarantined), no separate On hold
     # Phase 16: the header (progress ring, six-category legend, attention cards, forecast card with the
     # slip badge folded in) is visible, outside every section
@@ -84,6 +90,7 @@ def test_dashboard_tiles_and_headline_visible_details_collapsed(ui):
 def test_dashboard_coordinator_sections_hidden_for_others(ui, role, who):
     titles = _titles(_page("dashboard.py", role, **who))
     assert "Dashboard email (FR-13)" not in titles and "Escalation contact warnings" not in titles
+    assert "Progress by stream" not in titles  # Phase 18: Cutover Manager and Leadership only
     assert "Overdue" in titles
 
 

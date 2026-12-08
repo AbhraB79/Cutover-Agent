@@ -25,23 +25,21 @@ from cutover.config import get_settings
 from cutover.engine.access import Role
 from cutover.engine.categories import DESCRIPTION as CATEGORY_DESCRIPTION
 from cutover.engine.categories import LABEL as CATEGORY_LABEL
-from cutover.engine.categories import OVERDUE_DESCRIPTION, OVERDUE_LABEL, PROGRESS_LABEL, Category
+from cutover.engine.categories import OVERDUE_DESCRIPTION, OVERDUE_LABEL, Category
 from cutover.engine.dashboard_email import last_and_next
 from cutover.engine.whatif import MAX_DELAY_MIN, WhatIfResult, candidates, load_inputs, run_what_if
 from cutover.engine.queries import (
-    GROUP_LABEL,
-    GROUPS,
     ForecastView,
     TaskRow,
     completion_curve,
     forecast_kpis,
     kpis,
-    progress_by,
     snapshot,
 )
 from cutover.ui import charts
 from cutover.ui.common import get_engine, get_readonly_engine, md_escape
 from cutover.ui.dashboard_header import build_header, render_header
+from cutover.ui.stream_progress import render_stream_progress
 from cutover.ui.ladder_panel import render_ladder
 from cutover.ui.ladder_view import overdue_options
 from cutover.ui.layout import section, tile_row
@@ -156,26 +154,13 @@ def render() -> None:
     # bar start for plans without a cutover start: the earliest planned start in the viewer's rows
     starts = [r.planned_start for r in rows if r.planned_start and not r.auto_summary]
     render_header(build_header(k, forecast_kpis(rows), snap.forecast, tz, start=min(starts) if starts else None))
+    # Phase 18: Progress by stream (Cutover Manager and Leadership only; open by default for the demo)
+    render_stream_progress(principal, rows, now, settings.due_soon_minutes, engine=engine, clock=clock)
 
     # --- details: one collapsed section each ------------------------------------------------------
     st.subheader("Details")
     if snap.forecast is not None:
         _forecast_sections(snap.forecast, rows, now, mode)
-
-    by_phase, by_stream = progress_by(rows, "phase"), progress_by(rows, "stream")
-    with section("Progress by phase and stream", "Share of tasks per status in each cutover phase and stream",
-                 key="sec_dash_progress", icon=":material/stacked_bar_chart:"):
-        left, right = st.columns(2)
-        for col, title, data, dim in ((left, "By phase", by_phase, "phase"),
-                                      (right, "By stream", by_stream, "stream")):
-            with col:
-                st.markdown(f"**{title}**")
-                _chart_or_table(
-                    lambda data=data, dim=dim: st.plotly_chart(charts.status_by(data, dim, mode), key=f"chart_{dim}",
-                                                               config={"displayModeBar": False}),
-                    lambda data=data, dim=dim: st.dataframe(pd.DataFrame([
-                        {dim.title(): d[dim], **{GROUP_LABEL[g]: d[g] for g in GROUPS}, "Total": d["total"],
-                         PROGRESS_LABEL: d["pct_complete"]} for d in data]), hide_index=True, width="stretch"))
 
     curve = completion_curve(rows)
     with section("Completed tasks over time", "Cumulative completions: planned vs actual, with a 'now' line",

@@ -28,9 +28,11 @@ def section_label(title: str, description: str, count: int | None = None) -> str
     return f"**{title}**{n} · :gray[{description}]"
 
 
-def section(title: str, description: str, *, key: str, count: int | None = None, icon: str | None = None):
-    """A collapsed expander; use as `with section(...):`."""
-    return st.expander(section_label(title, description, count), expanded=False, key=key, icon=icon)
+def section(title: str, description: str, *, key: str, count: int | None = None, icon: str | None = None,
+            expanded: bool = False):
+    """A collapsed expander; use as `with section(...):`. expanded=True is an explicit, documented
+    exception (CLAUDE.md): only the Dashboard's "Progress by stream" (Phase 18, client demo)."""
+    return st.expander(section_label(title, description, count), expanded=expanded, key=key, icon=icon)
 
 
 def tile_key(key: str, *, long_values: bool = False) -> str:

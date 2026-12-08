@@ -81,6 +81,8 @@ class Settings(BaseSettings):
     teams_chat_overdue_min: int = Field(30, gt=0)
     confidence_threshold: float = Field(0.80, ge=0.0, le=1.0)
     forecast_slip_threshold_min: int = Field(30, ge=0)
+    # Phase 18: "Due next" window of the Dashboard's Progress by stream (display only)
+    due_soon_minutes: int = Field(120, ge=1, le=10080)
     forecast_min_remaining_min: int = Field(15, ge=0)
     escalation_step_min: int = Field(30, gt=0)
     dashboard_email_interval_min: int = Field(60, gt=0)

@@ -1,11 +1,10 @@
 """Plotly figures for the dashboard (FR-13). Pure builders: rows in, figure out.
 
 Light mode (the configured theme) takes every colour from ui/theme.py, the palette shared
-with .streamlit/config.toml and validated in tests/test_theme.py: status fills alternate
-dark / light along the stack order, so neighbours stay apart for colour-blind viewers, and the
-count printed on each segment uses that fill's ink (white or near-black, >= 4.5:1).
-Identity is never colour alone: legend names carry an icon, Held by pause and Blocked are hatched,
-hover + counts on every bar, and every chart has a table view next to it on the page.
+with .streamlit/config.toml and validated in tests/test_theme.py. Identity is never colour alone:
+hover + values on every mark, and every chart has a table view next to it on the page.
+Phase 18: the per-status stacked bars (status_by) were replaced by the Dashboard's "Progress by
+stream" table (ui/stream_progress.py).
 
 The dark palette is the Phase 8 fallback for a viewer who switches Streamlit to dark mode
 (the configured theme is light); its fills all use white ink.
@@ -17,27 +16,20 @@ from datetime import datetime
 
 import plotly.graph_objects as go
 
-from cutover.engine.queries import GROUP_LABEL, GROUPS, TaskRow
+from cutover.engine.queries import TaskRow
 from cutover.ui import theme
 
 PALETTES = {
     "light": {**theme.STATUS_FILL, "series1": theme.SERIES_1, "series2": theme.SERIES_2,
-              "text2": theme.TEXT_SECONDARY, "grid": theme.GRID, "surface": theme.BACKGROUND, "now": "#6b7280",
-              "ink": dict(theme.STATUS_INK)},
+              "text2": theme.TEXT_SECONDARY, "grid": theme.GRID, "surface": theme.BACKGROUND, "now": "#6b7280"},
     "dark": {"completed": "#0aac23", "ready_notified": "#338ced", "unassigned": "#e24d8b", "waiting": "#9887ef",
              "held": "#f18a59", "blocked": "#dc3c3d", "series1": "#338ced", "series2": "#e76624",
-             "text2": "#9c9c9c", "grid": "#383838", "surface": "#191919", "now": "#666666",
-             "ink": dict.fromkeys(GROUPS, "#ffffff")},
+             "text2": "#9c9c9c", "grid": "#383838", "surface": "#191919", "now": "#666666"},
 }
 
 
 def palette(mode: str | None) -> dict:
     return PALETTES["dark" if mode == "dark" else "light"]
-
-
-def legend_name(group: str) -> str:
-    """'✖ Blocked': an icon next to the word, so the legend does not depend on colour."""
-    return f"{theme.STATUS_ICON[group]} {GROUP_LABEL[group]}"
 
 
 def _layout(fig: go.Figure, pal: dict, *, height: int, legend: bool = True, **kw) -> go.Figure:
@@ -48,33 +40,6 @@ def _layout(fig: go.Figure, pal: dict, *, height: int, legend: bool = True, **kw
                                    "traceorder": "normal"}, **kw)
     fig.update_xaxes(gridcolor=pal["grid"], zeroline=False, tickfont={"color": pal["text2"]})
     fig.update_yaxes(gridcolor=pal["grid"], zeroline=False, tickfont={"color": pal["text2"]})
-    return fig
-
-
-def status_by(progress: list[dict], dim: str, mode: str | None) -> go.Figure:
-    """100 % stacked horizontal bars: share of tasks per status group, per phase/stream."""
-    pal = palette(mode)
-    cats = [p[dim] for p in progress]
-    fig = go.Figure()
-    for g in GROUPS:
-        counts = [p[g] for p in progress]
-        totals = [p["total"] for p in progress]
-        marker = {"color": pal[g], "line": {"color": pal["surface"], "width": 2}}
-        if g in theme.STATUS_PATTERN:  # hatch: On hold / Blocked readable without colour
-            marker["pattern"] = {"shape": theme.STATUS_PATTERN[g], "fgcolor": pal["ink"][g], "fgopacity": 0.35,
-                                 "size": 8, "solidity": 0.15}
-        fig.add_bar(
-            y=cats, x=[100 * c / t if t else 0 for c, t in zip(counts, totals, strict=True)], orientation="h",
-            name=legend_name(g), legendgroup=g, marker=marker,
-            customdata=list(zip(counts, totals, strict=True)),
-            # the count on each segment (blank for 0), in the ink chosen for that fill (>= 4.5:1)
-            text=[str(c) if c else "" for c in counts], textposition="inside", insidetextanchor="middle",
-            textfont={"color": pal["ink"][g], "size": 12}, constraintext="none",
-            hovertemplate=f"%{{y}}<br>{GROUP_LABEL[g]}: %{{customdata[0]}} of %{{customdata[1]}} "
-                          "(%{x:.0f}%)<extra></extra>")
-    _layout(fig, pal, height=max(160, 46 * len(cats) + 70), barmode="stack")
-    fig.update_xaxes(range=[0, 100], ticksuffix="%", dtick=25)
-    fig.update_yaxes(autorange="reversed", automargin=True)
     return fig
 
 

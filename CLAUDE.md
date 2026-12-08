@@ -101,6 +101,12 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   ignored). Only a VERIFIED answer is revealed (st.write_stream, split at whitespace only, <= 1.5 s), once,
   in the run that produced it; history is always static; "could not verify", tables, charts, buttons whole.
   No true token streaming: unverified text must never reach the screen.
+- Dashboard "Progress by stream" (Phase 18): engine/stream_progress.py (pure; buckets ONLY from TaskRow.group,
+  the Phase 14 classifier; Auto summary excluded; Due next = TaskRow.planned_end in [now, now+DUE_SOON_MINUTES],
+  never guessed) + ui/stream_progress.py (HTML table: plan text html-escaped; CSS in theme.STREAM_CSS).
+  Cutover Manager + Leadership only (checked in code; export_csv / record_export check again). CSV cells
+  starting = + - @ tab CR get an apostrophe; each export = one dashboard_export audit event (no cell text).
+  This section is the ONE documented exception to collapsed-by-default: section(..., expanded=True).
 - Simulated Inbox, Simulated Teams and Test lab are Cutover Manager only (nav.pages_for AND
   viewer.require_role on each page); the delete / reset actions keep their own engine checks.
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
@@ -126,6 +132,7 @@ src/cutover/
                      #   incl. the readiness categories, Simulated Inbox + Simulated Teams (CM only; 3 sections),
                      #   Audit log: CM/Leadership only, Test lab: Cutover Manager only)
                      #   theme: .streamlit/config.toml (copied into the image)
+  ui/stream_progress.py # Dashboard "Progress by stream" (Phase 18): filters, HTML table, CSV export button
   ui/chat_progress.py # Chat (Phase 17): fixed step labels + StatusLines, reveal()/reveal_chunks() of verified text
   ui/views/test_lab.py # Test lab: Reset test, Reload plan data, Cutover start time; only ENQUEUES
   ui/task_groups.py  # shared per-task grouping (natural_key: TS-LEG-002 < TS-LEG-010), Inbox + Teams
@@ -179,6 +186,7 @@ src/cutover/
     chat.py          # chatbot: ONE loop for all roles, whole history; tools_for(role) is THE tool gate;
                      #   on_step(key): code step keys (STEP_START, KNOWN_TOOLS names, STEP_OTHER, STEP_VERIFY);
                      #   charts/tables only by result_id (values copied by code); workstream = Stream column
+    stream_progress.py # Phase 18: Progress by stream (pure build / options), export_csv, record_export (audit)
     leader_brief.py  # Phase 12: the overdue+schedule brief FACTS for the chat tool cutover_brief (pure)
     chat_guard.py    # precision guard: numbers/IDs/names/emails in a chat answer must come from this
                      #   question's tool results; 1 correction round, else "could not verify" (never shown)

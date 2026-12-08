@@ -136,6 +136,17 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
 - **Pause** holds Teams replies like email replies.
 - **Real Microsoft Teams is not connected:** replies only arrive through the mock chat.
 
+### Progress by stream (Phase 18)
+
+- **Where:** Dashboard → "Progress by stream" (open by default). Cutover Manager and Leadership only.
+- **Read-only.** The counts use the same readiness categories as the Readiness page; "Not started / In
+  progress" includes tasks whose status is In Progress. Reviewed and Category are the plan's
+  information-only columns.
+- **"Due next 2 h"** counts open tasks whose planned end falls in the next `DUE_SOON_MINUTES` (default
+  120). "n tasks have no planned end" under the table: set dates or the cutover start to include them.
+- **Export CSV** downloads the table as filtered. Each export is in the Audit log as `dashboard_export`
+  (who, filters, number of rows).
+
 ### Delay what-if (Phase 12)
 
 - **Where:** Dashboard → "Delay what-if". Cutover Manager only.

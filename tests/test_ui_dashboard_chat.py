@@ -11,7 +11,7 @@ from streamlit.testing.v1 import AppTest
 from chat_helpers import NOW, T1, T3, build
 from cutover.config import get_settings
 from cutover.db import Event
-from cutover.engine.queries import completion_curve, progress_by, snapshot
+from cutover.engine.queries import completion_curve, snapshot
 from cutover.ui import charts
 from llm_fakes import ScriptedChatLLM, final_turn, tool_turn
 from ui_helpers import as_viewer
@@ -103,12 +103,7 @@ def test_chart_builders(ui, mode):
     with Session(ro) as s:
         rows = snapshot(s, make_principal(s, role="Leadership"), NOW, get_settings()).rows
     pal = charts.palette(mode)
-    fig = charts.status_by(progress_by(rows, "phase"), "phase", mode)
-    assert [t.name for t in fig.data] == ["✔ Completed", "✉ Ready - Notified", "? Unassigned ready", "◷ Waiting",
-                                          "⏸ Held by pause", "✖ Blocked"]  # icon + the Phase 14 category label
-    assert [t.marker.color for t in fig.data] == [pal[g] for g in
-                                                  ("completed", "ready_notified", "unassigned", "waiting", "held",
-                                                   "blocked")]
+    # Phase 18: the status_by stacked bars were replaced by the Progress by stream table
     assert len(charts.completion_curve(completion_curve(rows), NOW, mode).data) == 2
     over = charts.overdue_bars(rows, mode)
     assert over.data[0].y[0].startswith("★ ") and not over.layout.showlegend
