@@ -106,7 +106,7 @@ src/cutover/
   agent/main.py      # agent loop (python -m cutover.agent.main); each step isolated (run_step)
   agent/lease.py     # single-instance DB lease; a second agent waits in standby
   ui/app.py          # Streamlit UI router (Dashboard, Chat, Status: Cutover Manager only, Plan, Readiness
-                     #   incl. All tasks, Simulated Inbox + Simulated Teams (Cutover Manager only; 3 sections),
+                     #   incl. the readiness categories, Simulated Inbox + Simulated Teams (CM only; 3 sections),
                      #   Audit log: CM/Leadership only, Test lab: Cutover Manager only)
                      #   theme: .streamlit/config.toml (copied into the image)
   ui/views/test_lab.py # Test lab: Reset test, Reload plan data, Cutover start time; only ENQUEUES
@@ -133,6 +133,9 @@ src/cutover/
                      #   apply in the same transaction as any status change + agent step 'summaries'
     followups.py     # overdue ladder: reminders -> backup -> Workstream Lead -> Cutover Manager ->
                      #   Leadership (FR-05, FR-04, FR-11); pure next_step(); contacts from People role/stream
+    categories.py    # Phase 14: THE readiness categories (Ready - Notified, Waiting, Blocked, Unassigned ready,
+                     #   Held by pause, Completed; each task in exactly one) + labels/descriptions used everywhere.
+                     #   Classification only: emails are still decided by readiness.evaluate()
     forecast.py      # FR-11 CPM schedule forecast (pure): baseline vs forecast, slip, critical path,
                      #   "cannot forecast" reasons; the effective cutover start anchors undated plans
     forecast_alert.py # one audit event when the forecast slip crosses/clears the threshold

@@ -84,6 +84,8 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
 - It starts a new follow-up round: one new reminder ladder and one new FR-14 chat if the task is still overdue.
 - Completed releases successors; they are emailed on the next loop.
 - Use it to release tasks that are "On Hold - Manager". These are unclear replies, replies from the wrong sender, or an LLM outage.
+- **Finding them:** Readiness → **Blocked** tab. It lists Blocked, On Hold - Manager and quarantined tasks with their status and reason. A quarantined task can't be released by an override: fix the plan (Plan & Validation) and reload it.
+- **Finding any single task:** use the search box above the Readiness tabs. Every task is in exactly one category tab; Overdue may repeat it.
 
 ## 5. Plan changes
 

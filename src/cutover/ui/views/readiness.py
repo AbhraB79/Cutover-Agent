@@ -1,4 +1,10 @@
-"""Readiness page (FR-02): what may start now, what waits and why, what is overdue.
+"""Readiness page (FR-02): every task in exactly one readiness category (Phase 14, engine.categories).
+
+Tiles and tabs, in order: Ready - Notified, Waiting, Blocked, Unassigned ready, Held by pause,
+Completed (they add up to the plan total minus Auto summary tasks), then Overdue (an overlay, with
+the follow-up ladder) and Summary tasks (Cutover Manager and Leadership). A search box above the
+tabs filters every tab. Classification only: what the agent emails is still decided by
+engine.readiness.evaluate().
 
 Includes the Cutover Manager controls (FR-09): time travel (SimulatedClock),
 global pause and status override, plus the FR-05/FR-04 follow-up ladder of
@@ -11,7 +17,7 @@ content is a collapsed section (ui/layout.py).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 import pandas as pd
 import streamlit as st
@@ -22,17 +28,27 @@ from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.db import is_paused, record_event, set_paused, to_naive_utc
-from cutover.engine.readiness import ReadinessResult, TaskView, evaluate
-from cutover.engine.status import ALL_STATUSES
 from cutover.engine import followups
+from cutover.engine.categories import DESCRIPTION as CATEGORY_DESCRIPTION
+from cutover.engine.categories import LABEL as CATEGORY_LABEL
+from cutover.engine.categories import ORDER as CATEGORY_ORDER
+from cutover.engine.categories import (
+    OVERDUE_DESCRIPTION,
+    OVERDUE_LABEL,
+    STATUS_DESCRIPTION,
+    SUMMARY_DESCRIPTION,
+    SUMMARY_LABEL,
+    Category,
+)
+from cutover.engine.queries import kpis, last_notifications, snapshot, summary_label, work_rows
+from cutover.engine.status import ALL_STATUSES
 from cutover.engine.task_repo import load_task_views, override_status
-from cutover.engine.access import visible_task_ids
-from cutover.engine.queries import last_notifications, snapshot, task_table
 from cutover.ui.common import get_engine, get_readonly_engine
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.ladder_panel import render_ladder
 from cutover.ui.ladder_view import overdue_options
 from cutover.ui.layout import section
+from cutover.ui.task_groups import matches
 from cutover.ui.viewer import viewer_sidebar
 
 settings = get_settings()
@@ -163,14 +179,14 @@ if WRITE:
 else:
     locked_note("Status override")
 
-# --- evaluation -----------------------------------------------------------------
+# --- evaluation: the readiness categories (engine.categories via engine.queries.snapshot) --------------
 
 now = clock.now()
-result: ReadinessResult = evaluate(task_views, now, paused)  # all tasks: predecessors may be outside the view
-with Session(engine) as s:
-    visible = visible_task_ids(s, principal)
-result = ReadinessResult(**{f: [x for x in getattr(result, f) if x.task_id in visible]
-                            for f in ("ready", "unassigned_ready", "held_by_pause", "waiting", "overdue")})
+with Session(get_readonly_engine()) as s:
+    all_rows = snapshot(s, principal, now, settings).rows  # role-scoped (engine.access), classified
+    last_sent = last_notifications(s, [r.task_id for r in all_rows])
+rows = work_rows(all_rows)  # every category tab; Auto summary tasks have their own tab
+summaries = [r for r in all_rows if r.auto_summary]
 
 with header:
     offset = clock.offset()
@@ -179,73 +195,105 @@ with header:
     c2.metric("Clock offset", f"+{offset}" if offset else "0 (real time)")
     c3.metric("Global pause", "ON" if paused else "off")
     if paused:
-        st.error("Global pause is ON: no task is ready and no outbound action will be taken.")
+        st.error("Global pause is ON: no task is emailed (ready tasks are 'Held by pause') and no outbound action "
+                 "is taken.")
     if "readiness_flash" in st.session_state:
         kind, msg = st.session_state.pop("readiness_flash")
         getattr(st, kind)(msg)
 
-m = st.columns(5)
-for col, (label, items) in zip(m, [
-    ("Ready", result.ready), ("Unassigned ready", result.unassigned_ready),
-    ("Held by pause", result.held_by_pause), ("Waiting", result.waiting), ("Overdue", result.overdue),
-], strict=True):
-    col.metric(label, len(items))
+# tiles: the six categories (each task in exactly one; they add up to the plan total minus Auto summary
+# tasks) and the Overdue overlay
+k = kpis(rows)
+m = st.columns(len(CATEGORY_ORDER) + 1)
+for col, c in zip(m, CATEGORY_ORDER, strict=False):
+    col.metric(CATEGORY_LABEL[c], k[str(c)], help=CATEGORY_DESCRIPTION[c])
+m[-1].metric(OVERDUE_LABEL, k["overdue"], help=OVERDUE_DESCRIPTION)
+st.caption(f"{k['total']} tasks in your view; the six categories add up to it. Overdue may also be in another tab.")
+
+query = st.text_input("Find a task (ID or name)", key="ready_find", placeholder="e.g. TS-LEG-002 or payroll",
+                      help="Filters the contents of every tab below.")
 
 
-def _task_df(items: list[TaskView]) -> pd.DataFrame:
-    return pd.DataFrame([{"Task ID": t.task_id, "Task Name": t.name, "Primary Email": t.primary_email,
-                          "Planned start": _fmt(t.planned_start), "Planned end": _fmt(t.planned_end)}
-                         for t in items])
+def _found(items: list) -> list:
+    return [r for r in items if matches(query, r.task_id, r.name)]
 
 
-with Session(get_readonly_engine()) as s:
-    all_rows = snapshot(s, principal, now, settings).rows  # role-scoped (engine.access)
-    last_sent = last_notifications(s, [r.task_id for r in all_rows])
+def _visible_id(tid: str | None) -> str:
+    return tid if tid else "hidden task"
 
-t_all, *tabs = st.tabs(["All tasks", "Ready", "Unassigned ready", "Held by pause", "Waiting", "Overdue",
-                        "Follow-ups"])
-with t_all:
-    with section("All tasks", "Every task you may see, with status and follow-up timing",
-                 key="sec_ready_all", count=len(all_rows), icon=":material/list:"):
-        st.caption("Every task you may see, with its status and follow-up timing (simulated time, "
-                   f"{settings.timezone}). Read-only.")
-        f1, f2 = st.columns(2)
-        status_filter = f1.multiselect("Status", sorted({r.status for r in all_rows}), key="all_status")
-        stream_filter = f2.multiselect("Stream", sorted({r.stream or "" for r in all_rows}), key="all_stream")
-        table = task_table(all_rows, last_sent, tz, statuses=status_filter, streams=stream_filter)
-        st.caption(f"{len(table)} of {len(all_rows)} tasks")
-        st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch")
+
+STATUS_HELP = " · ".join(f"{k_}: {v}" for k_, v in STATUS_DESCRIPTION.items())
+
+
+def _show(items: list, columns: dict, empty: str) -> None:
+    items = _found(items)
+    if not items:
+        st.caption("No task matches the search." if query else empty)
+        return
+    st.dataframe(pd.DataFrame([{name: fn(r) for name, fn in columns.items()} for r in items]), hide_index=True,
+                 width="stretch", column_config={"Status": st.column_config.TextColumn("Status", help=STATUS_HELP)})
+
+
+def _in(c: Category) -> list:
+    return [r for r in rows if r.group == c]
+
+
+def _sent(r) -> str:  # noqa: ANN001
+    sent = last_sent.get(r.task_id)
+    return (_fmt(sent[0]) + (" (dry run)" if sent[1] else "")) if sent else "-"
+
+
+tab_names = [CATEGORY_LABEL[c] for c in CATEGORY_ORDER] + [OVERDUE_LABEL]
+if principal.sees_everything:  # Auto summary tasks: Cutover Manager and Leadership only
+    tab_names.append(SUMMARY_LABEL)
+tabs = st.tabs(tab_names)
+BASE = {"Task ID": lambda r: r.task_id, "Task Name": lambda r: r.name}
+
 with tabs[0]:
-    with section("Ready", "Tasks the agent emails on its next tick",
-                 key="sec_ready_ready", count=len(result.ready), icon=":material/play_circle:"):
-        st.caption("Emailed by the agent on its next tick (FR-03), subject to pause and ALLOWLIST_EMAILS.")
-        st.dataframe(_task_df(result.ready), hide_index=True, width="stretch")
+    st.caption(CATEGORY_DESCRIPTION[Category.READY_NOTIFIED])
+    _show(_in(Category.READY_NOTIFIED), {**BASE, "Status": lambda r: r.status, "Assignee": lambda r: r.primary_email,
+                                         "Last notification": _sent, "Note": lambda r: r.category_note,
+                                         "Planned end": lambda r: _fmt(r.planned_end),
+                                         "Next follow-up": lambda r: (f"{r.next_followup} at {_fmt(r.next_followup_at)}"
+                                                                      if r.next_followup else "-")},
+          "No task is waiting for an assignee's reply.")
 with tabs[1]:
-    with section("Unassigned ready", "Could start but have no primary email: assign someone",
-                 key="sec_ready_unassigned", count=len(result.unassigned_ready), icon=":material/person_off:"):
-        st.dataframe(_task_df(result.unassigned_ready), hide_index=True, width="stretch")
+    st.caption(CATEGORY_DESCRIPTION[Category.WAITING])
+    _show(_in(Category.WAITING), {**BASE, "Blocking predecessors": lambda r: ", ".join(
+        f"{b.task_id} ({b.status or 'not in plan'})" if b.task_id else "hidden task" for b in r.blockers) or "-",
+        "Planned start": lambda r: _fmt(r.planned_start), "Why waiting": lambda r: r.category_note},
+        "No task is waiting.")
 with tabs[2]:
-    with section("Held by pause", "Would be ready, but the global pause holds them",
-                 key="sec_ready_held", count=len(result.held_by_pause), icon=":material/pause:"):
-        st.dataframe(_task_df(result.held_by_pause), hide_index=True, width="stretch")
+    st.caption(CATEGORY_DESCRIPTION[Category.BLOCKED])
+    _show(_in(Category.BLOCKED), {**BASE, "Status": lambda r: r.status,
+                                  "Reason": lambda r: r.category_note or r.status_reason or "-",
+                                  "Evidence (latest comment)": lambda r: r.last_comment or "-",
+                                  "Assignee": lambda r: r.primary_email},
+          "Nothing is blocked.")
+    st.caption("Release a Blocked or On Hold - Manager task with Status override above (Cutover Manager). A "
+               "quarantined task needs the plan fixed and reloaded.")
 with tabs[3]:
-    with section("Waiting", "Tasks waiting on predecessors or a start time, and why",
-                 key="sec_ready_waiting", count=len(result.waiting), icon=":material/hourglass_empty:"):
-        st.dataframe(pd.DataFrame([{
-            "Task ID": w.task_id, "Task Name": w.name,
-            "Blocking predecessors": ", ".join(f"{b.task_id} ({b.status or 'not in plan'})" if b.task_id in visible
-                                               else "hidden task" for b in w.blockers),
-            "Starts at": _fmt(w.starts_at), "Why waiting": "; ".join(w.reasons),
-        } for w in result.waiting]), hide_index=True, width="stretch")
+    st.caption(CATEGORY_DESCRIPTION[Category.UNASSIGNED])
+    _show(_in(Category.UNASSIGNED), {**BASE, "Planned start": lambda r: _fmt(r.planned_start),
+                                     "Planned end": lambda r: _fmt(r.planned_end)},
+          "Every ready task has an assignee.")
 with tabs[4]:
-    with section("Overdue", "Tasks past their planned end, with minutes late",
-                 key="sec_ready_overdue", count=len(result.overdue), icon=":material/alarm:"):
-        st.dataframe(pd.DataFrame([{
-            "Task ID": o.task_id, "Task Name": o.name, "Status": o.status, "Planned end": _fmt(o.planned_end),
-            "Minutes late": o.minutes_late,
-        } for o in result.overdue]), hide_index=True, width="stretch")
-
+    st.caption(CATEGORY_DESCRIPTION[Category.HELD])
+    _show(_in(Category.HELD), {**BASE, "Assignee": lambda r: r.primary_email or "-",
+                               "Planned start": lambda r: _fmt(r.planned_start)},
+          "Nothing is held: the pause is off." if not paused else "No ready task is held.")
 with tabs[5]:
+    st.caption(CATEGORY_DESCRIPTION[Category.COMPLETED])
+    _show(_in(Category.COMPLETED), {**BASE, "Actual end": lambda r: _fmt(r.actual_end),
+                                    "Planned end": lambda r: _fmt(r.planned_end)},
+          "Nothing is completed yet.")
+with tabs[6]:
+    st.caption(OVERDUE_DESCRIPTION)
+    overdue = sorted((r for r in rows if r.overdue), key=lambda r: -r.minutes_late)
+    _show(overdue, {**BASE, "Status": lambda r: r.status, "Category": lambda r: CATEGORY_LABEL[r.group],
+                    "Planned end": lambda r: _fmt(r.planned_end) + (" (derived)" if r.planned_end_derived else ""),
+                    "Minutes late": lambda r: r.minutes_late},
+          "Nothing is overdue.")
     with section("Follow-ups", "Reminder and escalation ladder of one overdue task; run it now",
                  key="sec_ready_followups", count=len(overdue_options(all_rows)), icon=":material/stairs:"):
         st.caption(f"Overdue tasks get reminder 1 at planned end + {settings.no_response_minutes} min, then every "
@@ -268,4 +316,17 @@ with tabs[5]:
             _flash("success", f"Follow-ups: {fired}")
         render_ladder(principal, all_rows, now, settings, paused=paused, key="ladder_task_ready")
 
-st.caption(f"Evaluated at {now.astimezone(UTC):%Y-%m-%d %H:%M} UTC · {len(task_views)} tasks")
+
+if principal.sees_everything:
+    with tabs[7]:
+        st.caption(SUMMARY_DESCRIPTION)
+        _show(summaries, {**BASE, "Status": lambda r: summary_label(r),
+                          "Planned start": lambda r: _fmt(r.planned_start),
+                          "Planned end": lambda r: _fmt(r.planned_end)},
+              "No Auto summary tasks in the plan.")
+
+with section("Status values", "What each task status means", key="sec_ready_statuses", icon=":material/help:"):
+    st.dataframe(pd.DataFrame([{"Status": k_, "Meaning": v} for k_, v in STATUS_DESCRIPTION.items()]),
+                 hide_index=True, width="stretch")
+
+st.caption(f"Evaluated at {now.astimezone(tz):%Y-%m-%d %H:%M} ({settings.timezone}) · {len(rows)} tasks")

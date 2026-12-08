@@ -40,7 +40,7 @@ def test_snapshot_groups_overdue_and_scope(env):
     sn = snap(ro, role="Leadership")
     by = sn.by_id()
     assert [r.task_id for r in sn.rows] == ["A", "B", "C", "D", "E"]
-    assert by["A"].group == "ready" and by["B"].group == "waiting"
+    assert by["A"].group == "ready_notified" and by["B"].group == "waiting"  # Phase 14 categories
     assert by["A"].overdue and by["A"].minutes_late == 120 and by["A"].critical
     assert by["B"].overdue and by["B"].group == "waiting"  # planned end passed while it still waits on A
     assert {r.task_id for r in snap(ro, role="Assignee", email=T1).rows} == {"A", "C"}
@@ -61,7 +61,7 @@ def test_status_reason_and_ladder_stage(env):
     override_status(engine, plan, "C", "On Hold - Manager", "waiting for bank confirmation", actor="m", clock=clock)
     by = snap(ro, now=clock.dt, role="Leadership").by_id()
     assert by["A"].ladder_stage == "reminder 1" and by["A"].next_followup == "reminder 2"
-    assert by["C"].group == "on_hold" and by["C"].status_reason == "waiting for bank confirmation"
+    assert by["C"].group == "blocked" and by["C"].status_reason == "waiting for bank confirmation"  # On Hold -> Blocked
     assert by["C"].ladder_stage is None or by["C"].next_followup is None
 
 

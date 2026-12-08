@@ -28,23 +28,20 @@ from cutover.engine import followups
 from cutover.engine.cutover_start import effective_cutover_start
 from cutover.engine.access import AccessError, Principal, visible_task_ids
 from cutover.engine.forecast import ASSUMPTIONS, CutoverForecast
-from cutover.engine.readiness import evaluate, is_overdue
-from cutover.engine.status import (
-    BLOCKED,
-    COMPLETED,
-    IN_PROGRESS,
-    NOT_STARTED,
-    ON_HOLD_MANAGER,
-    READY_NOTIFIED,
-    canonical,
-)
+from cutover.engine.categories import LABEL as CATEGORY_LABEL
+from cutover.engine.categories import ORDER as CATEGORY_ORDER
+from cutover.engine.categories import Category, classify
+from cutover.engine.readiness import is_overdue
+from cutover.engine.status import COMPLETED, NOT_STARTED, canonical
 from cutover.engine.task_repo import compute_forecast, load_task_views
 from cutover.redact import redact
 
-# Display order of status groups (also the stacked-bar order on the dashboard).
-GROUPS: tuple[str, ...] = ("completed", "in_progress", "ready", "waiting", "on_hold", "blocked")
-GROUP_LABEL = {"completed": "Completed", "in_progress": "In Progress", "ready": "Ready", "waiting": "Waiting",
-               "on_hold": "On Hold", "blocked": "Blocked"}
+# Phase 14: the readiness categories (engine.categories) ARE the groups everywhere. GROUPS is the
+# stacked-bar order (dark/light alternation validated in tests/test_theme.py); tiles and tabs use
+# categories.ORDER. GROUP_LABEL is the one wording used by every page, chart and chat tool.
+GROUPS: tuple[str, ...] = (Category.COMPLETED, Category.READY_NOTIFIED, Category.UNASSIGNED, Category.WAITING,
+                           Category.HELD, Category.BLOCKED)
+GROUP_LABEL: dict[str, str] = dict(CATEGORY_LABEL)
 _STAGE_BY_STEP = {followups.BACKUP: "backup", followups.WORKSTREAM_LEAD: "workstream lead",
                   followups.MANAGER: "manager", followups.LEADERSHIP: "leadership"}
 
@@ -94,6 +91,8 @@ class TaskRow:
     children_total: int = 0
     team: str | None = None  # plan "Team" column (a workstream is the Stream column, not Team)
     owner: str | None = None  # Assigned To, else the primary email
+    # Phase 14: why the task is in its category (waiting on X / quarantined / email due on the next tick)
+    category_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -139,12 +138,6 @@ class Snapshot:
 
 def _aware(dt: datetime | None, tz: tzinfo) -> datetime | None:
     return dt.replace(tzinfo=UTC).astimezone(tz) if dt is not None else None
-
-
-def _group(status: str, can_start: bool) -> str:
-    c = canonical(status)
-    return {COMPLETED: "completed", BLOCKED: "blocked", ON_HOLD_MANAGER: "on_hold", IN_PROGRESS: "in_progress",
-            READY_NOTIFIED: "ready"}.get(c, "ready" if (c == NOT_STARTED and can_start) else "waiting")
 
 
 def _last_line(text: str | None) -> str | None:
@@ -221,8 +214,6 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
     paused = is_paused(s)
     visible = visible_task_ids(s, principal)
     views = load_task_views(s, tz)  # all tasks: readiness needs predecessors outside the scope too
-    result = evaluate(views, now, paused=False)  # "could start" regardless of pause
-    can_start = {t.task_id for t in result.ready + result.unassigned_ready}
     facts = followups.load_facts(s, tz, settings=settings)
     reasons = _status_reasons(s, visible)
     tasks = {t.task_id: t for t in s.scalars(select(Task).where(Task.task_id.in_(visible)))}
@@ -238,6 +229,7 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
         if tid not in visible:
             continue
         t = tasks[tid]
+        cls = classify(v, views, now, paused)  # THE category (engine.categories), before any display tweak
         tf = fc.tasks.get(tid)
         derived = v.planned_end is None and tf is not None and tf.baseline_end is not None
         if derived:  # undated plan: overdue against the end derived from CUTOVER_START
@@ -252,7 +244,7 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
         stage, nxt, nxt_at = _ladder(facts[tid], settings, overdue) if tid in facts else (None, None, None)
         snap.rows.append(TaskRow(
             task_id=tid, name=v.name, phase=t.phase, stream=t.stream, system=t.system, status=v.status,
-            group=_group(v.status, tid in can_start), primary_email=t.primary_email, backup_email=t.backup_email,
+            group=cls.category, primary_email=t.primary_email, backup_email=t.backup_email,
             planned_start=v.planned_start, planned_end=v.planned_end, actual_end=_aware(t.actual_end_utc, tz),
             critical=bool(t.critical) or bool(tf and tf.critical), overdue=overdue, minutes_late=late,
             blockers=blockers, last_comment=_last_line(t.comments),
@@ -265,7 +257,7 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
             auto_summary=v.auto_summary,
             children_done=sum(canonical(views[c].status) == COMPLETED for c in kids.get(tid, []) if c in views),
             children_total=sum(c in views for c in kids.get(tid, [])),
-            team=t.team, owner=(t.assigned_to or t.primary_email)))
+            team=t.team, owner=(t.assigned_to or t.primary_email), category_note=cls.note))
     return snap
 
 
@@ -279,15 +271,15 @@ def work_rows(rows: list[TaskRow]) -> list[TaskRow]:
 
 
 def kpis(rows: list[TaskRow]) -> dict[str, int | float]:
+    """Counts per readiness category (engine.categories; each task in exactly one), plus the overdue overlay.
+    The six category counts add up to 'total' (Auto summary tasks are left out, see work_rows)."""
     rows = work_rows(rows)
     groups = Counter(r.group for r in rows)
     total = len(rows)
     return {
         "total": total,
-        "completed": groups["completed"],
-        "pct_complete": round(100 * groups["completed"] / total, 1) if total else 0.0,
-        "ready": groups["ready"], "in_progress": groups["in_progress"], "waiting": groups["waiting"],
-        "blocked": groups["blocked"], "on_hold": groups["on_hold"],
+        **{str(c): groups[c] for c in CATEGORY_ORDER},
+        "pct_complete": round(100 * groups[Category.COMPLETED] / total, 1) if total else 0.0,
         "overdue": sum(r.overdue for r in rows),
         "critical_overdue": sum(r.overdue and r.critical for r in rows),
     }

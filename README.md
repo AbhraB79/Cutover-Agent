@@ -66,8 +66,8 @@ The plan Excel layout is unchanged; columns are matched by header name. Phase 12
   `summary_predecessors_not_inherited`).
 - **Dates and forecast:** an Auto summary task's Duration is ignored. Missing planned dates are
   derived from its children, and the forecast spans its children without counting anything twice.
-- **KPIs:** the KPI counts (Tasks, Complete %, Ready, Overdue) leave Auto summary tasks out. On
-  All tasks they show as `Summary (auto) · 12/19 done`.
+- **KPIs:** the KPI counts (Tasks, Complete %, the readiness categories, Overdue) leave Auto
+  summary tasks out. The Readiness "Summary tasks" tab shows them as `Summary (auto) · 12/19 done`.
 - **Visibility:** Auto summary tasks are shown to the Cutover Manager and Leadership only.
 - **Import errors** (the tasks named are quarantined, like a bad predecessor):
   - `unknown_parent`
@@ -136,6 +136,31 @@ It **writes nothing and sends nothing**, and uses no LLM. Missing schedule data 
 "cannot forecast" with the reason. Completed tasks and Auto summary tasks cannot be delayed;
 delay a child task instead. Access is checked in code (`engine/whatif.py`), not only by
 hiding the section.
+
+## Readiness categories (Phase 14)
+
+Every task is in **exactly one** category. The six categories add up to the plan total minus Auto
+summary tasks. One classifier, `engine/categories.py`, is used by the Readiness page, the Dashboard
+tiles and charts, the chat tools and the dashboard email, so the wording is identical everywhere.
+
+| Category | Meaning |
+|---|---|
+| **Ready - Notified** | The agent has emailed the assignee; waiting for their reply. Also holds In Progress tasks, and a ready task whose email is due on the next tick. |
+| **Waiting** | Not started yet; a predecessor is not completed, or its planned start time has not arrived. |
+| **Blocked** | Blocked, On Hold - Manager, or quarantined (a plan error). The Cutover Manager releases the first two with a status override; a quarantined task needs the plan fixed. |
+| **Unassigned ready** | Ready to start but no assignee, so nobody can be emailed. |
+| **Held by pause** | Ready, but the global pause is on. |
+| **Completed** | Done. |
+
+- **Overdue** is an overlay: a task past its planned end and not completed, in any category.
+- **Readiness page tabs:** the six categories, Overdue (with the follow-up ladder), then Summary
+  tasks (Cutover Manager and Leadership only).
+  - Each tab has a one-line description, and each tile has a tooltip.
+  - A search box (task ID or name) filters every tab.
+  - "Status values" explains each status.
+  - The old "Ready" and "All tasks" tabs are gone.
+- **Classification only:** what the agent emails is still decided by `engine/readiness.py`, which
+  is unchanged.
 
 ## Test lab (rehearsals)
 
@@ -268,7 +293,7 @@ environment, are masked on the Status page and redacted in logs.
   same palette for the Plotly charts. `tests/test_theme.py` keeps the two in sync and checks:
   - every text-on-colour pair is ≥ 4.5:1;
   - neighbouring status colours stay apart under protan / deutan / tritan simulation;
-  - status is never shown by colour alone: legend icons, hatched On hold / Blocked bars,
+  - status is never shown by colour alone: legend icons, hatched Held by pause / Blocked bars,
     counts on bars, table views.
 
 ## Tests

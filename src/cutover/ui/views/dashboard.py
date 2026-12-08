@@ -22,6 +22,10 @@ from sqlalchemy.orm import Session
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.engine.access import Role
+from cutover.engine.categories import DESCRIPTION as CATEGORY_DESCRIPTION
+from cutover.engine.categories import LABEL as CATEGORY_LABEL
+from cutover.engine.categories import ORDER as CATEGORY_ORDER
+from cutover.engine.categories import OVERDUE_DESCRIPTION, OVERDUE_LABEL, Category
 from cutover.engine.dashboard_email import last_and_next
 from cutover.engine.whatif import MAX_DELAY_MIN, WhatIfResult, candidates, load_inputs, run_what_if
 from cutover.engine.queries import (
@@ -162,8 +166,8 @@ def _forecast_sections(fv: ForecastView, rows: list[TaskRow], now: datetime, mod
 def _status_table(items: list[TaskRow]) -> pd.DataFrame:
     return _table(items, {
         "Task ID": lambda r: r.task_id, "Task": lambda r: r.name, "Status": lambda r: r.status,
-        "Why": lambda r: r.status_reason or r.last_comment or "-", "Primary": lambda r: r.primary_email,
-        "Planned end": lambda r: _fmt(r.planned_end),
+        "Why": lambda r: r.category_note or r.status_reason or r.last_comment or "-",
+        "Primary": lambda r: r.primary_email, "Planned end": lambda r: _fmt(r.planned_end),
     })
 
 
@@ -182,11 +186,14 @@ def render() -> None:
         return
 
     # --- always visible: KPI tiles and the forecast headline -----------------------------------
-    tiles = [("Tasks", k["total"]), ("Complete", f"{k['pct_complete']:.0f}%"), ("Ready", k["ready"]),
-             ("In progress", k["in_progress"]), ("Blocked", k["blocked"]), ("On hold", k["on_hold"]),
-             ("Overdue", k["overdue"]), ("Critical overdue", k["critical_overdue"])]
-    for col, (label, value) in zip(st.columns(len(tiles)), tiles, strict=True):
-        col.metric(label, value)
+    # Phase 14: the six readiness categories (engine.categories; they add up to Tasks) + the overdue overlay
+    tiles = [("Tasks", k["total"], "Every task in your view, Auto summary tasks excluded."),
+             ("Complete", f"{k['pct_complete']:.0f}%", "Share of tasks Completed."),
+             *[(CATEGORY_LABEL[c], k[str(c)], CATEGORY_DESCRIPTION[c]) for c in CATEGORY_ORDER],
+             (OVERDUE_LABEL, k["overdue"], OVERDUE_DESCRIPTION),
+             ("Critical overdue", k["critical_overdue"], "Overdue and critical (Critical=Y or on the critical path).")]
+    for col, (label, value, help_) in zip(st.columns(len(tiles)), tiles, strict=True):
+        col.metric(label, value, help=help_)
     if snap.forecast is not None:
         _forecast_headline(snap.forecast, rows)
 
@@ -219,7 +226,7 @@ def render() -> None:
                    f"Actual: by actual end ({len(curve['actual'])} completed with a recorded time).")
 
     overdue = [r for r in rows if r.overdue]
-    with section("Overdue", "Tasks past their planned end, worst first, with their follow-up stage",
+    with section(OVERDUE_LABEL, OVERDUE_DESCRIPTION + " Worst first, with the follow-up stage.",
                  key="sec_dash_overdue", count=len(overdue), icon=":material/alarm:"):
         if overdue:
             def overdue_chart() -> None:
@@ -243,16 +250,13 @@ def render() -> None:
         else:
             st.caption("Nothing is overdue.")
 
-    for group, title, desc, icon in (
-            ("blocked", "Blocked", "Tasks an assignee reported as blocked, with the reason", ":material/block:"),
-            ("on_hold", "On hold", "Tasks held for the Cutover Manager (unclear reply, unknown sender, manual hold)",
-             ":material/pause_circle:")):
-        items = [r for r in rows if r.group == group]
-        with section(title, desc, key=f"sec_dash_{group}", count=len(items), icon=icon):
-            if items:
-                st.dataframe(_status_table(items), hide_index=True, width="stretch")
-            else:
-                st.caption(f"Nothing is {title.lower()}.")
+    blocked = [r for r in rows if r.group == Category.BLOCKED and not r.auto_summary]
+    with section(CATEGORY_LABEL[Category.BLOCKED], CATEGORY_DESCRIPTION[Category.BLOCKED], key="sec_dash_blocked",
+                 count=len(blocked), icon=":material/block:"):
+        if blocked:
+            st.dataframe(_status_table(blocked), hide_index=True, width="stretch")
+        else:
+            st.caption("Nothing is blocked.")
 
     with section("Follow-up ladder", "One overdue task: reminders → backup → Workstream Lead → Cutover Manager "
                  "→ Leadership", key="sec_dash_ladder", count=len(overdue_options(rows)), icon=":material/stairs:"):

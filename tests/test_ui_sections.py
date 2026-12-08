@@ -65,11 +65,13 @@ def test_dashboard_tiles_and_headline_visible_details_collapsed(ui):
     _all_collapsed(at)
     assert _titles(at) == ["Critical path", "Cannot forecast", "Forecast method and assumptions",
                            "Progress by phase and stream", "Completed tasks over time", "Overdue", "Blocked",
-                           "On hold", "Follow-up ladder", "Escalation contact warnings", "Dashboard email (FR-13)"]
+                           "Follow-up ladder", "Escalation contact warnings", "Dashboard email (FR-13)"]
+    # Phase 14: one Blocked section (Blocked + On Hold - Manager + quarantined), no separate On hold
     tiles = {m.label for m in at.metric}
     inside = {m.label for e in at.expander for m in e.metric}
-    kpis = {"Tasks", "Complete", "Ready", "In progress", "Blocked", "On hold", "Overdue", "Critical overdue",
-            "Planned end", "Forecast end", "Slip", "At risk", "Cannot forecast"}
+    kpis = {"Tasks", "Complete", "Ready - Notified", "Waiting", "Blocked", "Unassigned ready", "Held by pause",
+            "Completed", "Overdue", "Critical overdue", "Planned end", "Forecast end", "Slip", "At risk",
+            "Cannot forecast"}  # Phase 14: the six readiness categories + the overdue overlay
     assert kpis <= tiles and not kpis & inside
     # the forecast headline alert is outside every section
     headline = [x.value for x in (*at.success, *at.info, *at.error) if "Forecast" in x.value]
@@ -100,13 +102,16 @@ def test_plan_page_sections(ui):
 def test_readiness_page_sections(ui):
     at = _page("readiness.py")
     _all_collapsed(at)
-    assert _titles(at) == ["Time travel", "Global pause", "Status override", "All tasks", "Ready",
-                           "Unassigned ready", "Held by pause", "Waiting", "Overdue", "Follow-ups"]
-    assert [t.label for t in at.tabs][:7] == ["All tasks", "Ready", "Unassigned ready", "Held by pause", "Waiting",
-                                              "Overdue", "Follow-ups"]
+    # Phase 14: the category tabs show their table directly (with a one-line description); the follow-up
+    # ladder lives in the Overdue tab; a "Status values" legend explains each status
+    assert _titles(at) == ["Time travel", "Global pause", "Status override", "Follow-ups", "Status values"]
+    assert [t.label for t in at.tabs] == ["Ready - Notified", "Waiting", "Blocked", "Unassigned ready",
+                                          "Held by pause", "Completed", "Overdue", "Summary tasks"]
     # header tiles stay visible
     inside = {m.label for e in at.expander for m in e.metric}
-    assert {"Simulated now", "Global pause", "Ready", "Overdue"} <= {m.label for m in at.metric}
+    assert {"Simulated now", "Global pause", "Ready - Notified", "Waiting", "Blocked", "Unassigned ready",
+            "Held by pause", "Completed", "Overdue"} <= {m.label for m in at.metric}
+    assert "Ready" not in {m.label for m in at.metric}
     assert not {"Simulated now", "Global pause"} & inside
 
 
@@ -114,4 +119,5 @@ def test_readiness_controls_hidden_without_unlock_still_sections_for_tabs(ui):
     at = _page("readiness.py", "Leadership")
     titles = _titles(at)
     assert "Time travel" not in titles and "Status override" not in titles  # write controls: unlocked CM only
-    assert "All tasks" in titles and "Follow-ups" in titles
+    assert "Follow-ups" in titles and "Status values" in titles
+    assert "Summary tasks" in [t.label for t in at.tabs]  # Leadership sees Auto summary tasks too

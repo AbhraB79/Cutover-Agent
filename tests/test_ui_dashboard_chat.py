@@ -98,10 +98,11 @@ def test_chart_builders(ui, mode):
         rows = snapshot(s, make_principal(s, role="Leadership"), NOW, get_settings()).rows
     pal = charts.palette(mode)
     fig = charts.status_by(progress_by(rows, "phase"), "phase", mode)
-    assert [t.name for t in fig.data] == ["✔ Completed", "▶ In Progress", "● Ready", "◷ Waiting", "⏸ On Hold",
-                                          "✖ Blocked"]  # Phase 10: icon + word, never colour alone
+    assert [t.name for t in fig.data] == ["✔ Completed", "✉ Ready - Notified", "? Unassigned ready", "◷ Waiting",
+                                          "⏸ Held by pause", "✖ Blocked"]  # icon + the Phase 14 category label
     assert [t.marker.color for t in fig.data] == [pal[g] for g in
-                                                  ("completed", "in_progress", "ready", "waiting", "on_hold", "blocked")]
+                                                  ("completed", "ready_notified", "unassigned", "waiting", "held",
+                                                   "blocked")]
     assert len(charts.completion_curve(completion_curve(rows), NOW, mode).data) == 2
     over = charts.overdue_bars(rows, mode)
     assert over.data[0].y[0].startswith("★ ") and not over.layout.showlegend

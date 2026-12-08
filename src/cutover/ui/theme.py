@@ -3,13 +3,14 @@
 .streamlit/config.toml repeats these values (Streamlit reads only that file); tests/test_theme.py
 checks that both agree and that the colours pass the accessibility rules:
 
-- Status fills alternate dark / light in the stack order completed, in_progress, ready, waiting,
-  on_hold, blocked. WHY: six colours that are all dark enough for 4.5:1 cannot be told apart by
+- Status fills alternate dark / light in the stack order completed, ready_notified, unassigned,
+  waiting, held, blocked (the Phase 14 readiness categories, engine.categories; the colours are the
+  Phase 10 ones under the new keys, so every validated pair is unchanged). WHY: six colours that are all dark enough for 4.5:1 cannot be told apart by
   colour-blind viewers (deuteranopia ΔE < 2); lightness differences survive every type of colour
   blindness, so neighbours in a stacked bar stay distinct.
 - Text on a fill uses STATUS_INK (white or near-black), whichever gives >= 4.5:1 (WCAG AA).
 - STATUS_TEXT are darker steps for status words on the page background (>= 4.5:1).
-- Colour is never the only cue: STATUS_ICON goes into legends, On hold / Blocked bars are
+- Colour is never the only cue: STATUS_ICON goes into legends, Held by pause / Blocked bars are
   hatched (STATUS_PATTERN), counts are printed on segments and every chart has a table view.
 
 Hues are based on the Okabe-Ito colour-blind-safe set, deepened where needed for contrast.
@@ -31,41 +32,41 @@ BORDER = "#d9dee5"
 GRID = "#e5e7eb"
 
 # stack order matters: adjacent pairs are what tests/test_theme.py validates
-STATUS_ORDER = ("completed", "in_progress", "ready", "waiting", "on_hold", "blocked")
+STATUS_ORDER = ("completed", "ready_notified", "unassigned", "waiting", "held", "blocked")
 
 STATUS_FILL = {
     "completed": "#007a5a",
-    "in_progress": "#56b4e9",
-    "ready": "#a8407e",
+    "ready_notified": "#56b4e9",
+    "unassigned": "#a8407e",
     "waiting": "#b8bec7",
-    "on_hold": "#e69f00",
+    "held": "#e69f00",
     "blocked": "#b3261e",
 }
 STATUS_INK = {
     "completed": WHITE,
-    "in_progress": INK,
-    "ready": WHITE,
+    "ready_notified": INK,
+    "unassigned": WHITE,
     "waiting": INK,
-    "on_hold": INK,
+    "held": INK,
     "blocked": WHITE,
 }
 STATUS_TEXT = {
     "completed": "#006b4f",
-    "in_progress": "#0067a5",
-    "ready": "#8f3569",
+    "ready_notified": "#0067a5",
+    "unassigned": "#8f3569",
     "waiting": "#4b5563",
-    "on_hold": "#8a5300",
+    "held": "#8a5300",
     "blocked": "#a1221b",
 }
 STATUS_ICON = {
     "completed": "✔",
-    "in_progress": "▶",
-    "ready": "●",
+    "ready_notified": "✉",
+    "unassigned": "?",
     "waiting": "◷",
-    "on_hold": "⏸",
+    "held": "⏸",
     "blocked": "✖",
 }
-STATUS_PATTERN = {"on_hold": "x", "blocked": "/"}  # Plotly marker.pattern.shape
+STATUS_PATTERN = {"held": "x", "blocked": "/"}  # Plotly marker.pattern.shape
 
 # two chart series (actual vs planned, forecast vs planned): blue and vermillion
 SERIES_1 = "#0067a5"

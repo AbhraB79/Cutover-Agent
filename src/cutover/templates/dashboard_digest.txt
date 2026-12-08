@@ -2,14 +2,10 @@ Cutover status at $now ($timezone) - automatic summary every $interval min (FR-1
 
 Agent:            $paused
 
-PROGRESS
-  Tasks:            $total   ($pct% complete, $completed completed)
-  Ready:            $ready
-  In progress:      $in_progress
-  Waiting:          $waiting
-  Blocked:          $blocked
-  On hold:          $on_hold
-  Overdue:          $overdue   (critical overdue: $critical_overdue)
+PROGRESS (each task in exactly one category; they add up to Tasks)
+  Tasks:            $total   ($pct% complete)
+$categories
+  Overdue:          $overdue   (critical overdue: $critical_overdue; may also be in a category above)
 
 SCHEDULE FORECAST (computed by the agent's code, FR-11)
 $forecast

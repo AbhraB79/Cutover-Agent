@@ -48,7 +48,7 @@ def test_readiness_page_controls(ui_engine):
     at = manager(PAGE).run()
     assert not at.exception
     m = _metrics(at)
-    assert m["Ready"] == "0" and m["Global pause"] == "off"
+    assert "Ready" not in m and m["Global pause"] == "off"  # Phase 14: the old Ready tile is gone
     unassigned_before = int(m["Unassigned ready"])
     assert unassigned_before > 0
 

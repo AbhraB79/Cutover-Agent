@@ -4,7 +4,7 @@ Light mode (the configured theme) takes every colour from ui/theme.py, the palet
 with .streamlit/config.toml and validated in tests/test_theme.py: status fills alternate
 dark / light along the stack order, so neighbours stay apart for colour-blind viewers, and the
 count printed on each segment uses that fill's ink (white or near-black, >= 4.5:1).
-Identity is never colour alone: legend names carry an icon, On hold and Blocked are hatched,
+Identity is never colour alone: legend names carry an icon, Held by pause and Blocked are hatched,
 hover + counts on every bar, and every chart has a table view next to it on the page.
 
 The dark palette is the Phase 8 fallback for a viewer who switches Streamlit to dark mode
@@ -24,8 +24,8 @@ PALETTES = {
     "light": {**theme.STATUS_FILL, "series1": theme.SERIES_1, "series2": theme.SERIES_2,
               "text2": theme.TEXT_SECONDARY, "grid": theme.GRID, "surface": theme.BACKGROUND, "now": "#6b7280",
               "ink": dict(theme.STATUS_INK)},
-    "dark": {"completed": "#0aac23", "in_progress": "#338ced", "ready": "#e24d8b", "waiting": "#9887ef",
-             "on_hold": "#f18a59", "blocked": "#dc3c3d", "series1": "#338ced", "series2": "#e76624",
+    "dark": {"completed": "#0aac23", "ready_notified": "#338ced", "unassigned": "#e24d8b", "waiting": "#9887ef",
+             "held": "#f18a59", "blocked": "#dc3c3d", "series1": "#338ced", "series2": "#e76624",
              "text2": "#9c9c9c", "grid": "#383838", "surface": "#191919", "now": "#666666",
              "ink": dict.fromkeys(GROUPS, "#ffffff")},
 }

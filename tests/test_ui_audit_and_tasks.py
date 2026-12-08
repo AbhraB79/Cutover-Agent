@@ -37,23 +37,29 @@ def page(path, role, **who):
                      **who).run()
 
 
-def all_tasks(at):
-    """The first dataframe on the Readiness page is the All tasks table."""
-    return at.dataframe[0].value
+CATEGORY_TABS = ["Ready - Notified", "Waiting", "Blocked", "Unassigned ready", "Held by pause", "Completed"]
 
 
-# --- Readiness: All tasks ---------------------------------------------------------------------
+def category_ids(at) -> dict[str, list[str]]:
+    """Task IDs listed in each category tab of the Readiness page (Phase 14: no All tasks tab)."""
+    out = {}
+    for tab in at.tabs:
+        if tab.label in CATEGORY_TABS:
+            out[tab.label] = [i for d in tab.dataframe for i in d.value["Task ID"].tolist()]
+    return out
 
 
-def test_all_tasks_tab_shows_every_visible_task_with_statuses(ui):
+# --- Readiness: the categories cover every task (Phase 14 replaced the All tasks tab) ----------------
+
+
+def test_category_tabs_list_every_visible_task_exactly_once(ui):
     at = page(READINESS, "Cutover Manager")
-    assert not at.exception and at.tabs[0].label == "All tasks"
-    df = all_tasks(at)
-    assert list(df.columns) == ["Task ID", "Name", "Stream", "Assignee", "Status", "Planned start", "Planned end",
-                                "Last notification", "Next follow-up"]
-    assert set(df["Task ID"]) == {"A", "B", "C", "D", "E"}
-    assert set(df["Status"]) == {"Ready - Notified", "Not Started"}
-    assert df.set_index("Task ID").loc["A", "Last notification"] != "-"
+    assert not at.exception and "All tasks" not in [t.label for t in at.tabs]
+    ids = category_ids(at)
+    listed = [i for v in ids.values() for i in v]
+    assert sorted(listed) == ["A", "B", "C", "D", "E"]  # each task in exactly one category tab
+    ready = next(t for t in at.tabs if t.label == "Ready - Notified").dataframe[0].value.set_index("Task ID")
+    assert ready.loc["A", "Status"] == "Ready - Notified" and ready.loc["A", "Last notification"] != "-"
 
 
 @pytest.mark.parametrize(("who", "expected"), [
@@ -61,19 +67,19 @@ def test_all_tasks_tab_shows_every_visible_task_with_statuses(ui):
     ({"role": "Workstream Lead", "stream": "Finance"}, {"B", "C", "D"}),
     ({"role": "Leadership"}, {"A", "B", "C", "D", "E"}),
 ])
-def test_all_tasks_is_role_scoped(ui, who, expected):
+def test_category_tabs_are_role_scoped(ui, who, expected):
     role = who.pop("role")
     at = page(READINESS, role, **who)
-    assert not at.exception and set(all_tasks(at)["Task ID"]) == expected
+    assert not at.exception and {i for v in category_ids(at).values() for i in v} == expected
 
 
-def test_all_tasks_filters(ui):
+def test_search_box_filters_every_tab(ui):
     at = page(READINESS, "Cutover Manager")
-    at.multiselect(key="all_status").set_value(["Not Started"]).run()
-    assert set(all_tasks(at)["Status"]) == {"Not Started"}
-    at.multiselect(key="all_status").set_value([]).run()
-    at.multiselect(key="all_stream").set_value(["HR"]).run()
-    assert set(all_tasks(at)["Task ID"]) == {"E"}
+    at.text_input(key="ready_find").input("payroll secret").run()
+    assert {i for v in category_ids(at).values() for i in v} == {"E"}
+    at.text_input(key="ready_find").input("zzz").run()
+    assert not category_ids(at) or not any(category_ids(at).values())
+    assert any(c.value == "No task matches the search." for c in at.caption)
 
 
 # --- Audit log -----------------------------------------------------------------------------------

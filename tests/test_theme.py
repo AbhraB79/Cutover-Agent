@@ -91,7 +91,7 @@ def test_two_chart_series_differ_for_everyone():
         assert delta_e(theme.SERIES_1, theme.SERIES_2, kind) >= 15
 
 
-PROGRESS = [{"phase": "Tech", "completed": 3, "in_progress": 1, "ready": 2, "waiting": 1, "on_hold": 1,
+PROGRESS = [{"phase": "Tech", "completed": 3, "ready_notified": 1, "unassigned": 2, "waiting": 1, "held": 1,
              "blocked": 1, "total": 9}]
 
 
@@ -105,7 +105,7 @@ def test_status_chart_uses_theme_and_never_colour_alone():
         assert trace.name.startswith(theme.STATUS_ICON[g] + " ")  # icon + word in the legend
         assert list(trace.text) == [str(PROGRESS[0][g])]  # the count is printed on the segment
         shape = trace.marker.pattern.shape if trace.marker.pattern else None
-        assert (shape or None) == theme.STATUS_PATTERN.get(g), g  # On hold / Blocked are hatched
+        assert (shape or None) == theme.STATUS_PATTERN.get(g), g  # Held by pause / Blocked are hatched
 
 
 def test_light_chart_palette_comes_from_theme():
