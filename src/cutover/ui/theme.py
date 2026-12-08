@@ -184,23 +184,69 @@ HEADER_CSS = f"""
 # progress = waiting, On Hold = blocked (hatched, as in the charts); Reviewed = PRIMARY, Not reviewed = waiting.
 STREAM_FILL = {"complete": STATUS_FILL["completed"], "not_started": STATUS_FILL["waiting"],
                "on_hold": STATUS_FILL["blocked"], "reviewed": PRIMARY, "not_reviewed": STATUS_FILL["waiting"]}
+# Column colours of the table (restyle): key -> (underline accent, badge tint, Total-row tint, text). Readiness
+# category colours where they exist (STATUS_FILL / STATUS_TEXT / STREAMLIT_COLORS); teal is new. Every text is
+# >= 4.5:1 on its tint, on the Total-row tint and on the page (tests/test_theme.py).
+STREAM_COLS: dict[str, tuple[str, str, str, str]] = {
+    "reviewed": ("#138a87", "#ddf2f1", "#c3e7e5", "#0b5f5c"),                               # teal (new)
+    "complete": (STATUS_FILL["completed"], STREAMLIT_COLORS["green"][1], "#cce9de", STATUS_TEXT["completed"]),
+    "not_started": (STATUS_FILL["waiting"], STREAMLIT_COLORS["gray"][1], "#dfe2e8", STATUS_TEXT["waiting"]),
+    "on_hold": (STATUS_FILL["blocked"], STREAMLIT_COLORS["red"][1], "#f6d6d4", STATUS_TEXT["blocked"]),
+    "total": ("#6b7280", SECONDARY_BACKGROUND, "#e2e6ec", TEXT),                            # neutral
+    "pending": (STREAMLIT_COLORS["orange"][0], STREAMLIT_COLORS["orange"][1], "#f8e2bd", "#7a4a00"),  # amber
+    "due": (STREAMLIT_COLORS["blue"][0], STREAMLIT_COLORS["blue"][1], "#cfe3f2", STREAMLIT_COLORS["blue"][2]),
+}
+STREAM_WIDTHS = {"dist": "4.5rem", "reviewed": "6rem", "complete": "4.5rem", "not_started": "6rem",
+                 "on_hold": "4.5rem", "total": "4.5rem", "pending": "4.5rem", "due": "4.5rem"}
+STREAM_MIN_WIDTH = "46rem"  # below this the table scrolls sideways inside its card (nothing is cut)
+FILTER_PILL_KEYS = ("sp_phase", "sp_category")  # only the Phase / Category pills of Progress by stream
+_col_rules = "\n".join(
+    f".cut-sp th.cut-sp-c-{k} {{ color: {text}; border-bottom: 2px solid {accent}; }}\n"
+    f".cut-sp td.cut-sp-c-{k} .cut-sp-badge {{ background: {tint}; color: {text}; }}\n"
+    f".cut-sp tr.cut-sp-total td.cut-sp-c-{k} .cut-sp-badge {{ background: {strong}; }}"
+    for k, (accent, tint, strong, text) in STREAM_COLS.items())
+_width_rules = "\n".join(f".cut-sp col.cut-sp-w-{k} {{ width: {w}; }}" for k, w in STREAM_WIDTHS.items())
+_pill_scope = [f".st-key-{k}" for k in FILTER_PILL_KEYS]
+_pill = ", ".join(f'{sc} [data-testid="stBaseButton-pills"], {sc} [data-testid="stBaseButton-pillsActive"]'
+                  for sc in _pill_scope)
+_pill_active = ", ".join(f'{sc} [data-testid="stBaseButton-pillsActive"]' for sc in _pill_scope)
+_pill_cycle = "\n".join(
+    ", ".join(f'{sc} button[data-testid="stBaseButton-pills"]:nth-child({len(CHART_CATEGORICAL)}n + {i + 2})'
+              for sc in _pill_scope) + f" {{ border-color: {c} !important; }}"
+    for i, c in enumerate(CHART_CATEGORICAL))  # "All" (the first pill) keeps the neutral outline
 STREAM_CSS = f"""
 <style>
 .cut-sp-wrap {{ overflow-x: auto; }}
-.cut-sp {{ width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.875rem; }}
-.cut-sp th {{ text-align: right; font-weight: 600; color: {TEXT_SECONDARY}; padding: 0.35rem 0.4rem;
-  border-bottom: 1px solid {BORDER}; vertical-align: bottom; white-space: normal; line-height: 1.2; }}
-.cut-sp td {{ text-align: right; padding: 0.35rem 0.4rem; border-bottom: 1px solid {GRID}; white-space: nowrap;
-  color: {TEXT}; }}
-.cut-sp th:first-child, .cut-sp td:first-child {{ text-align: left; white-space: normal; overflow-wrap: anywhere;
-  min-width: 6rem; }}
-.cut-sp th.cut-sp-dist, .cut-sp td.cut-sp-dist {{ text-align: left; min-width: 5rem; width: 22%; }}
-.cut-sp tr.cut-sp-total td {{ font-weight: 600; border-top: 2px solid {BORDER}; border-bottom: none; }}
+.cut-sp {{ width: 100%; min-width: {STREAM_MIN_WIDTH}; table-layout: fixed; border-collapse: collapse;
+  font-variant-numeric: tabular-nums; font-size: 0.875rem; }}
+.cut-sp th {{ text-align: center; vertical-align: bottom; font-weight: 600; font-size: 0.8125rem; color: {TEXT};
+  padding: 0.35rem 0.3rem; border-bottom: 2px solid {BORDER}; white-space: normal; overflow-wrap: normal; }}
+.cut-sp th > span {{ display: flex; align-items: flex-end; justify-content: center; min-height: 2.5em;
+  line-height: 1.25; }}
+.cut-sp td {{ text-align: center; vertical-align: middle; padding: 0.35rem 0.3rem; border-bottom: 1px solid {GRID};
+  color: {TEXT}; white-space: nowrap; }}
+.cut-sp th.cut-sp-c-stream, .cut-sp td.cut-sp-c-stream {{ text-align: left; white-space: normal;
+  overflow-wrap: anywhere; }}
+.cut-sp th.cut-sp-c-stream > span {{ justify-content: flex-start; }}
+.cut-sp td.cut-sp-c-dist {{ padding-left: 0.5rem; padding-right: 0.5rem; }}
+{_width_rules}
+.cut-sp-badge {{ display: inline-block; min-width: 1.9rem; padding: 0.1rem 0.55rem; border-radius: 999px;
+  font-weight: 600; line-height: 1.4; }}
+.cut-sp-rev .cut-sp-dot {{ opacity: 0.6; }}
+.cut-sp-rev .cut-sp-pct {{ font-size: 0.8em; font-weight: 500; opacity: 0.85; }}
+.cut-sp-zero {{ color: {TEXT_SECONDARY}; }}
+{_col_rules}
+.cut-sp tr.cut-sp-total td {{ font-weight: 700; background: {SECONDARY_BACKGROUND}; border-top: 2px solid {BORDER};
+  border-bottom: none; }}
 .cut-sp-bar {{ display: flex; gap: {SEGMENT_GAP}; height: 0.75rem; border-radius: 3px; overflow: hidden;
   background: {GRID}; }}
-.cut-sp-pct {{ color: {TEXT_SECONDARY}; }}
 .cut-sp-legend {{ display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; color: {TEXT_SECONDARY}; font-size: 0.8125rem;
   margin: 0.25rem 0 0.5rem; }}
+/* Phase / Category filter pills: fully rounded, coloured outline per pill, the selected one dark and filled */
+{_pill} {{ border-radius: 999px !important; border: 1.5px solid #9ca3af !important; }}
+{_pill_cycle}
+{_pill_active} {{ background: {TEXT} !important; border-color: {TEXT} !important; color: {WHITE} !important; }}
+{_pill_active} * {{ color: {WHITE} !important; }}
 </style>
 """
 

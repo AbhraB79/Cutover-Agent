@@ -180,3 +180,30 @@ def test_stream_css_tabular_numbers_wrapping_and_nothing_loaded():
     lowered = css.lower()
     for bad in ("url(", "@import", "<script", "javascript:", "expression("):
         assert bad not in lowered, bad
+
+
+
+def test_stream_table_colours_reuse_readiness_and_are_aa():
+    """Restyle: header text on the page, badge text on its tint and on the stronger Total-row tint all >= 4.5:1."""
+    cols = theme.STREAM_COLS
+    assert set(cols) == {"reviewed", "complete", "not_started", "on_hold", "total", "pending", "due"}
+    assert cols["complete"][0] == theme.STATUS_FILL["completed"]
+    assert cols["complete"][3] == theme.STATUS_TEXT["completed"]
+    assert cols["not_started"][0] == theme.STATUS_FILL["waiting"]
+    assert cols["on_hold"][0] == theme.STATUS_FILL["blocked"] and cols["on_hold"][3] == theme.STATUS_TEXT["blocked"]
+    for key, (_, tint, strong, text) in cols.items():
+        for bg in (theme.BACKGROUND, tint, strong, theme.SECONDARY_BACKGROUND):
+            assert contrast(text, bg) >= AA, (key, text, bg)
+
+
+def test_stream_css_badges_widths_and_scoped_filter_pills():
+    css = theme.STREAM_CSS
+    assert "table-layout: fixed" in css and f"min-width: {theme.STREAM_MIN_WIDTH}" in css
+    assert "border-radius: 999px" in css and "text-align: center" in css and "min-height: 2.5em" in css
+    for key in theme.STREAM_COLS:
+        assert f"th.cut-sp-c-{key}" in css and f"tr.cut-sp-total td.cut-sp-c-{key} .cut-sp-badge" in css
+    pill_lines = [ln for ln in css.splitlines() if "stBaseButton-pills" in ln]
+    assert pill_lines and "stBaseButton-pillsActive" in css
+    for ln in pill_lines:  # never restyles other pills (Readiness, Chat, ...)
+        parts = [p for p in ln.split("{")[0].split(",") if "stBaseButton" in p]
+        assert all(".st-key-sp_phase " in p or ".st-key-sp_category " in p for p in parts), ln

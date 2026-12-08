@@ -63,15 +63,40 @@ def bar_html(row: sp.StreamRow, mode: str) -> str:
     return f'<div class="cut-sp-bar" role="img" aria-label="{_e(summary)}">{"".join(parts)}</div>'
 
 
+# column key (CSS class cut-sp-c-<key>, colour in theme.STREAM_COLS) in column order; "stream" / "dist" uncoloured
+COLUMNS: tuple[str, ...] = ("stream", "dist", "reviewed", "complete", "not_started", "on_hold", "total", "pending",
+                            "due")
+ZERO = "\u2013"  # en dash: a zero is shown muted, never as an empty-looking badge
+
+
+def badge(n: int) -> str:
+    """A non-zero count in a soft pill; zero as a muted en dash (aria-label keeps the number for screen readers)."""
+    if not n:
+        return f'<span class="cut-sp-zero" aria-label="0">{ZERO}</span>'
+    return f'<span class="cut-sp-badge">{n}</span>'
+
+
+def reviewed_pill(row: sp.StreamRow) -> str:
+    """Count and percentage in ONE pill ('6 · 75%'), the percentage smaller and muted: never two numbers that
+    could be read as each other."""
+    if not row.reviewed:
+        return badge(0)
+    return (f'<span class="cut-sp-badge cut-sp-rev">{row.reviewed}<span class="cut-sp-dot"> \u00b7 </span>'
+            f'<span class="cut-sp-pct">{row.reviewed_pct:.0f}%</span></span>')
+
+
 def _cells(row: sp.StreamRow, mode: str) -> str:
-    reviewed = f'{row.reviewed} <span class="cut-sp-pct">{row.reviewed_pct:.0f}%</span>'
-    return (f"<td>{_e(row.stream)}</td><td class=\"cut-sp-dist\">{bar_html(row, mode)}</td><td>{reviewed}</td>"
-            f"<td>{row.complete}</td><td>{row.not_started}</td><td>{row.on_hold}</td><td>{row.total}</td>"
-            f"<td>{row.pending}</td><td>{row.due_soon}</td>")
+    values = {"reviewed": reviewed_pill(row), "complete": badge(row.complete), "not_started": badge(row.not_started),
+              "on_hold": badge(row.on_hold), "total": badge(row.total), "pending": badge(row.pending),
+              "due": badge(row.due_soon)}
+    cells = [f'<td class="cut-sp-c-stream">{_e(row.stream)}</td>',
+             f'<td class="cut-sp-c-dist">{bar_html(row, mode)}</td>']
+    cells += [f'<td class="cut-sp-c-{key}">{values[key]}</td>' for key in COLUMNS[2:]]
+    return "".join(cells)
 
 
 def headers(window_min: int) -> list[tuple[str, str]]:
-    """(header, tooltip) in column order."""
+    """(header, tooltip) in column order (COLUMNS)."""
     return [("Stream", "The plan's Stream column; blank = (No stream)."),
             ("Distribution", DIST_HELP),
             (sp.REVIEWED_LABEL, sp.HELP[sp.REVIEWED_LABEL]),
@@ -86,16 +111,15 @@ def headers(window_min: int) -> list[tuple[str, str]]:
 
 
 def table_html(table: sp.StreamTable, mode: str) -> str:
-    """The whole table as HTML (pure, tested). Every text value is escaped."""
-    def th(h: str, tip: str) -> str:
-        cls = ' class="cut-sp-dist"' if h == "Distribution" else ""
-        return f'<th{cls} title="{_e(tip)}">{_e(h)}</th>'
-
-    head = "".join(th(h, tip) for h, tip in headers(table.window_min))
+    """The whole table as HTML (pure, tested). Every text value is escaped. Fixed column widths (colgroup);
+    headers wrap to two lines of equal height; the table scrolls sideways in a narrow window (never cut)."""
+    cols = "".join(f'<col class="cut-sp-w-{key}">' for key in COLUMNS)
+    head = "".join(f'<th class="cut-sp-c-{key}" title="{_e(tip)}"><span>{_e(h)}</span></th>'
+                   for key, (h, tip) in zip(COLUMNS, headers(table.window_min), strict=True))
     body = "".join(f"<tr>{_cells(r, mode)}</tr>" for r in table.rows)
     total = f'<tr class="cut-sp-total">{_cells(table.total, mode)}</tr>'
-    return (f'<div class="cut-sp-wrap"><table class="cut-sp"><thead><tr>{head}</tr></thead>'
-            f"<tbody>{body}{total}</tbody></table></div>")
+    return (f'<div class="cut-sp-wrap"><table class="cut-sp"><colgroup>{cols}</colgroup>'
+            f"<thead><tr>{head}</tr></thead><tbody>{body}{total}</tbody></table></div>")
 
 
 def legend_html(mode: str) -> str:

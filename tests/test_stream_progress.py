@@ -201,7 +201,7 @@ def test_table_html_escapes_plan_text_and_has_every_column(base):
     html = ui_sp.table_html(sp.build(rows, NOW, 120), sp.TASK_EXECUTION)
     assert "<script>" not in html and "&lt;script&gt;" in html and "R&amp;D" in html
     for h, _ in ui_sp.headers(120):
-        assert f">{h}</th>" in html.replace("&#x27;", "'"), h
+        assert f"><span>{h}</span></th>" in html.replace("&#x27;", "'"), h  # restyle: header text in a span
     assert 'class="cut-sp-total"' in html and ">Total</td>" in html
     review = ui_sp.table_html(sp.build(rows, NOW, 120), sp.REVIEW_STATUS)
     assert "Reviewed: 1 of 1" in review and "Not reviewed: 1 of 1" in review and "On Hold:" not in review
@@ -309,3 +309,40 @@ def test_page_filters_change_the_table(ui):  # noqa: ANN001
     at.button_group(key="sp_phase").set_value("All").run()
     at.toggle(key="sp_pending").set_value(True).run()
     assert not at.exception and ">Finance</td>" in _stream_table(at)  # nothing is Completed in the fixture
+
+
+
+# --- restyle: badges, one Reviewed pill, dashes for zero, coloured headers ---------------------------------
+
+
+def test_reviewed_count_and_percentage_are_one_pill():
+    row = sp.StreamRow("Finance", complete=2, not_started=5, on_hold=1, reviewed=6)  # 6 of 8 = 75%
+    pill = ui_sp.reviewed_pill(row)
+    assert pill == ('<span class="cut-sp-badge cut-sp-rev">6<span class="cut-sp-dot"> \u00b7 </span>'
+                    '<span class="cut-sp-pct">75%</span></span>')
+    assert pill.count('class="cut-sp-badge') == 1  # one pill, not two numbers side by side
+    cells = ui_sp._cells(row, sp.TASK_EXECUTION)
+    assert f'<td class="cut-sp-c-reviewed">{pill}</td>' in cells
+
+
+def test_zeros_render_as_a_muted_dash_and_numbers_as_badges():
+    assert ui_sp.badge(0) == '<span class="cut-sp-zero" aria-label="0">\u2013</span>'
+    assert ui_sp.badge(7) == '<span class="cut-sp-badge">7</span>'
+    row = sp.StreamRow("HR", not_started=3)  # complete, on hold, reviewed, due: 0
+    cells = ui_sp._cells(row, sp.TASK_EXECUTION)
+    for key in ("reviewed", "complete", "on_hold", "due"):
+        assert f'<td class="cut-sp-c-{key}"><span class="cut-sp-zero" aria-label="0">\u2013</span></td>' in cells
+    assert '<td class="cut-sp-c-not_started"><span class="cut-sp-badge">3</span></td>' in cells
+    assert ">0<" not in cells  # no zero badge anywhere
+
+
+def test_headers_have_the_expected_labels_and_column_classes(base):
+    html = ui_sp.table_html(sp.build([mk(base, "X")], NOW, 120), sp.TASK_EXECUTION)
+    expected = [("stream", "Stream"), ("dist", "Distribution"), ("reviewed", "Reviewed"), ("complete", "Complete"),
+                ("not_started", "Not started / In progress"), ("on_hold", "On Hold"), ("total", "Total"),
+                ("pending", "Pending"), ("due", "Due next 2 h")]
+    assert [k for k, _ in expected] == list(ui_sp.COLUMNS)
+    for key, label in expected:
+        assert f'<th class="cut-sp-c-{key}" title=' in html and f"<span>{label}</span></th>" in html, key
+    assert html.count("<col ") == len(ui_sp.COLUMNS)  # fixed widths per column
+    assert '<tr class="cut-sp-total">' in html

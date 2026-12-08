@@ -107,6 +107,9 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   Cutover Manager + Leadership only (checked in code; export_csv / record_export check again). CSV cells
   starting = + - @ tab CR get an apostrophe; each export = one dashboard_export audit event (no cell text).
   This section is the ONE documented exception to collapsed-by-default: section(..., expanded=True).
+  Its table style: numbers in soft pill badges per column colour (theme.STREAM_COLS, AA-tested), zero = muted
+  en dash (aria-label 0), Reviewed = ONE pill "count · %"; fixed widths, two-line headers, sideways scroll when
+  narrow (never cut). The pill CSS is scoped to the sp_phase / sp_category keys only.
 - Simulated Inbox, Simulated Teams and Test lab are Cutover Manager only (nav.pages_for AND
   viewer.require_role on each page); the delete / reset actions keep their own engine checks.
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
