@@ -66,7 +66,7 @@ The plan Excel layout is unchanged; columns are matched by header name. Phase 12
   `summary_predecessors_not_inherited`).
 - **Dates and forecast:** an Auto summary task's Duration is ignored. Missing planned dates are
   derived from its children, and the forecast spans its children without counting anything twice.
-- **KPIs:** the KPI counts (Tasks, Complete %, the readiness categories, Overdue) leave Auto
+- **KPIs:** the KPI counts (Tasks, Progress %, the readiness categories, Overdue) leave Auto
   summary tasks out. The Readiness "Summary tasks" tab shows them as `Summary (auto) · 12/19 done`.
 - **Visibility:** Auto summary tasks are shown to the Cutover Manager and Leadership only.
 - **Import errors** (the tasks named are quarantined, like a bad predecessor):
@@ -84,6 +84,20 @@ The plan Excel layout is unchanged; columns are matched by header name. Phase 12
   The Plan page and the Test lab show them in a "Summary tasks" section of the report.
 - **Old plans:** a plan without the two columns imports exactly as before. This is guarded by
   `tests/test_plan_layout_snapshot.py`.
+
+### Optional columns "Reviewed" and "Category" (Phase 18)
+
+Two more **optional** columns, matched by header name (the names are settings). They are
+**information only**: they never change readiness, emails, reminders, escalation, the forecast or
+the readiness categories. A plan without them imports exactly as before.
+
+| Column (default header) | Setting | Values |
+|---|---|---|
+| `Reviewed` | `PLAN_REVIEWED_COLUMN` | `Yes` / `Y` / `True` / `1` = Yes; `No` / `N` / `False` / `0` / blank = No (any case, trimmed). Anything else: warning `bad_reviewed` naming the task and value, treated as No. |
+| `Category` | `PLAN_CATEGORY_COLUMN` | Free text, trimmed; blank allowed. |
+
+They are stored on each task (migration `0011_review_category`) and audited on re-import like any
+plan field. The Plan page and the Test lab list `bad_reviewed` under "Warnings by type".
 
 ## Chat: conversation, charts and the precision guard
 

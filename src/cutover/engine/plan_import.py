@@ -38,6 +38,9 @@ from cutover.engine.access import Role
 
 DEFAULT_STATUS = "Not Started"
 AUTO, MANUAL = "Auto", "Manual"  # Completion Mode values (blank = Manual)
+REVIEWED_YES, REVIEWED_NO = "Yes", "No"  # Phase 18 Reviewed values (information only)
+_REVIEWED_YES = frozenset({"yes", "y", "true", "1"})
+_REVIEWED_NO = frozenset({"no", "n", "false", "0"})
 # Phase 12 report codes about summary tasks (shown together in the Plan page / Test lab report)
 SUMMARY_CODES = frozenset({
     "unknown_parent", "parent_self", "parent_cycle", "parent_case_mismatch", "bad_completion_mode",
@@ -141,6 +144,8 @@ class ParsedTask:
     quarantine_reason: str | None = None
     parent_id: str | None = None  # Phase 12: resolved parent Task ID (None = top level or bad link)
     completion_mode: str = MANUAL  # Auto | Manual
+    review_status: str = REVIEWED_NO  # Phase 18: Yes | No, INFORMATION ONLY (no rule reads it)
+    category: str | None = None  # Phase 18: the plan's free-text Category, information only
     end_derived: bool = False  # planned end = start + duration (no End Date cell)
 
 
@@ -314,6 +319,24 @@ def parse_completion_mode(value: Any) -> str:
         if s.casefold() == mode.casefold():
             return mode
     raise ValueError(f"Completion Mode {s!r} is not Auto or Manual")
+
+
+def parse_reviewed(value: Any) -> str:
+    """Reviewed: Yes / Y / True / 1 -> Yes; No / N / False / 0 / blank -> No (trimmed, any case; Excel
+    TRUE/FALSE and 1/0 cells too). Anything else is refused (the caller warns and uses No): never guessed
+    as Yes. Information only: no rule reads it."""
+    if value is None or isinstance(value, bool):
+        return REVIEWED_YES if value is True else REVIEWED_NO
+    if isinstance(value, int | float):
+        if value in (0, 1):
+            return REVIEWED_YES if value == 1 else REVIEWED_NO
+        raise ValueError(f"Reviewed {value!r} is not Yes or No")
+    s = str(value).strip().casefold()
+    if not s or s in _REVIEWED_NO:
+        return REVIEWED_NO
+    if s in _REVIEWED_YES:
+        return REVIEWED_YES
+    raise ValueError(f"Reviewed {str(value).strip()!r} is not Yes or No")
 
 
 def parse_critical(value: Any) -> bool:
@@ -567,6 +590,12 @@ def _parse_task(
     except ValueError as exc:
         warn("bad_completion_mode", f"{task_id}: {exc}; treated as Manual")
 
+    review = REVIEWED_NO
+    try:
+        review = parse_reviewed(row.get("reviewed"))
+    except ValueError as exc:
+        warn("bad_reviewed", f"{task_id}: {exc}; treated as No")
+
     if row.merged:
         warn("merged_cells", f"{task_id} uses merged cells across rows; values read from the top row")
 
@@ -596,6 +625,8 @@ def _parse_task(
         critical=critical,
         parent_id=_text(row.get("parent_id")),
         completion_mode=mode,
+        review_status=review,
+        category=_text(row.get("category")),
         end_derived=end_derived,
     )
 

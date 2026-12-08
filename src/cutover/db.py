@@ -99,6 +99,9 @@ class Task(Base):
     # Phase 12 summary tasks (plan-owned): parent Task ID (None = top level) and Auto | Manual
     parent_id: Mapped[str | None] = mapped_column(String(64), index=True)
     completion_mode: Mapped[str] = mapped_column(String(10), default="Manual", server_default="Manual")
+    # Phase 18: plan columns "Reviewed" / "Category", INFORMATION ONLY (no rule reads them)
+    review_status: Mapped[str] = mapped_column(String(3), default="No", server_default="No")
+    category: Mapped[str | None] = mapped_column(String(255))
     # runtime (DB-owned after creation)
     status: Mapped[str] = mapped_column(String(50), default="Not Started", index=True)
     percent_complete: Mapped[float | None] = mapped_column(Float)

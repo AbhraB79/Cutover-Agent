@@ -51,8 +51,9 @@ def _clean(value: Any) -> Any:
 
 class ExcelPlanSource(PlanSource):
     def __init__(self, path: str | Path, summary_headers: Mapping[str, str] | None = None) -> None:
-        """summary_headers: canonical key ('parent_id' / 'completion_mode') -> header text in the sheet.
-        Default: DEFAULT_SUMMARY_HEADERS. Production code builds it from settings (make_plan_source)."""
+        """summary_headers: canonical key ('parent_id' / 'completion_mode', Phase 18: 'reviewed' / 'category')
+        -> header text in the sheet. Default: DEFAULT_SUMMARY_HEADERS. Production code builds it from
+        settings (make_plan_source). All four are optional: a plan without them reads exactly as before."""
         self.path = Path(path)
         self.summary_headers = dict(summary_headers or DEFAULT_SUMMARY_HEADERS)
 
@@ -222,9 +223,11 @@ class ExcelPlanSource(PlanSource):
 
 
 def make_plan_source(settings, path: str | Path | None = None) -> ExcelPlanSource:  # noqa: ANN001 - Settings
-    """The Excel plan source with the summary-column header names from settings (Phase 12)."""
+    """The Excel plan source with the optional-column header names from settings (Phase 12, Phase 18)."""
     return ExcelPlanSource(path or settings.plan_path, {"parent_id": settings.plan_parent_column,
-                                                        "completion_mode": settings.plan_completion_mode_column})
+                                                        "completion_mode": settings.plan_completion_mode_column,
+                                                        "reviewed": settings.plan_reviewed_column,
+                                                        "category": settings.plan_category_column})
 
 
 # --- helpers --------------------------------------------------------------------
@@ -285,8 +288,8 @@ def _locate_task_sheet(wb: Workbook, extra: Mapping[str, str] | None = None,
                        ) -> tuple[Worksheet, int, dict[str, int]] | None:
     """First sheet (not People/SupportTeams) with a 'Task ID' header in its top rows.
 
-    extra: more normalised header -> key pairs (the optional Phase 12 summary columns; only
-    the reader passes them, write-back never touches those columns).
+    extra: more normalised header -> key pairs (the optional Phase 12 summary and Phase 18 Reviewed /
+    Category columns; only the reader passes them, write-back never touches those columns).
     Returns (sheet, header_row, canonical key -> 1-based column index).
     """
     lookup = {**(extra or {}), **HEADER_LOOKUP}  # a standard column name always wins

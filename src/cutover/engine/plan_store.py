@@ -42,6 +42,7 @@ PLAN_FIELDS = (
     "backup_email", "support_team_email", "predecessors_raw", "planned_start_utc",
     "planned_end_utc", "duration_min", "stream", "team", "extra_teams", "plan",
     "critical", "quarantined", "quarantine_reason", "removed", "parent_id", "completion_mode",
+    "review_status", "category",  # Phase 18: information only; a change is audited and triggers nothing else
 )
 
 
@@ -155,6 +156,8 @@ def _plan_fields(t: ParsedTask) -> dict[str, Any]:
         "removed": False,
         "parent_id": t.parent_id,
         "completion_mode": t.completion_mode,
+        "review_status": t.review_status,
+        "category": t.category,
     }
 
 

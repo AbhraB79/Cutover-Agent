@@ -45,7 +45,11 @@ COLUMN_MAP: dict[str, str] = {
 # (PLAN_PARENT_COLUMN / PLAN_COMPLETION_MODE_COLUMN). They are deliberately NOT in COLUMN_MAP:
 # a plan without them must read exactly as before (no new "optional column missing" note).
 SUMMARY_KEYS: tuple[str, ...] = ("parent_id", "completion_mode")
-DEFAULT_SUMMARY_HEADERS: dict[str, str] = {"parent_id": "Parent Task ID", "completion_mode": "Completion Mode"}
+# Phase 18: "Reviewed" / "Category", optional the same way (header names: PLAN_REVIEWED_COLUMN /
+# PLAN_CATEGORY_COLUMN). INFORMATION ONLY: shown on the Dashboard, never used by any rule.
+INFO_KEYS: tuple[str, ...] = ("reviewed", "category")
+DEFAULT_SUMMARY_HEADERS: dict[str, str] = {"parent_id": "Parent Task ID", "completion_mode": "Completion Mode",
+                                           "reviewed": "Reviewed", "category": "Category"}
 
 # Without these the rows cannot be classified (task / header / invalid) or linked.
 REQUIRED_KEYS: tuple[str, ...] = ("task_id", "task_name", "system", "phase", "predecessors")

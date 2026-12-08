@@ -109,6 +109,20 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
   - With `IMPORT_STRICT=true` they fail the whole import.
 - **Upgrading to Phase 12** adds migration `0009_summary_tasks` (3 columns on `tasks`). Take a backup first (section 8): `docker compose exec agent python -m cutover.tools.backup_db`, then `docker compose up --build -d`.
 
+### Plan columns "Reviewed" and "Category" (Phase 18)
+
+- **Information only.** `Reviewed` (Yes/No) and `Category` (free text) never change readiness, emails,
+  reminders, escalation, the forecast or the readiness categories.
+- **Header names:** `Reviewed` and `Category` by default; set `PLAN_REVIEWED_COLUMN` / `PLAN_CATEGORY_COLUMN`
+  for other names. A plan without them works as before.
+- **Warning `bad_reviewed`** (Plan & Validation and Test lab reports, "Warnings by type"): a Reviewed cell
+  that is not Yes/Y/True/1 or No/N/False/0/blank. The task counts as **not reviewed**; fix the cell and save.
+- **A changed value** is audited on re-import (`task_plan_updated`) and triggers nothing else.
+- **Upgrading to Phase 18** adds migration `0011_review_category` (2 columns on `tasks`; existing tasks:
+  Reviewed No, no Category). Take a backup first (section 8):
+  `docker compose exec agent python -m cutover.tools.backup_db`, then `docker compose up --build -d`.
+  To undo: restore that backup (section 8).
+
 ### Teams replies (Phase 13c, mock Teams only)
 
 - **Handling:** a reply posted in an agent chat is handled exactly like an email reply. The agent

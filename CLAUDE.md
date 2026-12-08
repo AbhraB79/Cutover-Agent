@@ -45,7 +45,11 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
 - Auto summary task = Completion Mode Auto + at least one child (engine/summary.auto_summary_ids is
   THE definition). Code completes it (actor system:auto-complete); it is never emailed, ready,
   overdue, followed up, chatted about or counted in KPIs; visible to Cutover Manager + Leadership only.
-- A plan without the two columns must import exactly as before (tests/test_plan_layout_snapshot.py).
+- Phase 18 adds two more OPTIONAL columns (settings PLAN_REVIEWED_COLUMN / PLAN_CATEGORY_COLUMN): "Reviewed"
+  (Yes/Y/True/1 = Yes; No/N/False/0/blank = No; else warning bad_reviewed, treated as No) and "Category"
+  (free text). INFORMATION ONLY: no rule (readiness, notify, follow-ups, forecast, categories) may read them
+  (tests/test_review_category.py). Stored as tasks.review_status / tasks.category (migration 0011).
+- A plan without the optional columns must import exactly as before (tests/test_plan_layout_snapshot.py).
   Plan sources are built with adapters.plan_excel.make_plan_source(settings) (header names).
 
 ## Architecture

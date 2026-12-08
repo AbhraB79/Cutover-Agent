@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from cutover.db import Base, init_db, make_engine
 
-HEAD = "0010_teams_replies"
+HEAD = "0011_review_category"
 
 
 def version(engine) -> str:
@@ -340,4 +340,30 @@ def test_0010_teams_replies_upgrade_and_downgrade(tmp_path):
     assert "channel" not in {col["name"] for col in insp.get_columns("interpretations")}
     with engine.connect() as c:
         assert c.execute(text("SELECT COUNT(*) FROM mock_chat_messages")).scalar_one() == 1
+    engine.dispose()
+
+
+def test_0011_review_category_upgrade_and_downgrade(tmp_path):
+    """Phase 18: existing tasks become review_status 'No' with no category; the downgrade drops both in place
+    and keeps the task."""
+    from alembic import command
+
+    from cutover.migrate import alembic_config
+
+    engine = make_engine(f"sqlite:///{tmp_path / 't.db'}")
+    with engine.begin() as c:
+        command.upgrade(alembic_config(c), "0010_teams_replies")
+        c.execute(text("INSERT INTO tasks (task_id, name, critical, quarantined, removed, status, created_utc, "
+                       "updated_utc) VALUES ('A', 'x', 0, 0, 0, 'Completed', :t, :t)"), {"t": "2026-12-01 00:00:00"})
+    init_db(engine)
+    assert version(engine) == "0011_review_category"
+    with engine.connect() as c:
+        assert tuple(c.execute(text("SELECT review_status, category, status FROM tasks")).one()) == \
+            ("No", None, "Completed")
+    with engine.begin() as c:
+        command.downgrade(alembic_config(c), "0010_teams_replies")
+    cols = {col["name"] for col in inspect(engine).get_columns("tasks")}
+    assert "review_status" not in cols and "category" not in cols
+    with engine.connect() as c:
+        assert c.execute(text("SELECT status FROM tasks WHERE task_id = 'A'")).scalar_one() == "Completed"
     engine.dispose()

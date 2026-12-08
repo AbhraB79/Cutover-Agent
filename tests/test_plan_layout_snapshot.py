@@ -4,7 +4,7 @@ tests/fixtures/old_layout_import.json was captured with the Phase 11 code (befor
 "Parent Task ID" / "Completion Mode" columns existed). This test rebuilds the same
 generated plan and compares every field that existed then: the parsed tasks, the
 dependencies, the whole report, the stored task rows and the audit events. New fields
-must hold their neutral defaults (no parent, Manual).
+must hold their neutral defaults (no parent, Manual; Phase 18: Reviewed No, no Category).
 
 Regenerate ONLY if an intended change to the old layout is approved:
     python tests/test_plan_layout_snapshot.py  (inside the test image)
@@ -89,12 +89,14 @@ def capture(tmp_path: Path) -> dict:
     run_import(engine, source, settings, FixedClock(NOW), actor="test")
     run_import(engine, source, settings, FixedClock(NOW), actor="test")  # re-import: no changes
     with Session(engine) as s:
-        rows = [{c: _plain(getattr(t, c)) for c in _TASK_COLS} for t in s.scalars(select(Task).order_by(Task.task_id))]
+        tasks = list(s.scalars(select(Task).order_by(Task.task_id)))
+        rows = [{c: _plain(getattr(t, c)) for c in _TASK_COLS} for t in tasks]
+        neutral = [{"review_status": t.review_status, "category": t.category} for t in tasks]  # Phase 18
         events = [{"type": e.event_type, "entity": e.entity_id, "before": e.before_json, "after": e.after_json,
                    "reason": e.reason} for e in s.scalars(select(Event).order_by(Event.id))]
     engine.dispose()
     return {"tasks": [_plain(asdict(t)) for t in result.tasks], "deps": [list(d) for d in result.deps],
-            "report": _plain(result.report.to_dict()), "db_tasks": rows, "events": events}
+            "report": _plain(result.report.to_dict()), "db_tasks": rows, "events": events, "db_neutral": neutral}
 
 
 def test_old_layout_imports_exactly_as_before(tmp_path: Path) -> None:
@@ -103,9 +105,11 @@ def test_old_layout_imports_exactly_as_before(tmp_path: Path) -> None:
     for i, (old, new) in enumerate(zip(expected["tasks"], got["tasks"], strict=True)):
         assert {k: new[k] for k in old} == old, f"parsed task #{i} changed"
         assert new.get("parent_id") is None and new.get("completion_mode", "Manual") == "Manual"
+        assert new["review_status"] == "No" and new["category"] is None  # Phase 18 neutral defaults
     assert got["deps"] == expected["deps"]
     assert got["report"] == expected["report"]
     assert got["db_tasks"] == expected["db_tasks"]
+    assert got["db_neutral"] == [{"review_status": "No", "category": None}] * len(got["db_tasks"])
     assert [e["type"] for e in got["events"]] == [e["type"] for e in expected["events"]]
     for old, new in zip(expected["events"], got["events"], strict=True):
         assert new["entity"] == old["entity"] and new["reason"] == old["reason"]
@@ -113,7 +117,8 @@ def test_old_layout_imports_exactly_as_before(tmp_path: Path) -> None:
             o, n = json.loads(old[side] or "null"), json.loads(new[side] or "null")
             if isinstance(o, dict) and isinstance(n, dict):
                 assert {k: n.get(k) for k in o} == o
-                assert set(n) - set(o) <= {"parent_id", "completion_mode"}
+                assert set(n) - set(o) <= {"parent_id", "completion_mode", "review_status", "category"}
+                assert n.get("review_status", "No") == "No" and n.get("category") is None  # Phase 18
             else:
                 assert n == o
 

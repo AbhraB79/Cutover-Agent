@@ -93,6 +93,9 @@ class TaskRow:
     owner: str | None = None  # Assigned To, else the primary email
     # Phase 14: why the task is in its category (waiting on X / quarantined / email due on the next tick)
     category_note: str = ""
+    # Phase 18: plan columns "Reviewed" / "Category": INFORMATION ONLY (shown on the Dashboard; no rule reads them)
+    reviewed: bool = False
+    plan_category: str | None = None
 
 
 @dataclass(frozen=True)
@@ -257,7 +260,8 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
             auto_summary=v.auto_summary,
             children_done=sum(canonical(views[c].status) == COMPLETED for c in kids.get(tid, []) if c in views),
             children_total=sum(c in views for c in kids.get(tid, [])),
-            team=t.team, owner=(t.assigned_to or t.primary_email), category_note=cls.note))
+            team=t.team, owner=(t.assigned_to or t.primary_email), category_note=cls.note,
+            reviewed=t.review_status == "Yes", plan_category=t.category))
     return snap
 
 
