@@ -123,3 +123,60 @@ TILE_CSS = f"""
 }}
 </style>
 """
+
+# --- Dashboard header (Phase 16, ui/dashboard_header.py) ------------------------------------------------
+# Keys: dashhero* (hero card), dashattn + dashcard_<tone>_<name> (attention cards), dashforecast_<tone>.
+# The tone in the key sets the accent; the card always shows its label and a note as well (never colour
+# alone). Serif "voice" = the Source Serif face Streamlit already bundles (nothing is downloaded).
+FONT_VOICE = '"Source Serif", Georgia, "Times New Roman", serif'
+SEGMENT_GAP = "2px"
+ACCENT = {"alert": STREAMLIT_COLORS["red"][0], "ok": STREAMLIT_COLORS["green"][0],
+          "warn": STREAMLIT_COLORS["orange"][0], "neutral": STREAMLIT_COLORS["gray"][0]}
+CARD_MIN_WIDTH = "10rem"   # 3 attention cards side by side at ~1000 px, wrap below that
+HERO_BARS_MIN_WIDTH = "18rem"
+_ACCENT_RULES = "\n".join(
+    f'[class*="st-key-dashcard_{tone}_"], .st-key-dashforecast_{tone} {{ border-left: 4px solid {colour} !important; }}'
+    for tone, colour in ACCENT.items())
+
+HEADER_CSS = f"""
+<style>
+:root {{ --font-voice: {FONT_VOICE}; }}
+/* hero: ring (fixed) + bars block (grows, wraps under the ring on a narrow window) */
+.st-key-dashhero_ring {{ flex: 0 0 auto; align-items: center; }}
+.st-key-dashhero_bars {{ flex: 1 1 {HERO_BARS_MIN_WIDTH}; min-width: min({HERO_BARS_MIN_WIDTH}, 100%); }}
+.cut-ring {{ position: relative; width: 8.5rem; height: 8.5rem; border-radius: 50%; margin: 0 auto; }}
+.cut-ring::before {{ content: ""; position: absolute; inset: 0.85rem; border-radius: 50%; background: {BACKGROUND}; }}
+.cut-ring-centre {{ position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }}
+.cut-ring-value {{ font-family: var(--font-voice); font-size: 2rem; font-weight: 600; color: {TEXT}; }}
+/* one stacked status bar: zero segments are not rendered; 2px gaps between segments */
+.cut-statusbar {{ display: flex; gap: {SEGMENT_GAP}; height: 1.25rem; border-radius: 4px; overflow: hidden;
+  margin: 0.25rem 0 0.5rem; }}
+.cut-statusbar-empty {{ background: {GRID}; }}
+.cut-seg {{ min-width: 4px; }}
+.cut-hatch {{ background-image: repeating-linear-gradient(45deg, rgba(255,255,255,0.45) 0 3px, transparent 3px 7px); }}
+.cut-swatch {{ display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.35rem;
+  vertical-align: -0.1rem; }}
+/* attention cards: share the row, wrap below a minimum width; big number + one-line note */
+[class*="st-key-dashcard_"] {{ flex: 1 1 {CARD_MIN_WIDTH}; min-width: {CARD_MIN_WIDTH}; }}
+.cut-card-value {{ font-family: var(--font-voice); font-size: 2.25rem; line-height: 1.1; color: {TEXT}; }}
+.cut-card-note {{ color: {TEXT_SECONDARY}; font-size: 0.875rem; }}
+{_ACCENT_RULES}
+/* forecast card: badge + note, slim bar planned -> forecast, full dates, footer */
+.cut-fc-head {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }}
+.cut-badge {{ display: inline-block; padding: 0.15rem 0.6rem; border-radius: 999px; font-weight: 600;
+  white-space: normal; }}
+.cut-fc-note {{ color: {TEXT_SECONDARY}; font-size: 0.875rem; }}
+.cut-fc-bar {{ position: relative; height: 0.5rem; margin: 0.75rem 0 0.5rem; border-radius: 4px; background: {GRID}; }}
+.cut-fc-plan {{ position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px 0 0 4px; }}
+.cut-fc-slip {{ position: absolute; top: 0; bottom: 0; }}
+.cut-fc-mark {{ position: absolute; top: -0.25rem; bottom: -0.25rem; width: 2px; background: {TEXT}; }}
+.cut-fc-dates {{ display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 1.5rem; }}
+.cut-fc-k {{ color: {TEXT_SECONDARY}; font-size: 0.875rem; }}
+.cut-fc-v {{ font-family: var(--font-voice); font-size: 1.15rem; white-space: nowrap; }}
+.cut-fc-foot {{ color: {TEXT_SECONDARY}; font-size: 0.875rem; margin-top: 0.25rem; }}
+/* nothing in the header ends in an ellipsis */
+[class*="st-key-dash"] p, [class*="st-key-dash"] span {{ text-overflow: clip !important; }}
+</style>
+"""
+
+PAGE_CSS = TILE_CSS + HEADER_CSS  # injected ONCE by ui/app.py

@@ -4,8 +4,9 @@ Uses the same snapshot as the chatbot (engine.queries) through a read-only datab
 connection, filtered for the viewer chosen in the sidebar (engine.access). Every
 chart has a table view; plan text is shown as plain table cells only.
 
-Layout (Phase 10): KPI tiles and the forecast headline stay visible; every other
-section is a collapsed one-line section (ui/layout.py).
+Layout (Phase 10): the headline stays visible; every other section is a collapsed one-line
+section (ui/layout.py). Phase 16: the headline is the header of ui/dashboard_header.py (hero card
+with progress ring and status bar, attention cards, schedule forecast card).
 
 Phase 12: "Delay what-if" (Cutover Manager only, engine.whatif): outside the auto-refreshing
 fragment so the inputs are not interrupted. Read-only: it writes nothing and sends nothing.
@@ -24,14 +25,7 @@ from cutover.config import get_settings
 from cutover.engine.access import Role
 from cutover.engine.categories import DESCRIPTION as CATEGORY_DESCRIPTION
 from cutover.engine.categories import LABEL as CATEGORY_LABEL
-from cutover.engine.categories import ORDER as CATEGORY_ORDER
-from cutover.engine.categories import (
-    OVERDUE_DESCRIPTION,
-    OVERDUE_LABEL,
-    PROGRESS_DESCRIPTION,
-    PROGRESS_LABEL,
-    Category,
-)
+from cutover.engine.categories import OVERDUE_DESCRIPTION, OVERDUE_LABEL, PROGRESS_LABEL, Category
 from cutover.engine.dashboard_email import last_and_next
 from cutover.engine.whatif import MAX_DELAY_MIN, WhatIfResult, candidates, load_inputs, run_what_if
 from cutover.engine.queries import (
@@ -47,6 +41,7 @@ from cutover.engine.queries import (
 )
 from cutover.ui import charts
 from cutover.ui.common import get_engine, get_readonly_engine, md_escape
+from cutover.ui.dashboard_header import build_header, render_header
 from cutover.ui.ladder_panel import render_ladder
 from cutover.ui.ladder_view import overdue_options
 from cutover.ui.layout import section, tile_row
@@ -80,14 +75,6 @@ def _table(rows, cols: dict) -> pd.DataFrame:  # noqa: ANN001
     return pd.DataFrame([{label: fn(r) for label, fn in cols.items()} for r in rows])
 
 
-def _slip(minutes: int | None) -> str:
-    if minutes is None:
-        return "-"
-    sign = "+" if minutes > 0 else "-" if minutes < 0 else ""
-    hours, mins = divmod(abs(minutes), 60)
-    return f"{sign}{hours} h {mins} min" if hours else f"{sign}{mins} min"
-
-
 def _chart_or_table(chart_fn, table_fn) -> None:  # noqa: ANN001
     """Chart and its table view as two tabs (an expander cannot hold another expander)."""
     t_chart, t_table = st.tabs(["Chart", "Table"])
@@ -95,33 +82,6 @@ def _chart_or_table(chart_fn, table_fn) -> None:  # noqa: ANN001
         chart_fn()
     with t_table:
         table_fn()
-
-
-def _forecast_headline(fv: ForecastView, rows: list[TaskRow]) -> None:
-    """FR-11 headline, always visible: forecast tiles and the one alert that says on plan / slipping."""
-    st.subheader("Schedule forecast (FR-11)")
-    if not fv.available:
-        st.warning("⚠ The cutover end **cannot be forecast**: no task has enough schedule data "
-                   f"({fv.cannot_forecast_total} task(s) cannot be forecast). "
-                   + ("Set CUTOVER_START, or give root tasks a planned start." if fv.anchor is None else ""))
-        return
-    at_least = "≥ " if fv.lower_bound else ""
-    tiles = [("Planned end", _fmt(fv.planned_end)), ("Forecast end", at_least + _fmt(fv.forecast_end)),
-             ("Slip", _slip(fv.slip_min)), ("At risk", forecast_kpis(rows)["at_risk"]),
-             ("Cannot forecast", fv.cannot_forecast_total)]
-    with tile_row("forecast", long_values=True):  # dates and durations: full text, smaller font
-        for label, value in tiles:
-            st.metric(label, value)
-    if fv.slipping:
-        st.error(f"🔴 Forecast cutover end slips by **{_slip(fv.slip_min)}**, at or over the "
-                 f"{fv.threshold_min} min threshold (FORECAST_SLIP_THRESHOLD_MIN).")
-    elif fv.slip_min and fv.slip_min > 0:
-        st.info(f"Forecast slip {_slip(fv.slip_min)} is below the {fv.threshold_min} min threshold.")
-    else:
-        st.success("✅ Forecast cutover end is on or ahead of plan.")
-    if fv.cannot_forecast_total:
-        st.warning(f"⚠ Partial forecast: {fv.cannot_forecast_total} task(s) cannot be forecast and are not "
-                   "in these numbers (see 'Cannot forecast' below).")
 
 
 def _forecast_sections(fv: ForecastView, rows: list[TaskRow], now: datetime, mode: str | None) -> None:
@@ -192,18 +152,10 @@ def render() -> None:
         st.info("No tasks in your view.")
         return
 
-    # --- always visible: KPI tiles and the forecast headline -----------------------------------
-    # Phase 14: the six readiness categories (engine.categories; they add up to Tasks) + the overdue overlay
-    tiles = [("Tasks", k["total"], "Every task in your view, Auto summary tasks excluded."),
-             (PROGRESS_LABEL, f"{k['pct_complete']:.0f}%", PROGRESS_DESCRIPTION),
-             *[(CATEGORY_LABEL[c], k[str(c)], CATEGORY_DESCRIPTION[c]) for c in CATEGORY_ORDER],
-             (OVERDUE_LABEL, k["overdue"], OVERDUE_DESCRIPTION),
-             ("Critical overdue", k["critical_overdue"], "Overdue and critical (Critical=Y or on the critical path).")]
-    with tile_row("kpi"):  # wraps: 2 rows of 5 on a desktop window, more rows when narrower
-        for label, value, help_ in tiles:
-            st.metric(label, value, help=help_)
-    if snap.forecast is not None:
-        _forecast_headline(snap.forecast, rows)
+    # --- always visible: the header (Phase 16; numbers from engine.queries, the Phase 14 classifier) --------
+    # bar start for plans without a cutover start: the earliest planned start in the viewer's rows
+    starts = [r.planned_start for r in rows if r.planned_start and not r.auto_summary]
+    render_header(build_header(k, forecast_kpis(rows), snap.forecast, tz, start=min(starts) if starts else None))
 
     # --- details: one collapsed section each ------------------------------------------------------
     st.subheader("Details")

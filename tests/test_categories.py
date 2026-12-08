@@ -207,10 +207,13 @@ def test_readiness_tabs_descriptions_tiles_and_timezone(ui):
 def test_dashboard_tiles_use_the_same_labels(ui):
     at = as_viewer(AppTest.from_file(str(VIEWS / "dashboard.py"), default_timeout=30), "Leadership").run()
     assert not at.exception
-    tiles = {m.label: m for m in at.metric}
-    for c in ORDER:
-        assert LABEL[c] in tiles and tiles[LABEL[c]].proto.help == DESCRIPTION[c]
-    assert "Ready" not in tiles and "On hold" not in tiles and "In progress" not in tiles
+    # Phase 16: the header legend (one entry per category, zeros included) replaced the category tiles
+    legend = [m for m in at.markdown if m.value.startswith('<span class="cut-swatch')]
+    assert len(legend) == len(ORDER)
+    for m, c in zip(legend, ORDER, strict=True):
+        assert f"{LABEL[c]} **" in m.value and m.proto.help == DESCRIPTION[c]
+    text = " ".join(m.value for m in legend)
+    assert " Ready **" not in text and "On hold" not in text and "In progress" not in text
 
 
 @pytest.mark.parametrize("role,who,sees", [("Leadership", {}, True), ("Workstream Lead", {"stream": "Finance"}, False),

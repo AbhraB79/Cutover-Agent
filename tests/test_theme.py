@@ -134,10 +134,36 @@ def test_tile_css_loads_nothing_and_runs_nothing():
         assert bad not in css, bad
 
 
-def test_tile_css_is_injected_once_by_the_router():
+def test_page_css_is_injected_once_by_the_router():
+    """Phase 16: PAGE_CSS = tile rows + Dashboard header, one injection for every page."""
+    assert theme.PAGE_CSS == theme.TILE_CSS + theme.HEADER_CSS
     app = (CONFIG.parents[1] / "src" / "cutover" / "ui" / "app.py").read_text()
-    assert app.count("st.html(TILE_CSS)") == 1
+    assert app.count("st.html(PAGE_CSS)") == 1 and "st.html(TILE_CSS)" not in app
     ui_dir = CONFIG.parents[1] / "src" / "cutover" / "ui"
     others = [p.name for p in ui_dir.rglob("*.py")
               if p.name not in ("app.py", "theme.py") and "<style" in p.read_text()]
     assert not others, f"tile CSS belongs in ui/theme.py only: {others}"
+
+
+def test_header_css_voice_gaps_accents_and_no_ellipsis():
+    css = theme.HEADER_CSS
+    assert css.strip().startswith("<style>") and css.strip().endswith("</style>")
+    assert "--font-voice" in css and "serif" in theme.FONT_VOICE and "var(--font-voice)" in css
+    assert theme.SEGMENT_GAP == "2px" and f"gap: {theme.SEGMENT_GAP}" in css
+    for tone in ("alert", "ok", "warn", "neutral"):
+        assert f'st-key-dashcard_{tone}_' in css and f".st-key-dashforecast_{tone}" in css
+    assert theme.ACCENT["alert"] == theme.STREAMLIT_COLORS["red"][0]
+    assert theme.ACCENT["ok"] == theme.STREAMLIT_COLORS["green"][0]
+    assert "text-overflow: ellipsis" not in css and "text-overflow: clip" in css
+    lowered = css.lower()
+    for bad in ("url(", "@import", "<script", "javascript:", "expression("):
+        assert bad not in lowered, bad
+
+
+def test_header_badge_colours_are_aa():
+    """The forecast badge uses a Streamlit colour pair (text on its tint), already >= 4.5:1."""
+    from cutover.ui.dashboard_header import TONE_COLOR
+
+    for name in TONE_COLOR.values():
+        _, background, text = theme.STREAMLIT_COLORS[name]
+        assert contrast(text, background) >= AA, name

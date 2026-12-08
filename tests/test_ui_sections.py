@@ -67,17 +67,15 @@ def test_dashboard_tiles_and_headline_visible_details_collapsed(ui):
                            "Progress by phase and stream", "Completed tasks over time", "Overdue", "Blocked",
                            "Follow-up ladder", "Escalation contact warnings", "Dashboard email (FR-13)"]
     # Phase 14: one Blocked section (Blocked + On Hold - Manager + quarantined), no separate On hold
-    tiles = {m.label for m in at.metric}
-    inside = {m.label for e in at.expander for m in e.metric}
-    kpis = {"Tasks", "Progress %", "Ready - Notified", "Waiting", "Blocked", "Unassigned ready", "Held by pause",
-            "Completed", "Overdue", "Critical overdue", "Planned end", "Forecast end", "Slip", "At risk",
-            "Cannot forecast"}  # Phase 14: the six readiness categories + the overdue overlay
-    assert kpis <= tiles and not kpis & inside
-    # the forecast headline alert is outside every section
-    headline = [x.value for x in (*at.success, *at.info, *at.error) if "Forecast" in x.value]
-    assert headline
-    nested = {x.value for e in at.expander for x in (*e.success, *e.info, *e.error)}
-    assert not set(headline) & nested
+    # Phase 16: the header (progress ring, six-category legend, attention cards, forecast card with the
+    # slip badge folded in) is visible, outside every section
+    header = {"**Progress %**", "**5 tasks by status**", "⏰ **Overdue**", "⚠ **Critical overdue**", "✖ **Blocked**",
+              "**Schedule forecast (FR-11)**"}
+    shown = {m.value for m in at.markdown}
+    inside = {m.value for e in at.expander for m in e.markdown}
+    assert header <= shown and not header & inside
+    legend = [v for v in shown if v.startswith("<span class=\"cut-swatch")]
+    assert len(legend) == 6 and not set(legend) & inside
     # charts keep their table view, as tabs inside the section (no expander in an expander)
     assert {"Chart", "Table"} <= {t.label for t in at.tabs}
 

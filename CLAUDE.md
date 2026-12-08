@@ -88,6 +88,10 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   never st.columns(n): labels and values must show in full, no ellipsis. Tile CSS lives ONLY in
   ui/theme.TILE_CSS, injected once by ui/app.py (tests/test_ui_tiles.py, tests/test_theme.py).
   The share-completed tile is "Progress %" (engine/categories.PROGRESS_LABEL; Dashboard, digest, chat).
+- Dashboard header (Phase 16) = ui/dashboard_header.py: pure build_header() (numbers only from engine.queries /
+  the Phase 14 classifier; simple ratios at most) + render_header(). Its CSS lives ONLY in theme.HEADER_CSS
+  (PAGE_CSS = TILE_CSS + HEADER_CSS, injected once). Its HTML holds only our labels, counts, dates (escaped),
+  never plan/email text; tooltips via st.markdown(help=); colour never alone (label + note on every card).
 - Simulated Inbox, Simulated Teams and Test lab are Cutover Manager only (nav.pages_for AND
   viewer.require_role on each page); the delete / reset actions keep their own engine checks.
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
@@ -123,7 +127,10 @@ src/cutover/
   ui/guard.py        # UI_ADMIN_PASSWORD unlock: needed to BE the Cutover Manager viewer (10b) and to write
   ui/charts.py       # Plotly builders; light colours from ui/theme.py
   ui/theme.py        # palette "Harbour": ONE source for charts + .streamlit/config.toml (tests/test_theme.py);
-                     #   TILE_CSS: tile labels/values wrap, never truncated; smaller font in long-value rows
+                     #   TILE_CSS: tile labels/values wrap, never truncated; smaller font in long-value rows;
+                     #   HEADER_CSS: Dashboard header (--font-voice serif, accents by key); PAGE_CSS = both
+  ui/dashboard_header.py # Dashboard header: hero (CSS progress ring, six-category bar + legend), attention
+                     #   cards (Overdue, Critical overdue, Blocked), forecast card (slip badge); pure model + render
   ui/layout.py       # section(): collapsed one-line section (title, count, description), keyed;
                      #   tile_row(): wrapping KPI tile row (keys tiles_* / tileslong_* that TILE_CSS styles)
   ui/nav.py          # pages_for(role): menu per role (cosmetic; pages check with viewer.require_role)

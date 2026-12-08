@@ -34,22 +34,28 @@ def ui(tmp_path, monkeypatch):
     st.cache_resource.clear()
 
 
-def metrics(at):
-    return {m.label: m.value for m in at.metric}
+def tasks_shown(at) -> str:
+    """Phase 16 header: '**5 tasks by status**' -> '5' (the old 'Tasks' tile)."""
+    [n] = [m.value.split()[0].strip("*") for m in at.markdown if m.value.endswith(" tasks by status**")]
+    return n
+
+
+def header_html(at) -> str:
+    return " ".join(e.proto.body for e in at.get("html"))
 
 
 def test_dashboard_scopes_by_viewer(ui):
     at = AppTest.from_file(str(VIEWS / "dashboard.py"), default_timeout=30).run()
     assert not at.exception
-    assert metrics(at)["Tasks"] == "2"  # default viewer is the least privileged: Assignee, first person (T1)
+    assert tasks_shown(at) == "2"  # default viewer is the least privileged: Assignee, first person (T1)
     at.selectbox(key="viewer_role_w").select("Leadership").run()
-    assert metrics(at)["Tasks"] == "5"
+    assert tasks_shown(at) == "5"
     at.selectbox(key="viewer_role_w").select("Assignee").run()
     at.selectbox(key="viewer_email_w").select(T1).run()
-    assert not at.exception and metrics(at)["Tasks"] == "2"
+    assert not at.exception and tasks_shown(at) == "2"
     at.selectbox(key="viewer_role_w").select("Workstream Lead").run()
     at.selectbox(key="viewer_stream_w").select("HR").run()
-    assert metrics(at)["Tasks"] == "1"
+    assert tasks_shown(at) == "1"
     assert any("Workstream Lead \\(HR\\)" in c.value for c in at.caption)  # label shown escaped
 
 
@@ -116,9 +122,9 @@ def test_dashboard_shows_forecast_and_redacts_critical_path(ui):
     at = AppTest.from_file(str(VIEWS / "dashboard.py"), default_timeout=30).run()
     at.selectbox(key="viewer_role_w").select("Leadership").run()
     assert not at.exception
-    m = metrics(at)
-    assert {"Planned end", "Forecast end", "Slip", "At risk", "Cannot forecast"} <= set(m)
-    assert m["Cannot forecast"] == "0"
+    html = header_html(at)  # Phase 16: the forecast card replaced the forecast tiles
+    assert all(x in html for x in ("Planned end", "Forecast end", "Slip +", "tasks at risk"))
+    assert "· 0 cannot be forecast" in html
     md = [x.value for x in at.markdown]
     assert any("Critical path (to the forecast end):** A → B" in v for v in md)
     warnings = [w.value for w in at.warning]
@@ -150,7 +156,9 @@ def test_dashboard_says_cannot_forecast_for_undated_plan_without_anchor(tmp_path
         at = as_viewer(AppTest.from_file(str(VIEWS / "dashboard.py"), default_timeout=30), "Cutover Manager",
                        unlocked=True).run()  # Phase 10b: the Cutover Manager viewer needs the password
         assert not at.exception
-        assert any("cannot be forecast" in w.value and "Set CUTOVER_START" in w.value for w in at.warning)
+        html = header_html(at)  # Phase 16: the forecast card says it (grey badge, no bar, no guess)
+        assert "Cannot forecast</span>" in html and "cannot be forecast" in html and "Set CUTOVER_START" in html
+        assert "cut-fc-bar" not in html
         assert any("Cannot forecast" in e.label for e in at.expander)
     finally:
         get_settings.cache_clear()
