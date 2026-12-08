@@ -110,11 +110,26 @@ def headers(window_min: int) -> list[tuple[str, str]]:
                                        "end are not counted.")]
 
 
+NBSP = "\u00a0"
+
+
+def header_text(label: str) -> str:
+    """The header as displayed: non-breaking spaces so it wraps only where it reads well. 'Due next 2 h' ->
+    'Due next' / '2 h'; 'Not started / In progress' -> after the slash; 'On Hold' never splits. The label
+    itself (tooltip, CSV, tests) is unchanged."""
+    if label.startswith("Due next "):
+        return f"Due{NBSP}next " + label.removeprefix("Due next ").replace(" ", NBSP)
+    if " / " in label:
+        left, right = label.split(" / ", 1)
+        return left.replace(" ", NBSP) + f"{NBSP}/ " + right.replace(" ", NBSP)
+    return label.replace(" ", NBSP)
+
+
 def table_html(table: sp.StreamTable, mode: str) -> str:
     """The whole table as HTML (pure, tested). Every text value is escaped. Fixed column widths (colgroup);
     headers wrap to two lines of equal height; the table scrolls sideways in a narrow window (never cut)."""
     cols = "".join(f'<col class="cut-sp-w-{key}">' for key in COLUMNS)
-    head = "".join(f'<th class="cut-sp-c-{key}" title="{_e(tip)}"><span>{_e(h)}</span></th>'
+    head = "".join(f'<th class="cut-sp-c-{key}" title="{_e(tip)}"><span>{_e(header_text(h))}</span></th>'
                    for key, (h, tip) in zip(COLUMNS, headers(table.window_min), strict=True))
     body = "".join(f"<tr>{_cells(r, mode)}</tr>" for r in table.rows)
     total = f'<tr class="cut-sp-total">{_cells(table.total, mode)}</tr>'

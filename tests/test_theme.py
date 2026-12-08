@@ -199,7 +199,7 @@ def test_stream_table_colours_reuse_readiness_and_are_aa():
 def test_stream_css_badges_widths_and_scoped_filter_pills():
     css = theme.STREAM_CSS
     assert "table-layout: fixed" in css and f"min-width: {theme.STREAM_MIN_WIDTH}" in css
-    assert "border-radius: 999px" in css and "text-align: center" in css and "min-height: 2.5em" in css
+    assert "border-radius: 999px" in css and "text-align: left" in css and "min-height: 2.5em" in css
     for key in theme.STREAM_COLS:
         assert f"th.cut-sp-c-{key}" in css and f"tr.cut-sp-total td.cut-sp-c-{key} .cut-sp-badge" in css
     pill_lines = [ln for ln in css.splitlines() if "stBaseButton-pills" in ln]
@@ -207,3 +207,26 @@ def test_stream_css_badges_widths_and_scoped_filter_pills():
     for ln in pill_lines:  # never restyles other pills (Readiness, Chat, ...)
         parts = [p for p in ln.split("{")[0].split(",") if "stBaseButton" in p]
         assert all(".st-key-sp_phase " in p or ".st-key-sp_category " in p for p in parts), ln
+
+
+
+def test_stream_header_tabs_and_left_top_alignment():
+    """Follow-up restyle: tinted header tabs with a dot, text top- and left-aligned with one indent; data and total
+    rows left-aligned with the same indent, so each header sits above its values."""
+    css = theme.STREAM_CSS
+    th = css.split(".cut-sp th {{".replace("{{", "{"))[1].split("}")[0]
+    td = css.split(".cut-sp td {{".replace("{{", "{"))[1].split("}")[0]
+    assert "text-align: left" in th and "vertical-align: top" in th
+    assert f"padding: 0.4rem 0.3rem 0.4rem {theme.STREAM_INDENT}" in th
+    assert "border-radius: 6px 6px 0 0" in th and "font-weight: 700" in th
+    assert "text-align: left" in td and f"0.35rem 0.3rem 0.35rem {theme.STREAM_INDENT}" in td
+    assert "border-left: 3px solid" in th and "border-left: 3px solid transparent" in td  # same left edge
+    assert "align-items: flex-start" in css and "justify-content: flex-start" in css
+    assert "text-align: center" not in css  # nothing is centred any more
+    for key, (accent, tint, _, text) in theme.STREAM_COLS.items():
+        rule = f".cut-sp th.cut-sp-c-{key} {{ background: {tint}; color: {text}; border-bottom: 2px solid {accent}; }}"
+        assert rule in css
+        assert f".cut-sp th.cut-sp-c-{key} > span::before {{ background: {accent}; }}" in css  # the coloured dot
+    dot, tint, text = theme.STREAM_NEUTRAL  # Stream / Distribution: neutral tab
+    assert f"background: {tint}; color: {text}; border-bottom: 2px solid {dot};" in th
+    assert contrast(text, tint) >= AA

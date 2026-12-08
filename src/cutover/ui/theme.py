@@ -196,12 +196,16 @@ STREAM_COLS: dict[str, tuple[str, str, str, str]] = {
     "pending": (STREAMLIT_COLORS["orange"][0], STREAMLIT_COLORS["orange"][1], "#f8e2bd", "#7a4a00"),  # amber
     "due": (STREAMLIT_COLORS["blue"][0], STREAMLIT_COLORS["blue"][1], "#cfe3f2", STREAMLIT_COLORS["blue"][2]),
 }
-STREAM_WIDTHS = {"dist": "4.5rem", "reviewed": "6rem", "complete": "4.5rem", "not_started": "6rem",
-                 "on_hold": "4.5rem", "total": "4.5rem", "pending": "4.5rem", "due": "4.5rem"}
-STREAM_MIN_WIDTH = "46rem"  # below this the table scrolls sideways inside its card (nothing is cut)
+# wide enough for each bold header word + its dot + the indent (headers never spill into the next column)
+STREAM_WIDTHS = {"dist": "6.25rem", "reviewed": "6.25rem", "complete": "5.5rem", "not_started": "6.75rem",
+                 "on_hold": "5.25rem", "total": "4.5rem", "pending": "5.25rem", "due": "5.5rem"}
+STREAM_MIN_WIDTH = "52rem"  # below this the table scrolls sideways inside its card (nothing is cut)
+STREAM_NEUTRAL = ("#6b7280", SECONDARY_BACKGROUND, TEXT)  # Stream / Distribution header tabs: dot, tint, text
+STREAM_INDENT = "0.5rem"  # one left indent for header text, pills and numbers: values sit under their header
 FILTER_PILL_KEYS = ("sp_phase", "sp_category")  # only the Phase / Category pills of Progress by stream
 _col_rules = "\n".join(
-    f".cut-sp th.cut-sp-c-{k} {{ color: {text}; border-bottom: 2px solid {accent}; }}\n"
+    f".cut-sp th.cut-sp-c-{k} {{ background: {tint}; color: {text}; border-bottom: 2px solid {accent}; }}\n"
+    f".cut-sp th.cut-sp-c-{k} > span::before {{ background: {accent}; }}\n"
     f".cut-sp td.cut-sp-c-{k} .cut-sp-badge {{ background: {tint}; color: {text}; }}\n"
     f".cut-sp tr.cut-sp-total td.cut-sp-c-{k} .cut-sp-badge {{ background: {strong}; }}"
     for k, (accent, tint, strong, text) in STREAM_COLS.items())
@@ -217,18 +221,23 @@ _pill_cycle = "\n".join(
 STREAM_CSS = f"""
 <style>
 .cut-sp-wrap {{ overflow-x: auto; }}
-.cut-sp {{ width: 100%; min-width: {STREAM_MIN_WIDTH}; table-layout: fixed; border-collapse: collapse;
-  font-variant-numeric: tabular-nums; font-size: 0.875rem; }}
-.cut-sp th {{ text-align: center; vertical-align: bottom; font-weight: 600; font-size: 0.8125rem; color: {TEXT};
-  padding: 0.35rem 0.3rem; border-bottom: 2px solid {BORDER}; white-space: normal; overflow-wrap: normal; }}
-.cut-sp th > span {{ display: flex; align-items: flex-end; justify-content: center; min-height: 2.5em;
+.cut-sp {{ width: 100%; min-width: {STREAM_MIN_WIDTH}; table-layout: fixed; border-collapse: separate;
+  border-spacing: 0; font-variant-numeric: tabular-nums; font-size: 0.875rem; }}
+/* header cells: soft tinted tabs (rounded top), bold dark text, a coloured dot, the 2px underline; text top- and
+   left-aligned with one indent, so one- and two-line headers start on the same line above their values */
+.cut-sp th {{ text-align: left; vertical-align: top; font-weight: 700; font-size: 0.8125rem;
+  padding: 0.4rem 0.3rem 0.4rem {STREAM_INDENT}; border-left: 3px solid {BACKGROUND}; border-radius: 6px 6px 0 0;
+  background: {STREAM_NEUTRAL[1]}; color: {STREAM_NEUTRAL[2]}; border-bottom: 2px solid {STREAM_NEUTRAL[0]};
+  white-space: normal; overflow-wrap: break-word; }}
+.cut-sp th > span {{ display: flex; align-items: flex-start; justify-content: flex-start; min-height: 2.5em;
   line-height: 1.25; }}
-.cut-sp td {{ text-align: center; vertical-align: middle; padding: 0.35rem 0.3rem; border-bottom: 1px solid {GRID};
-  color: {TEXT}; white-space: nowrap; }}
-.cut-sp th.cut-sp-c-stream, .cut-sp td.cut-sp-c-stream {{ text-align: left; white-space: normal;
-  overflow-wrap: anywhere; }}
-.cut-sp th.cut-sp-c-stream > span {{ justify-content: flex-start; }}
-.cut-sp td.cut-sp-c-dist {{ padding-left: 0.5rem; padding-right: 0.5rem; }}
+.cut-sp th > span::before {{ content: ""; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%;
+  margin: 0.3em 0.35rem 0 0; background: {STREAM_NEUTRAL[0]}; }}
+/* data and total rows: left-aligned under the header, same indent and the same 3px left border */
+.cut-sp td {{ text-align: left; vertical-align: middle; padding: 0.35rem 0.3rem 0.35rem {STREAM_INDENT};
+  border-left: 3px solid transparent; border-bottom: 1px solid {GRID}; color: {TEXT}; white-space: nowrap; }}
+.cut-sp td.cut-sp-c-stream {{ white-space: normal; overflow-wrap: anywhere; }}
+.cut-sp td.cut-sp-c-dist {{ padding-right: {STREAM_INDENT}; }}
 {_width_rules}
 .cut-sp-badge {{ display: inline-block; min-width: 1.9rem; padding: 0.1rem 0.55rem; border-radius: 999px;
   font-weight: 600; line-height: 1.4; }}

@@ -201,7 +201,7 @@ def test_table_html_escapes_plan_text_and_has_every_column(base):
     html = ui_sp.table_html(sp.build(rows, NOW, 120), sp.TASK_EXECUTION)
     assert "<script>" not in html and "&lt;script&gt;" in html and "R&amp;D" in html
     for h, _ in ui_sp.headers(120):
-        assert f"><span>{h}</span></th>" in html.replace("&#x27;", "'"), h  # restyle: header text in a span
+        assert f"><span>{ui_sp.header_text(h)}</span></th>" in html.replace("&#x27;", "'"), h  # display text
     assert 'class="cut-sp-total"' in html and ">Total</td>" in html
     review = ui_sp.table_html(sp.build(rows, NOW, 120), sp.REVIEW_STATUS)
     assert "Reviewed: 1 of 1" in review and "Not reviewed: 1 of 1" in review and "On Hold:" not in review
@@ -343,6 +343,30 @@ def test_headers_have_the_expected_labels_and_column_classes(base):
                 ("pending", "Pending"), ("due", "Due next 2 h")]
     assert [k for k, _ in expected] == list(ui_sp.COLUMNS)
     for key, label in expected:
-        assert f'<th class="cut-sp-c-{key}" title=' in html and f"<span>{label}</span></th>" in html, key
+        assert f'<th class="cut-sp-c-{key}" title=' in html, key
+        assert f"<span>{ui_sp.header_text(label)}</span></th>" in html, key
     assert html.count("<col ") == len(ui_sp.COLUMNS)  # fixed widths per column
     assert '<tr class="cut-sp-total">' in html
+
+
+
+# --- header tabs: labels unchanged, non-breaking spaces only where they help --------------------------------
+
+
+def test_header_labels_are_unchanged():
+    assert [h for h, _ in ui_sp.headers(120)] == [
+        "Stream", "Distribution", "Reviewed", "Complete", "Not started / In progress", "On Hold", "Total",
+        "Pending", "Due next 2 h"]
+    for h, _ in ui_sp.headers(120):  # the display text is the label with some spaces made non-breaking
+        assert ui_sp.header_text(h).replace(ui_sp.NBSP, " ") == h
+
+
+def test_non_breaking_spaces_wrap_headers_where_they_read_well(base):
+    nb = ui_sp.NBSP
+    assert ui_sp.header_text("Due next 2 h") == f"Due{nb}next 2{nb}h"  # wraps only as "Due next" / "2 h"
+    assert ui_sp.header_text("Due next 90 min") == f"Due{nb}next 90{nb}min"
+    assert ui_sp.header_text("On Hold") == f"On{nb}Hold"  # never splits
+    assert ui_sp.header_text("Not started / In progress") == f"Not{nb}started{nb}/ In{nb}progress"  # after "/"
+    assert ui_sp.header_text("Stream") == "Stream"
+    html = ui_sp.table_html(sp.build([mk(base, "X")], NOW, 120), sp.TASK_EXECUTION)
+    assert f"<span>Due{nb}next 2{nb}h</span>" in html and f"<span>On{nb}Hold</span>" in html
