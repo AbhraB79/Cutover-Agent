@@ -139,8 +139,8 @@ def test_tile_css_loads_nothing_and_runs_nothing():
 
 
 def test_page_css_is_injected_once_by_the_router():
-    """Phase 16: PAGE_CSS = tile rows + Dashboard header (+ Phase 18 stream table), one injection for every page."""
-    assert theme.PAGE_CSS == theme.TILE_CSS + theme.HEADER_CSS + theme.STREAM_CSS
+    """Phase 16: PAGE_CSS = tile rows + Dashboard header (+ Phase 18 stream table, Phase 19 tree), one injection."""
+    assert theme.PAGE_CSS == theme.TILE_CSS + theme.HEADER_CSS + theme.STREAM_CSS + theme.TREE_CSS
     app = (CONFIG.parents[1] / "src" / "cutover" / "ui" / "app.py").read_text()
     assert app.count("st.html(PAGE_CSS)") == 1 and "st.html(TILE_CSS)" not in app
     ui_dir = CONFIG.parents[1] / "src" / "cutover" / "ui"
@@ -206,7 +206,7 @@ def test_stream_css_badges_widths_and_scoped_filter_pills():
     assert pill_lines and "stBaseButton-pillsActive" in css
     for ln in pill_lines:  # never restyles other pills (Readiness, Chat, ...)
         parts = [p for p in ln.split("{")[0].split(",") if "stBaseButton" in p]
-        assert all(".st-key-sp_phase " in p or ".st-key-sp_category " in p for p in parts), ln
+        assert all(".st-key-dash_phase " in p or ".st-key-sp_category " in p for p in parts), ln  # Phase 19 keys
 
 
 

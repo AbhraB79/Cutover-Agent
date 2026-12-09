@@ -270,7 +270,7 @@ def test_export_writes_one_audit_event_without_cell_contents(ui, crafted):  # no
 def test_section_visible_for_cutover_manager_and_leadership_only(ui, role, who, sees):  # noqa: ANN001
     at = _page("dashboard.py", role, **who)
     assert ("Progress by stream" in _titles(at)) is sees
-    tables = [e.proto.body for e in at.get("html") if "cut-sp" in e.proto.body and "<table" in e.proto.body]
+    tables = [e.proto.body for e in at.get("html") if '<table class="cut-sp">' in e.proto.body]
     assert bool(tables) is sees
     if sees:
         assert [e.proto.expanded for e in at.expander if e.label.startswith("**Progress by stream**")] == [True]
@@ -292,7 +292,7 @@ def test_old_chart_is_gone_and_its_shared_helpers_remain(ui):  # noqa: ANN001
 
 
 def _stream_table(at) -> str:  # noqa: ANN001
-    [body] = [e.proto.body for e in at.get("html") if "<table" in e.proto.body and "cut-sp" in e.proto.body]
+    [body] = [e.proto.body for e in at.get("html") if '<table class="cut-sp">' in e.proto.body]  # not the tree
     return body
 
 
@@ -300,13 +300,14 @@ def test_page_filters_change_the_table(ui):  # noqa: ANN001
     at = _page("dashboard.py", "Leadership")
     full = _stream_table(at)
     assert ">Finance</td>" in full and ">HR</td>" in full and ">Basis</td>" in full
-    at.button_group(key="sp_phase").set_value("Tech Cutover").run()  # task A only (Basis)
+    # Phase 19: Phase and Distribution come from the shared filter bar (ui/dash_filters.py)
+    at.button_group(key="dash_phase").set_value("Tech Cutover").run()  # task A only (Basis)
     assert not at.exception
     phase = _stream_table(at)
     assert ">Basis</td>" in phase and ">Finance</td>" not in phase
-    at.button_group(key="sp_dist").set_value(sp.REVIEW_STATUS).run()
+    at.button_group(key="dash_dist").set_value(sp.REVIEW_STATUS).run()
     assert "Not reviewed: 1 of 1" in _stream_table(at)
-    at.button_group(key="sp_phase").set_value("All").run()
+    at.button_group(key="dash_phase").set_value("All phases").run()
     at.toggle(key="sp_pending").set_value(True).run()
     assert not at.exception and ">Finance</td>" in _stream_table(at)  # nothing is Completed in the fixture
 

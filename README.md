@@ -292,6 +292,22 @@ All settings are environment variables, validated at start-up (`src/cutover/conf
 `.env.example` lists every one with its safe default. Secrets live only in `.env` / the
 environment, are masked on the Status page and redacted in logs.
 
+## Dashboard: Cutover readiness by category and stream (Phase 19)
+
+Cutover Manager and Leadership only (checked in code), directly before "Progress by stream", **open by default**
+(the second documented exception to collapsed sections). Read-only; counts from
+`engine/stream_progress.category_tree()`, i.e. the same mapping as Progress by stream.
+
+- **A three-level tree:** the plan's Category ("(No category)" for blank) → Stream ("(No stream)") → the
+  tasks (Task ID, name, assignee, Readiness status label, Reviewed, planned end or "no planned end"; natural
+  task-ID order). Category, stream and total rows show the counts and the distribution bar.
+- **Shared filter bar** (top of this section, once): Phase pills (All phases, the plan's phases, "(none)" for
+  a blank phase) and Distribution "Task execution status" / "Review status". Progress by stream uses the same
+  selection, so the two sections always agree; it keeps its own Category pills, Pending only and Export.
+- **Expand all / Collapse all.** Initially the categories are shown and their streams and tasks are
+  collapsed. Rows are native `<details>` elements, not Streamlit expanders (no expander inside an expander).
+- No export for this section.
+
 ## Dashboard: Progress by stream (Phase 18)
 
 Cutover Manager and Leadership only (checked in code), under the Dashboard header, **open by

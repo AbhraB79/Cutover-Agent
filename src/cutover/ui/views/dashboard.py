@@ -39,6 +39,7 @@ from cutover.engine.queries import (
 from cutover.ui import charts
 from cutover.ui.common import get_engine, get_readonly_engine, md_escape
 from cutover.ui.dashboard_header import build_header, render_header
+from cutover.ui.category_tree import render_category_tree
 from cutover.ui.stream_progress import render_stream_progress
 from cutover.ui.ladder_panel import render_ladder
 from cutover.ui.ladder_view import overdue_options
@@ -154,7 +155,9 @@ def render() -> None:
     # bar start for plans without a cutover start: the earliest planned start in the viewer's rows
     starts = [r.planned_start for r in rows if r.planned_start and not r.auto_summary]
     render_header(build_header(k, forecast_kpis(rows), snap.forecast, tz, start=min(starts) if starts else None))
-    # Phase 18: Progress by stream (Cutover Manager and Leadership only; open by default for the demo)
+    # Phase 19: readiness by category and stream, with THE shared filter bar (Cutover Manager and Leadership only)
+    render_category_tree(principal, rows, now, settings.due_soon_minutes, tz)
+    # Phase 18: Progress by stream (same roles; reads the shared Phase / Distribution selection)
     render_stream_progress(principal, rows, now, settings.due_soon_minutes, engine=engine, clock=clock)
 
     # --- details: one collapsed section each ------------------------------------------------------

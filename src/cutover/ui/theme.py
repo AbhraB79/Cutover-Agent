@@ -202,7 +202,8 @@ STREAM_WIDTHS = {"dist": "6.25rem", "reviewed": "6.25rem", "complete": "5.5rem",
 STREAM_MIN_WIDTH = "52rem"  # below this the table scrolls sideways inside its card (nothing is cut)
 STREAM_NEUTRAL = ("#6b7280", SECONDARY_BACKGROUND, TEXT)  # Stream / Distribution header tabs: dot, tint, text
 STREAM_INDENT = "0.5rem"  # one left indent for header text, pills and numbers: values sit under their header
-FILTER_PILL_KEYS = ("sp_phase", "sp_category")  # only the Phase / Category pills of Progress by stream
+# only the shared Phase pills (Phase 19, ui/dash_filters.py) and the Category pills of Progress by stream
+FILTER_PILL_KEYS = ("dash_phase", "sp_category")
 _col_rules = "\n".join(
     f".cut-sp th.cut-sp-c-{k} {{ background: {tint}; color: {text}; border-bottom: 2px solid {accent}; }}\n"
     f".cut-sp th.cut-sp-c-{k} > span::before {{ background: {accent}; }}\n"
@@ -259,4 +260,69 @@ STREAM_CSS = f"""
 </style>
 """
 
-PAGE_CSS = TILE_CSS + HEADER_CSS + STREAM_CSS  # injected ONCE by ui/app.py
+# --- Dashboard "Cutover readiness by category and stream" (Phase 19, ui/category_tree.py) ---------------------
+# Native <details>/<summary> rows on a CSS grid with fixed columns, so Category, Stream and Total rows line up;
+# the same header tabs, badges, tints and zero dash as the Progress by stream table.
+TREE_EXEC_COLS = "minmax(10rem, 1fr) 6.25rem 5.5rem 6.75rem 5.25rem 4.5rem 5.25rem 5.5rem"
+TREE_REVIEW_COLS = "minmax(10rem, 1fr) 6.25rem 6.25rem 6.75rem 4.5rem 6.25rem"
+TREE_MIN_WIDTH = {"exec": "54rem", "review": "42rem"}  # below this the tree scrolls sideways (nothing is cut)
+TREE_TASK_INDENT = "3.25rem"
+_tree_cols = "\n".join(
+    f".cut-tree .cut-th-{k} {{ background: {tint}; color: {text}; border-bottom: 2px solid {accent}; }}\n"
+    f".cut-tree .cut-th-{k} > span::before {{ background: {accent}; }}\n"
+    f".cut-tree .cut-tc-{k} .cut-sp-badge {{ background: {tint}; color: {text}; }}\n"
+    f".cut-tree .cut-tree-total .cut-tc-{k} .cut-sp-badge {{ background: {strong}; }}"
+    for k, (accent, tint, strong, text) in STREAM_COLS.items())
+TREE_CSS = f"""
+<style>
+.cut-tree-wrap {{ overflow-x: auto; }}
+.cut-tree {{ font-variant-numeric: tabular-nums; font-size: 0.875rem; color: {TEXT}; }}
+.cut-tree-exec {{ min-width: {TREE_MIN_WIDTH["exec"]}; }}
+.cut-tree-review {{ min-width: {TREE_MIN_WIDTH["review"]}; }}
+.cut-tree-exec .cut-tree-row {{ display: grid; grid-template-columns: {TREE_EXEC_COLS}; align-items: center; }}
+.cut-tree-review .cut-tree-row {{ display: grid; grid-template-columns: {TREE_REVIEW_COLS}; align-items: center; }}
+.cut-tree-row > span {{ text-align: left; padding: 0.35rem 0.3rem 0.35rem {STREAM_INDENT};
+  border-left: 3px solid transparent; white-space: nowrap; }}
+.cut-tree-row > span.cut-tree-label {{ white-space: normal; overflow-wrap: anywhere; }}
+/* header: the same soft tabs as the Progress by stream table, top- and left-aligned, a coloured dot */
+.cut-tree-head {{ align-items: stretch !important; }}
+.cut-tree-head > span.cut-tree-h {{ align-self: stretch; font-weight: 700; font-size: 0.8125rem; white-space: normal;
+  border-left: 3px solid {BACKGROUND}; border-radius: 6px 6px 0 0; padding: 0.4rem 0.3rem 0.4rem {STREAM_INDENT};
+  overflow-wrap: break-word; }}
+.cut-tree-h > span {{ display: flex; align-items: flex-start; justify-content: flex-start; min-height: 2.5em;
+  line-height: 1.25; }}
+.cut-tree-h > span::before {{ content: ""; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%;
+  margin: 0.3em 0.35rem 0 0; }}
+.cut-tree .cut-th-neutral {{ background: {STREAM_NEUTRAL[1]}; color: {STREAM_NEUTRAL[2]};
+  border-bottom: 2px solid {STREAM_NEUTRAL[0]}; }}
+.cut-tree .cut-th-neutral > span::before {{ background: {STREAM_NEUTRAL[0]}; }}
+/* rows: native details/summary (no Streamlit expander); a chevron shows open / closed in words' place */
+.cut-tree summary {{ list-style: none; cursor: pointer; }}
+.cut-tree summary::-webkit-details-marker {{ display: none; }}
+.cut-tree summary:hover {{ background: {SECONDARY_BACKGROUND}; }}
+.cut-tree-l1 {{ font-weight: 600; border-bottom: 1px solid {BORDER}; }}
+.cut-tree-l2 {{ border-bottom: 1px solid {GRID}; }}
+.cut-tree-l2 .cut-tree-label {{ padding-left: calc({STREAM_INDENT} + 1.25rem) !important; }}
+.cut-tree-name::before {{ content: "\\25B8"; display: inline-block; width: 1rem; color: {TEXT_SECONDARY}; }}
+details[open] > summary .cut-tree-label > .cut-tree-name::before {{ content: "\\25BE"; }}
+.cut-tree-dist .cut-sp-bar {{ margin-right: 0.25rem; }}
+/* level 3: the stream's tasks */
+.cut-tree-tasks {{ margin: 0.25rem 0 0.5rem {TREE_TASK_INDENT}; width: calc(100% - {TREE_TASK_INDENT});
+  table-layout: fixed; border-collapse: collapse; font-size: 0.8125rem; }}
+.cut-tree-tasks th {{ text-align: left; font-weight: 600; color: {TEXT_SECONDARY}; padding: 0.25rem 0.4rem;
+  border-bottom: 1px solid {BORDER}; }}
+.cut-tree-tasks td {{ text-align: left; padding: 0.25rem 0.4rem; border-bottom: 1px solid {GRID}; vertical-align: top;
+  white-space: normal; overflow-wrap: anywhere; }}
+.cut-tree-tasks th:nth-child(1) {{ width: 8rem; }}
+.cut-tree-tasks th:nth-child(3) {{ width: 11rem; }}
+.cut-tree-tasks th:nth-child(4) {{ width: 9.5rem; }}
+.cut-tree-tasks th:nth-child(5) {{ width: 5rem; }}
+.cut-tree-tasks th:nth-child(6) {{ width: 8.5rem; }}
+.cut-tree-tasks td.cut-tree-end {{ white-space: nowrap; }}
+.cut-tree-total {{ font-weight: 700; background: {SECONDARY_BACKGROUND}; border-top: 2px solid {BORDER}; }}
+.cut-tree-total .cut-tree-label {{ padding-left: calc({STREAM_INDENT} + 1rem) !important; }}
+{_tree_cols}
+</style>
+"""
+
+PAGE_CSS = TILE_CSS + HEADER_CSS + STREAM_CSS + TREE_CSS  # injected ONCE by ui/app.py

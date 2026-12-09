@@ -106,10 +106,16 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   never guessed) + ui/stream_progress.py (HTML table: plan text html-escaped; CSS in theme.STREAM_CSS).
   Cutover Manager + Leadership only (checked in code; export_csv / record_export check again). CSV cells
   starting = + - @ tab CR get an apostrophe; each export = one dashboard_export audit event (no cell text).
-  This section is the ONE documented exception to collapsed-by-default: section(..., expanded=True).
+  This section and the Phase 19 tree are the TWO documented exceptions to collapsed-by-default:
+  section(..., expanded=True).
   Its table style: numbers in soft pill badges per column colour (theme.STREAM_COLS, AA-tested), zero = muted
   en dash (aria-label 0), Reviewed = ONE pill "count · %"; fixed widths, two-line headers, sideways scroll when
   narrow (never cut). The pill CSS is scoped to the sp_phase / sp_category keys only.
+- Dashboard "Cutover readiness by category and stream" (Phase 19): engine/stream_progress.category_tree() (build()
+  per Category; no new mapping) + ui/category_tree.py. The Category -> Stream -> Task tree is ONE st.html block of
+  native <details>/<summary> (never Streamlit expanders inside the section); `open` set from session_state
+  (Expand all / Collapse all; initial: collapsed). ui/dash_filters.py = THE shared Phase / Distribution bar
+  (keys dash_phase / dash_dist), rendered once in this section and read by Progress by stream. CM + Leadership only.
 - Simulated Inbox, Simulated Teams and Test lab are Cutover Manager only (nav.pages_for AND
   viewer.require_role on each page); the delete / reset actions keep their own engine checks.
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
@@ -136,6 +142,8 @@ src/cutover/
                      #   Audit log: CM/Leadership only, Test lab: Cutover Manager only)
                      #   theme: .streamlit/config.toml (copied into the image)
   ui/stream_progress.py # Dashboard "Progress by stream" (Phase 18): filters, HTML table, CSV export button
+  ui/category_tree.py # Dashboard "Cutover readiness by category and stream" (Phase 19): details/summary tree
+  ui/dash_filters.py # Phase 19: THE shared Phase / Distribution filter bar (session_state dash_phase / dash_dist)
   ui/chat_progress.py # Chat (Phase 17): fixed step labels + StatusLines, reveal()/reveal_chunks() of verified text
   ui/views/test_lab.py # Test lab: Reset test, Reload plan data, Cutover start time; only ENQUEUES
   ui/task_groups.py  # shared per-task grouping (natural_key: TS-LEG-002 < TS-LEG-010), Inbox + Teams
@@ -189,7 +197,8 @@ src/cutover/
     chat.py          # chatbot: ONE loop for all roles, whole history; tools_for(role) is THE tool gate;
                      #   on_step(key): code step keys (STEP_START, KNOWN_TOOLS names, STEP_OTHER, STEP_VERIFY);
                      #   charts/tables only by result_id (values copied by code); workstream = Stream column
-    stream_progress.py # Phase 18: Progress by stream (pure build / options), export_csv, record_export (audit)
+    stream_progress.py # Phase 18: Progress by stream (pure build / options), export_csv, record_export (audit);
+                     #   Phase 19: category_tree() (Category -> Stream -> Task), BLANK_PHASE, matches()
     leader_brief.py  # Phase 12: the overdue+schedule brief FACTS for the chat tool cutover_brief (pure)
     chat_guard.py    # precision guard: numbers/IDs/names/emails in a chat answer must come from this
                      #   question's tool results; 1 correction round, else "could not verify" (never shown)

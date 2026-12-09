@@ -136,9 +136,20 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
 - **Pause** holds Teams replies like email replies.
 - **Real Microsoft Teams is not connected:** replies only arrive through the mock chat.
 
+### Cutover readiness by category and stream (Phase 19)
+
+- **Where:** Dashboard, the first section under the header (open by default). Cutover Manager and Leadership only.
+- **Filter bar at its top** (Phase, Distribution) applies to this section AND to "Progress by stream" below.
+- **Expand all / Collapse all** open or close every category and stream. A single row also opens with a click;
+  when the Dashboard refreshes (every 30 s) with changed numbers, the tree is redrawn with the Expand all /
+  Collapse all state.
+- **"(No category)" / "(No stream)" / "(none)"**: the plan cell is blank. Category is the plan's column
+  (information only), not the Readiness categories.
+
 ### Progress by stream (Phase 18)
 
-- **Where:** Dashboard → "Progress by stream" (open by default). Cutover Manager and Leadership only.
+- **Where:** Dashboard → "Progress by stream" (open by default). Cutover Manager and Leadership only. Phase and
+  Distribution come from the filter bar of the section above (Phase 19).
 - **Read-only.** The counts use the same readiness categories as the Readiness page; "Not started / In
   progress" includes tasks whose status is In Progress. Reviewed and Category are the plan's
   information-only columns.

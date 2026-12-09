@@ -49,7 +49,8 @@ def _titles(at: AppTest) -> list[str]:
     return [e.label.split("**")[1] for e in at.expander if e.label.startswith("**")]
 
 
-OPEN_BY_DEFAULT = {"Progress by stream"}  # Phase 18: the one documented exception (client demo, CLAUDE.md)
+# the documented exceptions (client demo, CLAUDE.md): Phase 18 and Phase 19
+OPEN_BY_DEFAULT = {"Progress by stream", "Cutover readiness by category and stream"}
 
 
 def _all_collapsed(at: AppTest) -> None:
@@ -68,10 +69,14 @@ def test_dashboard_tiles_and_headline_visible_details_collapsed(ui):
     at = _page("dashboard.py", "Leadership")
     _all_collapsed(at)
     # Phase 18: "Progress by stream" (open, under the header) replaced "Progress by phase and stream"
-    assert _titles(at) == ["Progress by stream", "Critical path", "Cannot forecast", "Forecast method and assumptions",
+    # Phase 19: "Cutover readiness by category and stream" (open) comes first, then "Progress by stream" (open)
+    assert _titles(at) == ["Cutover readiness by category and stream", "Progress by stream", "Critical path",
+                           "Cannot forecast", "Forecast method and assumptions",
                            "Completed tasks over time", "Overdue", "Blocked",
                            "Follow-up ladder", "Escalation contact warnings", "Dashboard email (FR-13)"]
     assert [e.proto.expanded for e in at.expander if e.label.startswith("**Progress by stream**")] == [True]
+    assert [e.proto.expanded for e in at.expander
+            if e.label.startswith("**Cutover readiness by category and stream**")] == [True]
     # Phase 14: one Blocked section (Blocked + On Hold - Manager + quarantined), no separate On hold
     # Phase 16: the header (progress ring, six-category legend, attention cards, forecast card with the
     # slip badge folded in) is visible, outside every section

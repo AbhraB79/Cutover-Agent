@@ -23,6 +23,7 @@ from cutover.engine import stream_progress as sp
 from cutover.engine.access import Principal
 from cutover.engine.queries import TaskRow
 from cutover.ui import theme
+from cutover.ui.dash_filters import selection
 from cutover.ui.guard import actor
 from cutover.ui.layout import section
 
@@ -31,9 +32,10 @@ DESCRIPTION = "Task execution and review status per stream, with the tasks due s
 CATEGORY_HELP = ("The plan's Category column (free text, information only). Not the readiness categories of the "
                  "Readiness page.")
 PENDING_HELP = "Count only tasks that are not Completed, and hide streams with no pending task."
-DIST_HELP = ("Task execution: Complete / Not started / In progress / On Hold. Review status: the plan's Reviewed "
-             "column (information only).")
+DIST_HELP = ("Task execution status: Complete / Not started / In progress / On Hold. Review status: the plan's "
+             "Reviewed column (information only).")
 KEY = "sp"  # widget key prefix
+SHARED_NOTE = "Phase and Distribution: the filter bar of \"Cutover readiness by category and stream\" above."
 
 
 def _e(value: object) -> str:
@@ -171,14 +173,14 @@ def render_stream_progress(principal: Principal, rows: list[TaskRow], now: datet
     if principal.role not in sp.ROLES:
         return
     with section(TITLE, DESCRIPTION, key="sec_dash_streams", icon=":material/view_list:", expanded=True):
-        phases, cats = sp.options(rows)
+        # Phase 19: Phase and Distribution come from the shared filter bar (ui/dash_filters.py), rendered once
+        # in "Cutover readiness by category and stream" above, so both sections always agree
+        phase, mode = selection()
+        _, cats = sp.options(rows)
         with st.container(horizontal=True, wrap=True, gap="medium", key="sp_filters"):
-            phase = _pick("Phase", phases, f"{KEY}_phase", "The plan's Cutover Phase column.")
             category = _pick("Category", cats, f"{KEY}_category", CATEGORY_HELP)
-        with st.container(horizontal=True, wrap=True, gap="medium", key="sp_toggles"):
             pending_only = st.toggle("Pending only", key=f"{KEY}_pending", help=PENDING_HELP)
-            mode = st.segmented_control("Distribution", list(sp.DISTRIBUTIONS), default=sp.TASK_EXECUTION,
-                                        key=f"{KEY}_dist", help=DIST_HELP) or sp.TASK_EXECUTION
+        st.caption(SHARED_NOTE)
         table = sp.build(rows, now, window_min, sp.Filters(phase, category, pending_only))
         if not table.rows:
             st.caption("No task matches these filters.")
