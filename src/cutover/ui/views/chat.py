@@ -27,6 +27,7 @@ from cutover.config import get_settings
 from cutover.engine.access import Role
 from cutover.engine.chat import answer_question, record_chat_audit
 from cutover.ui import charts, chat_progress
+from cutover.ui.chat_table import column_widths
 from cutover.ui.common import get_engine, get_readonly_engine, md_escape
 from cutover.ui.viewer import viewer_sidebar
 
@@ -87,8 +88,13 @@ def _answer(item: dict, idx: int, last: bool, *, animate: bool = False) -> None:
                         config={"displayModeBar": False})
         st.dataframe(pd.DataFrame(charts.chat_chart_table(c)), hide_index=True, width="stretch")
     for t in item.get("tables", []):  # a dataframe, not markdown: task names are untrusted plan text
-        st.dataframe(pd.DataFrame(t["rows"], columns=t["columns"]), hide_index=True, width="stretch")
-        if t.get("total") is not None and t["total"] > len(t["rows"]):
+        widths = column_widths(t["columns"], t["rows"])  # every value in full; wider tables scroll sideways
+        config = {c: st.column_config.Column(c, width=w) for c, w in widths.items()}
+        st.dataframe(pd.DataFrame(t["rows"], columns=t["columns"]), hide_index=True, width="stretch",
+                     column_config=config)
+        if t.get("footer"):  # built by code (engine.chat.list_footer): every table has one
+            st.caption(t["footer"])
+        elif t.get("total") is not None and t["total"] > len(t["rows"]):  # answers from before this fix
             st.caption(f"Showing {len(t['rows'])} of {t['total']}. Ask for more to see the rest.")
     if last and item.get("offers_choice"):
         c1, c2, _ = st.columns([1, 1, 6])
@@ -118,11 +124,13 @@ def _ask(question: str) -> None:
         result = answer_question(question, principal, ro_engine=get_readonly_engine(),
                                  llm=llm_mod.make_chat_llm(settings), settings=settings, clock=clock,
                                  history=[(h["q"], h["a"]) for h in history],
+                                 list_cursor=history[-1].get("cursor") if history else None,
                                  on_step=chat_progress.StatusLines(show))
         slot.empty()  # status lines go when the answer appears
         record_chat_audit(engine, principal, result, clock, actor=ACTOR)
         item = {"q": question, "a": result.answer, "task_ids": result.task_ids, "notes": result.notes,
-                "charts": result.charts, "tables": result.tables, "offers_choice": result.offers_choice}
+                "charts": result.charts, "tables": result.tables, "offers_choice": result.offers_choice,
+                "cursor": result.list_cursor}  # the last task list's position, for "next 10" next time
         history.append(item)
         verified = result.verification in ("passed", "corrected") and result.error is None
         _answer(item, len(history) - 1, last=True, animate=verified)

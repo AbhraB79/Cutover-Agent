@@ -61,6 +61,9 @@ log = logging.getLogger("cutover.chat")
 MAX_ROUNDS = 8  # model calls per question (+1 correction round, see VERIFY_RETRIES)
 VERIFY_RETRIES = 1
 MAX_LIST = 50
+PAGE_SIZE = 10  # default rows per list page (the table the viewer sees)
+_PAGE = {"offset": {"type": "integer", "description": "0 for the first page."},
+         "limit": {"type": "integer", "description": f"Rows per page, 1 to {MAX_LIST} (default {PAGE_SIZE})."}}
 MAX_TEXT = 300
 HISTORY_TURNS = 100  # the whole conversation (a hard cap only against runaway sessions)
 UNVERIFIED = ("I could not verify that answer against the cutover data, so I am not showing it. Please ask "
@@ -90,17 +93,27 @@ TOOLS: list[dict] = [
                       "whether the agent is paused. Call this first if unsure.", {}),
     _tool("ready_for_execution", "Tasks the viewer can see in the category Ready - Notified: emailed and not yet "
                                  "done (status Ready - Notified or In Progress), plus tasks the agent emails on its "
-                                 "next tick.", {}),
+                                 "next tick. Paged (offset/limit); the application shows the page as a table.",
+          dict(_PAGE)),
     _tool("list_tasks", "List tasks the viewer can see, filtered by category and optionally phase/stream. "
           + CATEGORY_HELP,
           {"status_group": {"type": "string", "enum": list(STATUS_GROUPS)},
            "phase": {"type": ["string", "null"], "description": "Exact phase name, or null for all."},
            "stream": {"type": ["string", "null"], "description": "Exact stream name, or null for all."},
-           "limit": {"type": "integer", "description": f"Max rows, 1 to {MAX_LIST}."}}),
+           **_PAGE}),
     _tool("get_task", "Details of one task: status, times, assignees, open predecessors, latest comment and "
                       "follow-up (reminder/escalation) state.", {"task_id": _TASK_ID}),
-    _tool("overdue_tasks", "Tasks past their planned end and not completed, with minutes late and the next "
-                           "automatic follow-up step.", {"critical_only": {"type": "boolean"}}),
+    _tool("overdue_tasks", "Tasks past their planned end and not completed, most late first, with minutes late and "
+                           "the next automatic follow-up step. Paged (offset/limit); total_overdue is the full "
+                           "count; the application shows the page as a table.",
+          {"critical_only": {"type": "boolean"}, **_PAGE}),
+    _tool("page_list", "Page through the LAST task list of this chat (from overdue_tasks, find_tasks, list_tasks or "
+                       "ready_for_execution, in this or an earlier answer). direction: next (the next page; 'next "
+                       "10', 'more'), previous, rest (all remaining rows, at most 50), all (from the start, at most "
+                       "50). count: rows for next / previous, or null for the same page size as before. The "
+                       "application keeps the position and shows the page as a table.",
+          {"direction": {"type": "string", "enum": ["next", "previous", "rest", "all"]},
+           "count": {"type": ["integer", "null"], "description": f"1 to {MAX_LIST}, or null."}}),
     _tool("progress_summary", "Counts per category (Ready - Notified, Waiting, Blocked, Unassigned ready, Held by "
                               "pause, Completed; they add up to the total) and " + PROGRESS_LABEL + " (share of tasks "
                               "Completed), grouped by phase or "
@@ -140,7 +153,7 @@ ANALYSIS_TOOLS: list[dict] = [
     _tool("find_tasks", "List tasks with filters and paging (offset/limit). Filters are exact names (case-insensitive) "
                         "or null. 'stream' is the workstream (Stream column); 'team' is the Team column; 'owner' is "
                         "Assigned To. status_group is the category (see list_tasks). Returns total_matching, "
-                        "has_more, next_offset and a result_id for show_table.",
+                        "has_more and next_offset; the application shows the page as a table.",
           {"status_group": {"type": "string", "enum": list(STATUS_GROUPS)},
            "stream": _NULL_STR, "team": _NULL_STR, "phase": _NULL_STR, "system": _NULL_STR, "owner": _NULL_STR,
            "overdue_only": {"type": "boolean"}, "critical_only": {"type": "boolean"},
@@ -155,7 +168,8 @@ ANALYSIS_TOOLS: list[dict] = [
           {"result_id": {"type": "string"}, "chart_type": {"type": "string", "enum": ["bar", "pie", "line"]},
            "value": {"type": "string", "enum": [*GROUP_VALUES, "cumulative"]}}),
     _tool("show_table", "Show a table in the chat, built by the application from a STORED tool result (result_id "
-                        "of overdue_tasks, find_tasks or overdue_by). max_rows: how many rows (1 to 50).",
+                        "of overdue_by). Task lists are shown as a table automatically; for one, max_rows only "
+                        "shortens that table. max_rows: how many rows (1 to 50).",
           {"result_id": {"type": "string"}, "max_rows": {"type": "integer"}}),
 ]
 BRIEF_TOOL = _tool("cutover_brief", "The short status brief computed by code: number of overdue tasks, number of "
@@ -206,12 +220,38 @@ def _emit(on_step: Callable[[str], None] | None, key: str) -> None:
                                                                        "error": type(exc).__name__}})
 
 
-class _ListArgs(BaseModel):
+class _PageMixin(BaseModel):
+    offset: int = Field(0, ge=0)
+    limit: int = Field(PAGE_SIZE, ge=1, le=MAX_LIST)
+
+
+class _ReadyArgs(_PageMixin):
+    model_config = ConfigDict(extra="forbid")
+
+
+class _ListArgs(_PageMixin):
     model_config = ConfigDict(extra="forbid")
     status_group: str
     phase: str | None = None
     stream: str | None = None
-    limit: int = Field(20, ge=1, le=MAX_LIST)
+
+
+class _PageArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    direction: str
+    count: int | None = Field(None, ge=1, le=MAX_LIST)
+
+
+class _Cursor(BaseModel):
+    """Where the last task list of this chat stands (kept by the Chat page between questions)."""
+
+    model_config = ConfigDict(extra="forbid")
+    tool: str
+    args: dict
+    offset: int = Field(ge=0)
+    limit: int = Field(ge=1, le=MAX_LIST)
+    shown: int = Field(ge=0)
+    total: int = Field(ge=0)
 
 
 class _TaskArgs(BaseModel):
@@ -219,7 +259,7 @@ class _TaskArgs(BaseModel):
     task_id: str = Field(min_length=1, max_length=64)
 
 
-class _OverdueArgs(BaseModel):
+class _OverdueArgs(_PageMixin):
     model_config = ConfigDict(extra="forbid")
     critical_only: bool = False
 
@@ -241,7 +281,7 @@ class _ByArgs(BaseModel):
     dimension: str
 
 
-class _FindArgs(BaseModel):
+class _FindArgs(_PageMixin):
     model_config = ConfigDict(extra="forbid")
     status_group: str = "all"
     stream: str | None = None
@@ -252,8 +292,6 @@ class _FindArgs(BaseModel):
     overdue_only: bool = False
     critical_only: bool = False
     sort: str = "most_late"
-    offset: int = Field(0, ge=0)
-    limit: int = Field(20, ge=1, le=MAX_LIST)
 
 
 class _ChartArgs(BaseModel):
@@ -302,8 +340,13 @@ tools again. An answer with anything else is not shown to the viewer.
 - Answer exactly what was asked, in as much detail as is useful. Never repeat an earlier \
 answer unless the viewer asks for it again.
 - Times are in {tz}. "Now" means the simulated time returned by my_scope.
-- Plain text only (no markdown tables, no links, no images). For a chart or a table, call \
+- Plain text only (no markdown tables, no links, no images). For a chart or a grouped table, call \
 make_chart / show_table with a result_id: the application draws it from the tool result.
+- Task lists (overdue_tasks, find_tasks, list_tasks, ready_for_execution, page_list) are shown to the viewer \
+as a table with a footer by the application, automatically. Then write ONE short lead sentence only: no task \
+IDs, names or per-task details (they are in the table and would be removed from your text).
+- "next 10", "more", "the rest", "previous", "show all" about the last list: call page_list (the \
+application keeps the position), never compute an offset yourself.
 - Always finish by calling final_answer with the answer and the task IDs it mentions.
 {role_rules}"""
 
@@ -315,9 +358,9 @@ cutover_brief and answer with its suggested_brief word for word (at most three s
 "yes" to the offer) is answered as asked, with the tools, never with the brief again.
 """
 LEADERSHIP_FOLLOWUP = "It ends with \"Would you like the list?\": set offers_choice true. If the viewer says yes, " \
-                      "call overdue_tasks and show_table with its result_id."
-MANAGER_FOLLOWUP = "Then ALSO call overdue_tasks and show_table with its result_id and max_rows 10, so the " \
-                   "Cutover Manager sees the top 10 at once (no offer, offers_choice false)."
+                      "call overdue_tasks with limit 10 (the application shows the table)."
+MANAGER_FOLLOWUP = "Then ALSO call overdue_tasks with limit 10, so the Cutover Manager sees the top 10 at once as " \
+                   "a table (no offer, offers_choice false)."
 ANALYSIS_RULE = """- "Workstream" means the plan's Stream column (overdue_by dimension "workstream" or \
 "stream", find_tasks filter "stream"); "team" is the separate Team column.
 """
@@ -348,6 +391,52 @@ def _when(dt: datetime | None, settings: Settings) -> str | None:
     return dt.astimezone(settings.tz).strftime("%Y-%m-%d %H:%M") if dt else None
 
 
+# --- task lists: a table by code, every turn (fix-chat-paging-table) ----------------------------------------
+LIST_TOOLS = ("overdue_tasks", "find_tasks", "list_tasks", "ready_for_execution")
+TABLE_COLUMNS = ["Task ID", "Task", "Owner", "Status", "Minutes late", "Critical"]
+LIST_LEAD = {"overdue_tasks": "Overdue tasks, most late first.", "ready_for_execution": "Tasks ready to work on.",
+             "list_tasks": "Matching tasks.", "find_tasks": "Matching tasks."}
+_SEGMENT = re.compile(r"(?<=[.!?;:])\s+")
+_LEFTOVER = re.compile(r"^[\s\d.):;,\-*\u2022]*$")  # a list marker / number left once its row is gone
+
+
+def list_footer(first: int, last: int, total: int, *, capped: bool = False) -> str:
+    """Every task table has one: 'Showing 11-20 of 62. Ask for more ...' or '... That is all 62.'"""
+    if last >= total:
+        return f"Showing {first}-{last} of {total}. That is all {total}."
+    if capped:  # "the rest" / "all" stopped at MAX_LIST rows
+        return f"Showing {first}-{last} of {total}. {total - last} more remain: ask for more to see them."
+    return f"Showing {first}-{last} of {total}. Ask for more to see the rest."
+
+
+def _mentions(segment: str, ids: set[str], names: set[str]) -> bool:
+    # a full stop right after an ID ends the sentence ("... is OD-001.") unless a letter / digit follows it
+    return any(re.search(rf"(?<![A-Za-z0-9._-]){re.escape(t)}(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])", segment)
+               for t in ids) \
+        or any(n in segment for n in names)
+
+
+def drop_task_details(text: str, ids: set[str], names: set[str]) -> str:
+    """When a task table is shown, the answer keeps only the lead: every sentence / line / clause that names a
+    task of the table (its ID or its name) is dropped. Removing text cannot add an unverified fact, so this runs
+    after the precision guard."""
+    names = {n for n in names if n and (len(n) >= 8 or " " in n.strip())}  # the guard's rule for names
+    lines, dropped = [], False
+    for line in text.splitlines():
+        segs = [seg for seg in _SEGMENT.split(line) if seg.strip()]
+        kept = [seg for seg in segs if not _mentions(seg, ids, names)]
+        if len(kept) < len(segs):
+            dropped = True
+            kept = [seg for seg in kept if not _LEFTOVER.match(seg)]  # "1." of a removed numbered row
+        if kept:
+            lines.append(" ".join(kept))
+    if dropped:
+        lines = [ln for ln in lines if not _LEFTOVER.match(ln)]
+        if lines and lines[-1].rstrip().endswith(":"):  # "Your tasks:" lost the list that followed it
+            lines[-1] = lines[-1].rstrip()[:-1].rstrip() + "."
+    return "\n".join(lines).strip()
+
+
 class ToolBox:
     """Executes tool calls against ONE snapshot for ONE principal and ONE question. Read-only.
 
@@ -356,7 +445,11 @@ class ToolBox:
     evidence: every value the model was shown (engine.chat_guard checks the answer against it).
     """
 
-    def __init__(self, snap: Snapshot, settings: Settings, *, whatif: tuple | None = None) -> None:
+    def __init__(self, snap: Snapshot, settings: Settings, *, whatif: tuple | None = None,
+                 cursor: dict | None = None) -> None:
+        self.prev_cursor = cursor  # the last task list of this chat (from an earlier answer), for page_list
+        self.cursor: dict | None = None  # the last task list of THIS answer
+        self._capped = False
         self.snap = snap
         self.settings = settings
         self.rows = snap.by_id()
@@ -469,12 +562,8 @@ class ToolBox:
             sel.sort(key=lambda r: (-r.minutes_late, r.task_id))
         elif a.sort == "planned_end":
             sel.sort(key=lambda r: (r.planned_end is None, r.planned_end or self.snap.now, r.task_id))
-        page = sel[a.offset:a.offset + a.limit]
-        nxt = a.offset + len(page)
-        data = {"total_matching": len(sel), "offset": a.offset, "returned": len(page), "has_more": nxt < len(sel),
-                "next_offset": nxt if nxt < len(sel) else None, "tasks": [self._row(r) for r in page]}
-        data["result_id"] = self._store("find_tasks", data)
-        return data
+        query = a.model_dump(exclude={"offset", "limit"})
+        return self._paged("find_tasks", query, sel, a.offset, a.limit, "total_matching")
 
     def _chart(self, a: _ChartArgs) -> dict:
         """The chart's numbers are copied by code from a stored result: the model only picks."""
@@ -498,17 +587,81 @@ class ToolBox:
         self.charts.append(chart)
         return {"chart_id": chart["chart_id"], "shown": True, "chart_type": a.chart_type, "title": title}
 
+    # --- paged task lists ---------------------------------------------------------------------------------
+
+    def _paged(self, tool: str, query: dict, sel: list[TaskRow], offset: int, limit: int, total_key: str,
+               extra: Callable[[TaskRow], dict] | None = None) -> dict:
+        """One page of a task list; the table of that page is added by code (never left to the model)."""
+        capped, self._capped = self._capped, False
+        page = sel[offset:offset + limit]
+        tasks = []
+        for r in page:
+            d = self._row(r)
+            if extra:
+                d.update(extra(r))
+            tasks.append(d)
+        nxt = offset + len(page)
+        data = {total_key: len(sel), "offset": offset, "returned": len(page), "has_more": nxt < len(sel),
+                "next_offset": nxt if nxt < len(sel) else None, "tasks": tasks}
+        if not page:
+            data["note"] = f"No rows here: that is all {len(sel)}." if sel else "No tasks match."
+        data["result_id"] = rid = self._store(tool, data)
+        if page:
+            self._task_table(rid, tool, query, data, offset, limit, len(sel), capped)
+        return data
+
+    def _task_table(self, rid: str, tool: str, query: dict, data: dict, offset: int, limit: int, total: int,
+                    capped: bool) -> None:
+        rows = [[t["task_id"], t["name"], t["owner"] or t["primary"] or "-", t["status"], t["overdue_minutes"],
+                 "yes" if t["critical"] else ""] for t in data["tasks"]]
+        key = (tool, json.dumps(query, sort_keys=True), offset, len(rows))
+        if not any(t.get("key") == key for t in self.tables):  # the same page twice in one answer: one table
+            self.tables.append({"table_id": f"t{len(self.tables) + 1}", "result_id": rid, "kind": "tasks",
+                                "source": tool, "key": key, "columns": list(TABLE_COLUMNS), "rows": rows,
+                                "total": total, "first": offset + 1, "last": offset + len(rows), "capped": capped,
+                                "footer": list_footer(offset + 1, offset + len(rows), total, capped=capped)})
+        self.cursor = {"tool": tool, "args": query, "offset": offset, "limit": limit, "shown": len(rows),
+                       "total": total}
+
+    def _page_list(self, a: _PageArgs) -> dict:
+        """'next 10' / 'previous' / 'the rest' / 'show all': code computes the offset from the last list."""
+        if a.direction not in ("next", "previous", "rest", "all"):
+            raise ValueError("direction must be next, previous, rest or all")
+        cur = self.cursor or self.prev_cursor
+        if cur is None:
+            raise ValueError("there is no earlier task list in this chat: call overdue_tasks, find_tasks, list_tasks "
+                             "or ready_for_execution first")
+        if cur["tool"] not in LIST_TOOLS or cur["tool"] not in self.allowed:
+            raise ValueError("the earlier list cannot be paged for this viewer")
+        size, end = a.count or cur["limit"], cur["offset"] + cur["shown"]
+        if a.direction == "next":
+            offset, limit = end, size
+        elif a.direction == "previous":
+            offset, limit = max(0, cur["offset"] - size), size
+        elif a.direction == "rest":
+            offset, limit, self._capped = end, MAX_LIST, True
+        else:
+            offset, limit, self._capped = 0, MAX_LIST, True
+        return self._dispatch(cur["tool"], {**cur["args"], "offset": offset, "limit": limit})
+
     def _table(self, a: _TableArgs) -> dict:
         src = self.results.get(a.result_id)
         if src is None:
             raise ValueError(f"unknown result_id {a.result_id!r}")
         kind, data = src["kind"], src["data"]
-        if kind in ("overdue_tasks", "find_tasks"):
-            cols = ["Task ID", "Task", "Owner", "Status", "Minutes late", "Critical"]
-            rows = [[t["task_id"], t["name"], t["owner"] or t["primary"] or "-", t["status"], t["overdue_minutes"],
-                     "yes" if t["critical"] else ""] for t in data["tasks"][:a.max_rows]]
-            total = data.get("total_overdue", data.get("total_matching"))
-        elif kind == "overdue_by":
+        if kind in LIST_TOOLS:  # already shown by code: max_rows only shortens that table (no second table)
+            table = next((t for t in self.tables if t.get("result_id") == a.result_id), None)
+            if table is None:
+                return {"shown": False, "note": "no rows to show"}
+            if a.max_rows < len(table["rows"]):
+                table["rows"] = table["rows"][:a.max_rows]
+                table["last"] = table["first"] + a.max_rows - 1
+                table["footer"] = list_footer(table["first"], table["last"], table["total"], capped=table["capped"])
+                if self.cursor and self.cursor["offset"] == table["first"] - 1:
+                    self.cursor["shown"] = self.cursor["limit"] = len(table["rows"])  # "next" follows what is shown
+            return {"table_id": table["table_id"], "shown": True, "rows_shown": len(table["rows"]),
+                    "total": table["total"], "note": "task lists are shown as a table automatically"}
+        if kind == "overdue_by":
             cols = [data["dimension"].capitalize(), "Overdue", "Critical overdue", "On critical path",
                     "Worst minutes late"]
             rows = [[g["group"], g["overdue"], g["critical_overdue"], g["on_critical_path"], g["worst_minutes_late"]]
@@ -517,7 +670,7 @@ class ToolBox:
         else:
             raise ValueError(f"a {kind} result cannot be shown as a table (use make_chart)")
         table = {"table_id": f"t{len(self.tables) + 1}", "result_id": a.result_id, "columns": cols, "rows": rows,
-                 "total": total}
+                 "total": total, "kind": "groups", "footer": list_footer(1, len(rows), total) if rows else ""}
         self.tables.append(table)
         return {"table_id": table["table_id"], "shown": True, "rows_shown": len(rows), "total": total}
 
@@ -566,9 +719,10 @@ class ToolBox:
                     "tasks_visible": len(rows), "now": _when(self.snap.now, self.settings),
                     "timezone": self.settings.timezone, "agent_paused": self.snap.paused}
         if name == "ready_for_execution":
-            _NoArgs(**args)
-            return [self._row(r) for r in rows if r.group == Category.READY_NOTIFIED][:MAX_LIST]
-        if name == "list_tasks":  # (unchanged: the original paging-free list)
+            a = _ReadyArgs(**args)
+            sel = [r for r in rows if r.group == Category.READY_NOTIFIED]
+            return self._paged(name, {}, sel, a.offset, a.limit, "total_matching")
+        if name == "list_tasks":
             a = _ListArgs(**args)
             if a.status_group not in STATUS_GROUPS:
                 raise ValueError(f"status_group must be one of {', '.join(STATUS_GROUPS)}")
@@ -576,7 +730,10 @@ class ToolBox:
                    if (a.status_group == "all" or (r.overdue if a.status_group == "overdue" else r.group == a.status_group))
                    and (a.phase is None or (r.phase or "").strip().casefold() == a.phase.strip().casefold())
                    and (a.stream is None or (r.stream or "").strip().casefold() == a.stream.strip().casefold())]
-            return {"total_matching": len(sel), "tasks": [self._row(r) for r in sel[:a.limit]]}
+            query = {"status_group": a.status_group, "phase": a.phase, "stream": a.stream}
+            return self._paged(name, query, sel, a.offset, a.limit, "total_matching")
+        if name == "page_list":
+            return self._page_list(_PageArgs(**args))
         if name in ("get_task", "what_is_blocking"):
             a = _TaskArgs(**args)
             r = self.rows.get(a.task_id.strip())
@@ -591,15 +748,9 @@ class ToolBox:
             a = _OverdueArgs(**args)
             sel = sorted((r for r in rows if r.overdue and (r.critical or not a.critical_only)),
                          key=lambda r: -r.minutes_late)
-            out = []
-            for r in sel[:MAX_LIST]:
-                d = self._row(r)
-                d.update({"followup_stage": r.ladder_stage, "next_followup": r.next_followup,
-                          "next_followup_at": _when(r.next_followup_at, self.settings)})
-                out.append(d)
-            res = {"total_overdue": len(sel), "tasks": out}
-            res["result_id"] = self._store("overdue_tasks", res)
-            return res
+            return self._paged(name, {"critical_only": a.critical_only}, sel, a.offset, a.limit, "total_overdue",
+                               extra=lambda r: {"followup_stage": r.ladder_stage, "next_followup": r.next_followup,
+                                                "next_followup_at": _when(r.next_followup_at, self.settings)})
         if name == "schedule_forecast":
             _NoArgs(**args)
             return self._forecast()
@@ -655,6 +806,7 @@ class ChatResult:
     tables: list[dict] = field(default_factory=list)
     offers_choice: bool = False  # show Yes / No shortcut buttons
     verification: str = "n/a"  # passed | corrected | failed | n/a (no answer)
+    list_cursor: dict | None = None  # where the last task list of this chat stands (page_list next time)
 
 
 MAX_QUESTION_CHARS = 2000
@@ -698,13 +850,17 @@ def _all_task_names(s: Session) -> set[str]:
 def answer_question(question: str, principal: Principal, *, ro_engine: Engine, llm: ChatLLM, settings: Settings,
                     clock: Clock, history: list[tuple[str, str]] | None = None,
                     snapshot_fn: Callable[[Session], Snapshot] | None = None,
-                    on_step: Callable[[str], None] | None = None) -> ChatResult:
+                    on_step: Callable[[str], None] | None = None,
+                    list_cursor: dict | None = None) -> ChatResult:
     """Answer one question for one viewer, with the whole conversation so far. Reads only through
     ro_engine; never writes. The final text passes the precision guard or is not shown.
 
     on_step (Phase 17, optional): called with a step key chosen by code (STEP_START, a KNOWN_TOOLS name
     or STEP_OTHER, STEP_VERIFY) as each step starts, for a live status line. It receives no model text
-    and cannot change the result."""
+    and cannot change the result.
+
+    list_cursor: the previous answer's ChatResult.list_cursor (kept by the Chat page), so page_list can continue the
+    last task list. Validated here; an invalid one is ignored."""
     started = time.monotonic()
     now = clock.now()
     whatif = None
@@ -715,12 +871,16 @@ def answer_question(question: str, principal: Principal, *, ro_engine: Engine, l
             from cutover.engine.whatif import load_inputs
 
             whatif = load_inputs(ro_engine, settings, now)
-    box = ToolBox(snap, settings, whatif=whatif)
+    try:
+        cursor = _Cursor(**list_cursor).model_dump() if list_cursor else None
+    except (ValidationError, TypeError):
+        cursor = None
+    box = ToolBox(snap, settings, whatif=whatif, cursor=cursor)
     box.evidence.add(question)  # numbers the viewer typed may be repeated
     tools = tools_for(principal)
     system = SYSTEM_PROMPT.format(viewer=principal.label, tz=settings.timezone, role_rules=role_rules(principal))
     messages = build_messages(question, history or [])
-    result = ChatResult(answer=FALLBACK)
+    result = ChatResult(answer=FALLBACK, list_cursor=cursor)
     final: _FinalArgs | None = None
     structured = False
     retries = 0
@@ -788,8 +948,15 @@ def answer_question(question: str, principal: Principal, *, ro_engine: Engine, l
         cited = list(dict.fromkeys(final.task_ids))
         result.task_ids = [t for t in cited if t in box.returned_ids and t in visible]
         text, redacted = redact(final.answer, all_ids, visible)  # second layer: the guard already checked IDs
+        task_tables = [t for t in box.tables if t.get("kind") == "tasks"]
+        if task_tables:  # the table IS the list: the text keeps only a lead; no "Tasks referenced" line
+            ids = {row[0] for t in task_tables for row in t["rows"]}
+            names = {row[1] for t in task_tables for row in t["rows"] if row[1]}
+            text = drop_task_details(text, ids, names) or LIST_LEAD[task_tables[-1]["source"]]
+            result.task_ids = []
         result.answer = text
         result.charts, result.tables = box.charts, box.tables
+        result.list_cursor = box.cursor or cursor
         result.offers_choice = final.offers_choice
         if not structured:
             result.notes.append("answer did not use the structured final_answer")

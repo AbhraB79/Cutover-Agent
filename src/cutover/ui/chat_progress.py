@@ -34,6 +34,7 @@ STEP_LABELS: dict[str, str | None] = {
     "schedule_forecast": "Checking the schedule forecast...",
     "overdue_by": "Grouping overdue tasks...",
     "find_tasks": "Searching tasks...",
+    "page_list": "Fetching the next page...",
     "completion_curve": "Reading the completion curve...",
     "make_chart": "Building the chart...",
     "show_table": "Preparing the table...",

@@ -58,7 +58,8 @@ def test_tools_are_strict_and_have_no_identity_parameters():
         assert not forbidden & set(t["input_schema"]["properties"]), t["name"]
     names = {t["name"] for t in TOOLS}
     assert names == {"my_scope", "ready_for_execution", "list_tasks", "get_task", "overdue_tasks",
-                     "progress_summary", "what_is_blocking", "schedule_forecast", "final_answer"}
+                     "progress_summary", "what_is_blocking", "schedule_forecast", "final_answer",
+                     "page_list"}  # fix-chat-paging-table: paging through the last list (read-only)
     assert not any(w in n for n in names for w in ("set", "update", "send", "write", "delete", "create"))
 
 
@@ -68,7 +69,10 @@ def test_tools_are_strict_and_have_no_identity_parameters():
 def test_assignee_work_queue(env):
     llm = ScriptedChatLLM(tool_turn(("ready_for_execution", {})), final_turn("Work on A and C.", ["A", "C"]))
     r = ask(env, "What should I work on now?", llm, role="Assignee", email=T1)
-    assert (r.answer, r.task_ids, r.verified, r.error) == ("Work on A and C.", ["A", "C"], True, None)
+    # fix-chat-paging-table: the list is a table by code; the text keeps no per-task list (the code lead)
+    assert (r.answer, r.task_ids, r.verified, r.error) == ("Tasks ready to work on.", [], True, None)
+    [table] = r.tables
+    assert [row[0] for row in table["rows"]] == ["A", "C"] and table["footer"] == "Showing 1-2 of 2. That is all 2."
     assert r.tools_used == ["ready_for_execution", "final_answer"] and r.rounds == 2
     [res] = llm.tool_results()
     assert ids_in([res]) == {"A", "C"}
@@ -176,7 +180,9 @@ def test_answer_leaking_hidden_ids_is_corrected_once_never_shown(env):
                           final_turn("Your tasks: A, C. Also E (Payroll) is late.", ["A", "E"]),
                           final_turn("Your tasks: A, C.", ["A", "C"]))
     r = ask(env, "what's up", llm, role="Assignee", email=T1)
-    assert r.answer == "Your tasks: A, C." and r.task_ids == ["A", "C"] and r.verification == "corrected"
+    # the corrected answer passed the guard; its per-task list then gave way to the table (fix-chat-paging-table)
+    assert r.answer == "Your tasks." and r.task_ids == [] and r.verification == "corrected"
+    assert [row[0] for row in r.tables[0]["rows"]] == ["A", "C"]
     fix = json.loads(llm.tool_results()[-1]["content"])["error"]
     assert "task ID E" in fix  # the discrepancy goes to the model only
 

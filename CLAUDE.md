@@ -197,6 +197,9 @@ src/cutover/
     chat.py          # chatbot: ONE loop for all roles, whole history; tools_for(role) is THE tool gate;
                      #   on_step(key): code step keys (STEP_START, KNOWN_TOOLS names, STEP_OTHER, STEP_VERIFY);
                      #   charts/tables only by result_id (values copied by code); workstream = Stream column
+                     #   task lists (overdue_tasks/find_tasks/list_tasks/ready_for_execution/page_list) are ALWAYS a
+                     #   table by code with a footer (list_footer); paging only via page_list + ChatResult.list_cursor;
+                     #   drop_task_details() removes per-task text after the guard (the text keeps only a lead)
     stream_progress.py # Phase 18: Progress by stream (pure build / options), export_csv, record_export (audit);
                      #   Phase 19: category_tree() (Category -> Stream -> Task), BLANK_PHASE, matches()
     leader_brief.py  # Phase 12: the overdue+schedule brief FACTS for the chat tool cutover_brief (pure)

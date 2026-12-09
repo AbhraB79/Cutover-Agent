@@ -72,9 +72,13 @@ def test_chat_answers_in_scope_and_escapes_markdown(ui, monkeypatch):
     at.chat_input[0].set_value("What should I work on now?").run()
     assert not at.exception
     shown = [m.value for m in at.markdown]
-    answer = next(v for v in shown if "Do A and C" in v)
+    # fix-chat-paging-table: "Do A and C." names table tasks, so only the rest of the answer stays as text
+    answer = next(v for v in shown if "bold" in v)
     assert "\\!\\[x\\]" in answer and "\\*\\*bold" in answer  # rendered as text, not an image / bold
-    assert any("Tasks referenced: A, C" in c.value for c in at.caption)
+    assert "Do A and C" not in " ".join(shown)
+    assert [list(at.dataframe[0].value["Task ID"])] == [["A", "C"]]  # the list is the table
+    assert not any("Tasks referenced" in c.value for c in at.caption)
+    assert any(c.value == "Showing 1-2 of 2. That is all 2." for c in at.caption)
     data = fake.tool_results()[0]["content"]
     assert '"E"' not in data and '"B"' not in data
     with Session(engine) as s:
