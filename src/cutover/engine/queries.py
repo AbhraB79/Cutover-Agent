@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from cutover.config import Settings
 from cutover.db import Event, Message, Task, is_paused
 from cutover.engine import followups
-from cutover.engine.cutover_start import effective_cutover_start
+from cutover.engine.cutover_start import SOURCE_NONE, effective_cutover_start
 from cutover.engine.access import AccessError, Principal, visible_task_ids
 from cutover.engine.forecast import ASSUMPTIONS, CutoverForecast
 from cutover.engine.categories import LABEL as CATEGORY_LABEL
@@ -96,6 +96,18 @@ class TaskRow:
     # Phase 18: plan columns "Reviewed" / "Category": INFORMATION ONLY (shown on the Dashboard; no rule reads them)
     reviewed: bool = False
     plan_category: str | None = None
+    # fix-chat-schedule-questions: plan fields for the chat's get_task / find_tasks / schedule tools (read-only).
+    # schedule_start = the plan's start, else the forecast baseline start derived from the cutover start (the
+    # same CPM baseline that derives planned_end above), so chat start/end times are the app's one schedule.
+    schedule_start: datetime | None = None
+    schedule_start_derived: bool = False
+    duration_min: int | None = None  # plan Duration in minutes (working time as imported)
+    predecessor_ids: tuple[str, ...] = ()  # ALL predecessors (open or not, visible or not: callers mask hidden)
+    assigned_to: str | None = None  # plan Assigned To (a name)
+    backup_name: str | None = None  # plan Backup (a name)
+    parent_id: str | None = None  # Phase 12 Parent Task ID
+    completion_mode: str = "Manual"
+    comments: str | None = None  # the plan's Comments cell + reply notes (untrusted free text)
 
 
 @dataclass(frozen=True)
@@ -121,6 +133,7 @@ class ForecastView:
     cannot_forecast_total: int  # over the whole plan (a count leaks no task details)
     assumptions: tuple[str, ...] = ASSUMPTIONS
     contact_gaps: tuple[str, ...] = ()  # roles with nobody in People (Cutover Manager / Leadership view)
+    anchor_source: str = SOURCE_NONE  # where anchor comes from (cutover_start.SOURCE_*): a fixed label
 
     @property
     def slipping(self) -> bool:
@@ -204,10 +217,11 @@ def _forecast_view(fc: CutoverForecast, visible: set[str], s: Session, principal
         PathStep(tid, fc.tasks[tid].name, fc.tasks[tid].forecast_end, fc.tasks[tid].slip_min) if tid in visible
         else PathStep(None, None, None, None)  # hidden: only its position on the path
         for tid in fc.critical_path)
+    anchor, source = effective_cutover_start(s, settings)
     return ForecastView(
         available=fc.available, planned_end=fc.planned_end, forecast_end=fc.forecast_end, slip_min=fc.slip_min,
         lower_bound=fc.lower_bound, threshold_min=settings.forecast_slip_threshold_min,
-        anchor=effective_cutover_start(s, settings)[0], critical_path=path, cannot_forecast_total=len(fc.cannot_forecast),
+        anchor=anchor, anchor_source=source, critical_path=path, cannot_forecast_total=len(fc.cannot_forecast),
         contact_gaps=_contact_gaps(s, settings) if principal.sees_everything else ())
 
 
@@ -261,7 +275,12 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
             children_done=sum(canonical(views[c].status) == COMPLETED for c in kids.get(tid, []) if c in views),
             children_total=sum(c in views for c in kids.get(tid, [])),
             team=t.team, owner=(t.assigned_to or t.primary_email), category_note=cls.note,
-            reviewed=t.review_status == "Yes", plan_category=t.category))
+            reviewed=t.review_status == "Yes", plan_category=t.category,
+            schedule_start=v.planned_start or (tf.baseline_start if tf else None),
+            schedule_start_derived=v.planned_start is None and tf is not None and tf.baseline_start is not None,
+            duration_min=t.duration_min, predecessor_ids=tuple(v.predecessors), assigned_to=t.assigned_to,
+            backup_name=t.backup, parent_id=t.parent_id, completion_mode=t.completion_mode or "Manual",
+            comments=t.comments))
     return snap
 
 

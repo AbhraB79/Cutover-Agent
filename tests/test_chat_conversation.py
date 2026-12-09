@@ -141,7 +141,7 @@ def test_first_question_gets_the_brief_and_the_offer(env) -> None:  # noqa: ANN0
     r = ask(env, "How are we doing on overdue tasks?", llm, role="Leadership")
     assert r.answer.startswith("5 tasks are overdue, ") and r.answer.endswith("Would you like the list?")
     assert r.offers_choice and r.verification == "passed"
-    assert "cutover_brief" in llm.requests[0]["system"] and "FIRST general question" in llm.requests[0]["system"]
+    assert "cutover_brief" in llm.requests[0]["system"] and "FIRST general status question" in llm.requests[0]["system"]
 
 
 def test_follow_up_after_the_brief_gets_a_specific_answer_with_history(env) -> None:  # noqa: ANN001

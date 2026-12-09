@@ -200,8 +200,13 @@ src/cutover/
                      #   task lists (overdue_tasks/find_tasks/list_tasks/ready_for_execution/page_list) are ALWAYS a
                      #   table by code with a footer (list_footer); paging only via page_list + ChatResult.list_cursor;
                      #   drop_task_details() removes per-task text after the guard (the text keeps only a lead)
+                     #   WHEN tools for every role: cutover_schedule (start+source, end, duration, started, first
+                     #   tasks), schedule_timeline (per phase/stream), explain_terms (glossary.py); find_tasks for
+                     #   every role (owner, plan Category, Reviewed, start/end window = the Due next rule); get_task
+                     #   = every plan field, free text only under plan_text; times = the Dashboard's derived schedule
     stream_progress.py # Phase 18: Progress by stream (pure build / options), export_csv, record_export (audit);
                      #   Phase 19: category_tree() (Category -> Stream -> Task), BLANK_PHASE, matches()
+    glossary.py      # explain_terms: categories + statuses (wording from categories.py) + schedule terms (pure)
     leader_brief.py  # Phase 12: the overdue+schedule brief FACTS for the chat tool cutover_brief (pure)
     chat_guard.py    # precision guard: numbers/IDs/names/emails in a chat answer must come from this
                      #   question's tool results; 1 correction round, else "could not verify" (never shown)

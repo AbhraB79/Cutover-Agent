@@ -174,8 +174,10 @@ def test_assignee_pages_only_their_own_tasks(small):
     assert ids(nxt.tables[0]) == ["C"] and nxt.tables[0]["footer"] == "Showing 2-2 of 2. That is all 2."
 
 
-def test_a_cursor_for_a_tool_the_role_lacks_is_refused(small):
-    cursor = {"tool": "find_tasks", "args": {}, "offset": 0, "limit": 10, "shown": 10, "total": 50}
+@pytest.mark.parametrize("tool", ["overdue_by", "completion_curve"])  # not list tools; the Assignee lacks both
+def test_a_cursor_for_a_tool_the_role_lacks_is_refused(small, tool):
+    # fix-chat-schedule-questions: find_tasks is now offered to every role (scoped), so it is no longer an example
+    cursor = {"tool": tool, "args": {}, "offset": 0, "limit": 10, "shown": 10, "total": 50}
     llm = ScriptedChatLLM(tool_turn(("page_list", {"direction": "next", "count": None})), final_turn("Which list?"))
     r = ask(small, llm, cursor=cursor, role="Assignee", email=T1)
     assert r.tables == [] and "cannot be paged" in json.loads(llm.tool_results()[0]["content"])["error"]

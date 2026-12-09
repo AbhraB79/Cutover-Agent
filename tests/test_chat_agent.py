@@ -59,7 +59,9 @@ def test_tools_are_strict_and_have_no_identity_parameters():
     names = {t["name"] for t in TOOLS}
     assert names == {"my_scope", "ready_for_execution", "list_tasks", "get_task", "overdue_tasks",
                      "progress_summary", "what_is_blocking", "schedule_forecast", "final_answer",
-                     "page_list"}  # fix-chat-paging-table: paging through the last list (read-only)
+                     "page_list",  # fix-chat-paging-table: paging through the last list (read-only)
+                     # fix-chat-schedule-questions: schedule, timeline, glossary; find_tasks for every role
+                     "cutover_schedule", "schedule_timeline", "explain_terms", "find_tasks"}
     assert not any(w in n for n in names for w in ("set", "update", "send", "write", "delete", "create"))
 
 
