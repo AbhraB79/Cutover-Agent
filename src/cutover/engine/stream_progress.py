@@ -10,6 +10,10 @@ readiness rule:
 Auto summary tasks are left out everywhere (queries.work_rows). "Reviewed" and "Category" are the
 plan's information-only columns (Part 1).
 
+Phase 19: category_tree() groups the same filtered tasks by the plan's Category, then calls build() per
+category, so the Category -> Stream -> Task tree uses exactly the Progress by stream mapping. BLANK_PHASE
+selects the tasks without a Cutover Phase ("(none)").
+
 Due next N: not Completed, and the planned end (from the plan, or derived by the forecast engine:
 TaskRow.planned_end) lies in [now, now + window]. Tasks without a planned end are never guessed: they
 are counted in no_planned_end for the footnote.
@@ -34,9 +38,12 @@ from cutover.engine.queries import TaskRow, work_rows
 
 ROLES = (Role.CUTOVER_MANAGER, Role.LEADERSHIP)  # who may see the section and export it
 NO_STREAM = "(No stream)"
+NO_CATEGORY = "(No category)"  # Phase 19: blank plan Category
+BLANK_PHASE = ""  # Phase 19: Filters(phase=BLANK_PHASE) = only tasks without a Cutover Phase
+NO_PHASE = "(none)"  # how the blank phase is shown (pill, audit filters)
 TOTAL = "Total"
 ALL = "All"
-TASK_EXECUTION, REVIEW_STATUS = "Task execution", "Review status"
+TASK_EXECUTION, REVIEW_STATUS = "Task execution status", "Review status"
 DISTRIBUTIONS = (TASK_EXECUTION, REVIEW_STATUS)
 
 COMPLETE_LABEL = "Complete"
@@ -94,12 +101,13 @@ class StreamRow:
 
 @dataclass(frozen=True)
 class Filters:
-    phase: str | None = None      # None = All
+    phase: str | None = None      # None = All; BLANK_PHASE = only tasks without a phase
     category: str | None = None   # None = All (the plan's Category column)
     pending_only: bool = False
 
     def as_dict(self) -> dict:
-        return {"phase": self.phase or ALL, "category": self.category or ALL, "pending_only": self.pending_only}
+        phase = ALL if self.phase is None else (NO_PHASE if self.phase == BLANK_PHASE else self.phase)
+        return {"phase": phase, "category": self.category or ALL, "pending_only": self.pending_only}
 
 
 @dataclass(frozen=True)
@@ -125,6 +133,18 @@ def options(rows: Iterable[TaskRow]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return tuple(phases), tuple(cats)
 
 
+def has_blank_phase(rows: Iterable[TaskRow]) -> bool:
+    """True when at least one counted task has no Cutover Phase (the page then offers "(none)")."""
+    return any(_text(r.phase) is None for r in work_rows(list(rows)))
+
+
+def matches(r: TaskRow, filters: Filters) -> bool:
+    """THE filter of both Dashboard sections (Phase 18 table, Phase 19 tree)."""
+    return ((filters.phase is None or (_text(r.phase) or BLANK_PHASE) == filters.phase)
+            and (filters.category is None or _text(r.plan_category) == filters.category)
+            and (not filters.pending_only or r.group != Category.COMPLETED))
+
+
 def _bucket(row: StreamRow, r: TaskRow) -> StreamRow:
     if r.group == Category.COMPLETED:
         return replace(row, complete=row.complete + 1, reviewed=row.reviewed + r.reviewed)
@@ -137,10 +157,7 @@ def _bucket(row: StreamRow, r: TaskRow) -> StreamRow:
 
 def build(rows: Iterable[TaskRow], now: datetime, window_min: int, filters: Filters = Filters()) -> StreamTable:
     """One row per Stream (sorted by name, "(No stream)" last) and a total row, for the filtered tasks."""
-    work = [r for r in work_rows(list(rows))
-            if (filters.phase is None or _text(r.phase) == filters.phase)
-            and (filters.category is None or _text(r.plan_category) == filters.category)
-            and (not filters.pending_only or r.group != Category.COMPLETED)]
+    work = [r for r in work_rows(list(rows)) if matches(r, filters)]
     end = now + timedelta(minutes=window_min)
     by_stream: dict[str, StreamRow] = {}
     no_end = 0
@@ -158,6 +175,56 @@ def build(rows: Iterable[TaskRow], now: datetime, window_min: int, filters: Filt
                       on_hold=sum(x.on_hold for x in ordered), reviewed=sum(x.reviewed for x in ordered),
                       due_soon=sum(x.due_soon for x in ordered))
     return StreamTable(tuple(ordered), total, no_end, window_min, filters)
+
+
+# --- Phase 19: Category -> Stream -> Task tree ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StreamNode:
+    row: StreamRow                 # the stream's counts (build() of its category)
+    tasks: tuple[TaskRow, ...]     # the stream's tasks (plan order; the page sorts by natural task ID)
+
+
+@dataclass(frozen=True)
+class CategoryNode:
+    category: str                  # the plan's Category, or NO_CATEGORY
+    row: StreamRow                 # the category's counts (= the total row of build() over its tasks)
+    streams: tuple[StreamNode, ...]
+
+
+@dataclass(frozen=True)
+class CategoryTree:
+    categories: tuple[CategoryNode, ...]
+    total: StreamRow               # grand total over every category
+    no_planned_end: int
+    window_min: int
+    filters: Filters = field(default_factory=Filters)
+
+
+def _sorted_names(names: Iterable[str], last: str) -> list[str]:
+    return sorted(set(names), key=lambda n: (n == last, n.casefold(), n))
+
+
+def category_tree(rows: Iterable[TaskRow], now: datetime, window_min: int, phase: str | None = None) -> CategoryTree:
+    """Level 1 = Category, level 2 = Stream, level 3 = tasks; counts from build() per category (the same
+    mapping as Progress by stream). Auto summary tasks excluded; the phase filter as in Filters."""
+    filters = Filters(phase=phase)
+    work = [r for r in work_rows(list(rows)) if matches(r, filters)]
+    by_cat: dict[str, list[TaskRow]] = {}
+    for r in work:
+        by_cat.setdefault(_text(r.plan_category) or NO_CATEGORY, []).append(r)
+    nodes = []
+    for name in _sorted_names(by_cat, NO_CATEGORY):
+        tasks = by_cat[name]
+        table = build(tasks, now, window_min)
+        by_stream: dict[str, list[TaskRow]] = {}
+        for r in tasks:
+            by_stream.setdefault(_text(r.stream) or NO_STREAM, []).append(r)
+        streams = tuple(StreamNode(row, tuple(by_stream[row.stream])) for row in table.rows)
+        nodes.append(CategoryNode(name, replace(table.total, stream=name), streams))
+    grand = build(work, now, window_min)
+    return CategoryTree(tuple(nodes), replace(grand.total, stream=TOTAL), grand.no_planned_end, window_min, filters)
 
 
 # --- export (role-checked, audited) ----------------------------------------------------------------------
