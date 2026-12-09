@@ -1,10 +1,12 @@
+# Two isolated copies (docs/RUNBOOK.md "Two isolated copies"): ENV_FILE, DATA_DIR and UI_PORT
+# are read from the shell or from .env in this folder; unset = today's single stack.
 services:
   agent:
     build: .
     command: python -m cutover.agent.main
-    env_file: .env
+    env_file: ${ENV_FILE:-.env}
     volumes:
-      - ./data:/data
+      - ${DATA_DIR:-./data}:/data
     restart: unless-stopped
     # Phase 9: healthy = a heartbeat in the last 3 x POLL_INTERVAL_SECONDS
     healthcheck:
@@ -18,12 +20,12 @@ services:
   ui:
     build: .
     command: streamlit run src/cutover/ui/app.py --server.port=8501 --server.address=0.0.0.0
-    env_file: .env
+    env_file: ${ENV_FILE:-.env}
     ports:
       # Phase 9: reachable from this machine only. The PoC UI has no login (see docs/RUNBOOK.md).
-      - "127.0.0.1:8501:8501"
+      - "127.0.0.1:${UI_PORT:-8501}:8501"
     volumes:
-      - ./data:/data
+      - ${DATA_DIR:-./data}:/data
     depends_on:
       agent:
         condition: service_healthy

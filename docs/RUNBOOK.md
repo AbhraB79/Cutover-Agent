@@ -355,3 +355,40 @@ docker compose start agent
 - It never reads `.env` and never connects to a mailbox.
 - If it prints "database was reset but the plan Excel was not": close the plan in Excel and run
   it again (it is safe to repeat; it starts one more cycle).
+
+## 14. Two isolated copies (demo + dev)
+
+Two stacks can run side by side on one host. Each one has its own containers, database, plan,
+backups, clock, pause flag and lease. They never see each other's data.
+
+| | Demo copy | Dev copy |
+|---|---|---|
+| Folder | git worktree `../cutover-demo`, detached at a `v*-poc-baseline` tag | this folder |
+| Compose project | `cutover-demo` (the folder name) | `COMPOSE_PROJECT_NAME` in this folder's `.env` |
+| Data (`/data`) | `../cutover-demo/data` | `DATA_DIR=./data-dev` |
+| UI | `http://localhost:8501` | `UI_PORT=8502` → `http://localhost:8502` |
+| Mail | `MAIL_PROVIDER=mock`, `DRY_RUN=true`, its own `EMAIL_SUBJECT_PREFIX` | as configured |
+
+- `docker-compose.yml` reads three variables: `ENV_FILE` (default `.env`), `DATA_DIR` (default
+  `./data`) and `UI_PORT` (default `8501`). Compose takes them from the shell or from `.env` in the
+  folder where it runs. If none is set, the stack is exactly the single stack of section 1.
+- The app ignores these keys and `COMPOSE_PROJECT_NAME`: Settings has `extra="ignore"`.
+- **Always run compose from the copy's own folder.** Never pass `-p` by hand, and never export
+  `DATA_DIR` / `UI_PORT` / `ENV_FILE` / `COMPOSE_PROJECT_NAME` in your shell. A shell value overrides
+  `.env` and would point a copy at the other copy's data or port.
+- Create `DATA_DIR` (and its `plan/` subfolder) before the first `up`. If it is missing, Docker
+  creates it as root.
+- **Mail:** only one copy may use the real mailbox. Both copies import the same plan, so they send the
+  same `[CUT:<ID>]` tags. With one shared mailbox, a reply could be processed by the wrong copy.
+  The demo stays on mock mail.
+- **Which copy am I looking at?** The port in the address bar (8501 demo, 8502 dev). On the Status page
+  (Cutover Manager) the `email_subject_prefix` setting shows the copy's own prefix. `docker ps` shows
+  which project publishes which port.
+- **Refresh the demo to a new tag:**
+  1. Back up: `docker compose exec agent python -m cutover.tools.backup_db`.
+  2. Run `docker compose down`, then `git checkout --detach <tag>`.
+  3. Check `git diff <old-tag> <tag> -- .env.example` for new settings.
+  4. Run `docker compose up --build -d`.
+
+  Database migrations only go forward. Never move the demo to an *older* tag on the same data;
+  restore a backup taken at that tag instead.

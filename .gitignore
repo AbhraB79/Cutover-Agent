@@ -15,3 +15,6 @@ data/backups/
 
 # Streamlit secrets never belong in the repo (Phase 10)
 .streamlit/secrets.toml
+
+# Two isolated copies: the dev copy's data folder (docs/RUNBOOK.md)
+data-dev/
