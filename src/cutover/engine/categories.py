@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from cutover.engine.readiness import TaskView, blocking_predecessors
+from cutover.engine.readiness import TaskView, blocking_predecessors, gate_reasons
 from cutover.engine.status import (
     BLOCKED,
     COMPLETED,
@@ -61,8 +61,8 @@ LABEL: dict[Category, str] = {
 }
 DESCRIPTION: dict[Category, str] = {
     Category.READY_NOTIFIED: "The agent has emailed the assignee; waiting for their reply.",
-    Category.WAITING: "Not started yet; one or more predecessor tasks are not completed, or its planned start "
-                      "time has not arrived.",
+    Category.WAITING: "Not started yet; one or more predecessor tasks are not completed, its planned start "
+                      "time has not arrived, or the cutover start has not been reached.",
     Category.BLOCKED: "Marked Blocked by the assignee or Cutover Manager, On Hold - Manager, or quarantined because "
                       "of a plan error. The Cutover Manager can release it, except quarantined tasks, which need the "
                       "plan fixed.",
@@ -127,6 +127,7 @@ def classify(task: TaskView, tasks: Mapping[str, TaskView], now: datetime, pause
         reasons.append("waiting on " + ", ".join(b.task_id for b in blockers))
     if task.planned_start is not None and task.planned_start > now:
         reasons.append(f"planned start {task.planned_start:%Y-%m-%d %H:%M} not reached")
+    reasons += gate_reasons(task, now)  # the release gates: the SAME helper the agent's readiness uses
     if reasons:
         return Classified(Category.WAITING, "; ".join(reasons))
     if paused:

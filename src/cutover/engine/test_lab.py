@@ -365,7 +365,8 @@ def _handle_cutover_start(engine: Engine, settings: Settings, clock: Clock, req:
 
     mode 'at' (ISO time WITH its offset, from the picker), 'now_plus' (minutes after the SIMULATED
     now, computed here when the agent runs it) or 'clear' (back to CUTOVER_START). Allowed in any
-    mode: it changes when tasks count as overdue, never who may be emailed.
+    mode: it changes when tasks count as overdue and, with RELEASE_GATE_CUTOVER_START on, when tasks are
+    first released (never WHO may be emailed: every send rule still applies).
     """
     params = json.loads(req.params_json or "{}")
     if not isinstance(params, dict) or params.get("confirm") != START_CONFIRM:

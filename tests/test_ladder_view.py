@@ -210,7 +210,7 @@ def _expected_overdue(ro, principal) -> list[str]:
 
 def test_dropdown_lists_only_overdue_tasks(ui):
     engine, ro, clock, plan = ui
-    override_status(engine, None, "D", "Completed", "done early", actor="test", clock=clock)
+    override_status(engine, None, "D", "Completed", "done early", actor="test", clock=clock, settings=settings())
     at_ = _dashboard("Leadership")
     box = _ladder_box(at_)
     assert len(box) == 1
@@ -243,7 +243,7 @@ def test_load_ladder_refuses_task_outside_scope(ui):
 def test_no_overdue_tasks_shows_one_message(ui):
     engine, _, clock, _ = ui
     for tid in ("A", "C"):  # every task T1 may see
-        override_status(engine, None, tid, "Completed", "done", actor="test", clock=clock)
+        override_status(engine, None, tid, "Completed", "done", actor="test", clock=clock, settings=settings())
     at_ = _dashboard("Assignee", email=T1)
     assert not _ladder_box(at_) and not ladder_states(at_)
     assert any(c.value == "No overdue tasks in your view." for c in at_.caption)

@@ -10,6 +10,7 @@ An override is the Cutover Manager's word: it also starts a new follow-up episod
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 
 from sqlalchemy import Engine, select
@@ -33,8 +34,23 @@ def _aware(dt: datetime | None, tz: tzinfo) -> datetime | None:
     return dt.replace(tzinfo=UTC).astimezone(tz) if dt is not None else None
 
 
-def load_task_views(session: Session, tz: tzinfo) -> dict[str, TaskView]:
-    """All non-removed tasks with their predecessors (in plan order)."""
+@dataclass(frozen=True)
+class ReleaseGates:
+    """The release gates as values (fix-no-release-before-cutover-start). None = that gate is off."""
+
+    not_before: datetime | None = None  # the effective cutover start while RELEASE_GATE_CUTOVER_START is on
+
+
+def release_gates(session: Session, settings: Settings) -> ReleaseGates:
+    """THE one place the gate settings are read. No effective cutover start = no start gate (today's rule)."""
+    start = effective_cutover_start(session, settings)[0] if settings.release_gate_cutover_start else None
+    return ReleaseGates(not_before=start)
+
+
+def load_task_views(session: Session, tz: tzinfo, settings: Settings) -> dict[str, TaskView]:
+    """All non-removed tasks with their predecessors (in plan order), with the release gates filled in.
+    settings is REQUIRED on purpose: a caller that forgot it would silently release before the cutover start."""
+    gates = release_gates(session, settings)
     preds: dict[str, list[str]] = defaultdict(list)
     for dep in session.scalars(select(TaskDep)):
         preds[dep.task_id].append(dep.depends_on)
@@ -61,12 +77,13 @@ def load_task_views(session: Session, tz: tzinfo) -> dict[str, TaskView]:
             removed=t.removed,
             sheet_row=order[t.task_id],
             auto_summary=t.task_id in autos,
+            not_before=gates.not_before,
         )
     return out
 
 
 def set_task_status(
-    session: Session, task_id: str, new_status: str, reason: str, *, actor: str, clock: Clock
+    session: Session, task_id: str, new_status: str, reason: str, *, actor: str, clock: Clock, settings: Settings
 ) -> Release:
     """Cutover Manager override of a task's status (audited). Caller commits.
 
@@ -109,12 +126,12 @@ def set_task_status(
 
     if status != COMPLETED:
         return Release()
-    views = load_task_views(session, now.tzinfo or UTC)  # Clock.now() is always aware
+    views = load_task_views(session, now.tzinfo or UTC, settings)  # Clock.now() is always aware
     return newly_ready_after(task_id, views, now, paused=is_paused(session))
 
 
 def override_status(engine: Engine, plan_source: PlanSource | None, task_id: str, new_status: str, reason: str,
-                    *, actor: str, clock: Clock) -> tuple[Release, str | None]:
+                    *, actor: str, clock: Clock, settings: Settings) -> tuple[Release, str | None]:
     """set_task_status in its own transaction, then write the result to the plan.
 
     Returns (released successors, plan error text or None). Successors are emailed by
@@ -126,7 +143,7 @@ def override_status(engine: Engine, plan_source: PlanSource | None, task_id: str
         task = s.get(Task, task_id)
         unchanged = task is not None and not task.removed and task.status == canonical(new_status)
         before = {sid: s.get(Task, sid).status for sid in auto_summary_ids(s)}
-        release = set_task_status(s, task_id, new_status, reason, actor=actor, clock=clock)
+        release = set_task_status(s, task_id, new_status, reason, actor=actor, clock=clock, settings=settings)
         changed = [sid for sid, st in before.items() if sid != task_id and s.get(Task, sid).status != st]
     if unchanged:
         return release, None
@@ -136,9 +153,10 @@ def override_status(engine: Engine, plan_source: PlanSource | None, task_id: str
     return release, err
 
 
-def load_forecast_inputs(session: Session, tz: tzinfo) -> list[ForecastInput]:
-    """ForecastInput for every non-removed task (same predecessor view as readiness)."""
-    views = load_task_views(session, tz)
+def load_forecast_inputs(session: Session, tz: tzinfo, settings: Settings) -> list[ForecastInput]:
+    """ForecastInput for every non-removed task (same predecessor view as readiness). The release gates
+    are not read here: the forecast anchors on the cutover start itself (forecast.py)."""
+    views = load_task_views(session, tz, settings)
     tasks = {t.task_id: t for t in session.scalars(select(Task).where(Task.removed.is_(False)))}
     children: dict[str, list[str]] = defaultdict(list)
     for v in views.values():  # plan order
@@ -159,7 +177,7 @@ def load_forecast_inputs(session: Session, tz: tzinfo) -> list[ForecastInput]:
 
 def compute_forecast(session: Session, now: datetime, settings: Settings) -> CutoverForecast:
     """FR-11 forecast of the whole cutover at `now` (simulated time), from the DB."""
-    return forecast(load_forecast_inputs(session, now.tzinfo or settings.tz), now,
+    return forecast(load_forecast_inputs(session, now.tzinfo or settings.tz, settings), now,
                     cutover_start=effective_cutover_start(session, settings)[0],
                     min_remaining_min=settings.forecast_min_remaining_min,
                     slip_threshold_min=settings.forecast_slip_threshold_min)

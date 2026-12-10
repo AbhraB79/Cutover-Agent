@@ -97,9 +97,9 @@ def test_the_six_categories_add_up_to_the_total(env):
     engine, ro, clock, plan = env
     from cutover.engine.task_repo import override_status
 
-    override_status(engine, plan, "C", "On Hold - Manager", "unclear reply", actor="m", clock=clock)
-    override_status(engine, plan, "D", "Blocked", "interface down", actor="m", clock=clock)
-    override_status(engine, plan, "E", "Completed", "done", actor="m", clock=clock)
+    override_status(engine, plan, "C", "On Hold - Manager", "unclear reply", actor="m", clock=clock, settings=settings())
+    override_status(engine, plan, "D", "Blocked", "interface down", actor="m", clock=clock, settings=settings())
+    override_status(engine, plan, "E", "Completed", "done", actor="m", clock=clock, settings=settings())
     rows = snap(ro).rows
     k = kpis(rows)
     assert sum(k[str(c)] for c in ORDER) == k["total"] == len(work_rows(rows)) == 5
@@ -135,7 +135,7 @@ def test_notifier_behaviour_is_unchanged(env):
     engine, ro, clock, _ = env
     clock.dt = NOW + timedelta(days=1)
     with Session(engine) as s:
-        expected = {t.task_id for t in evaluate(load_task_views(s, TZ), clock.dt, paused=False).ready}
+        expected = {t.task_id for t in evaluate(load_task_views(s, TZ, settings()), clock.dt, paused=False).ready}
     with Session(engine) as s:
         before = set(s.scalars(select(Message.task_id).where(Message.direction == "out")))
     rep = notify_ready(engine, MockMailProvider(engine, clock), settings(), clock)
@@ -229,7 +229,7 @@ def test_blocked_tab_shows_status_and_reason(ui):
 
     engine = ui
     clock = SimulatedClock(engine, get_settings().tz)
-    override_status(engine, None, "C", "On Hold - Manager", "unclear reply", actor="m", clock=clock)
+    override_status(engine, None, "C", "On Hold - Manager", "unclear reply", actor="m", clock=clock, settings=settings())
     with Session(engine) as s, s.begin():
         s.get(Task, "D").quarantined = True
     at = manager(str(VIEWS / "readiness.py")).run()

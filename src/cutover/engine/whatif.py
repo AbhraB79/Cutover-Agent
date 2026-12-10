@@ -119,7 +119,7 @@ def load_inputs(ro_engine: Engine, settings: Settings, now: datetime) -> tuple[l
     from cutover.engine.task_repo import load_forecast_inputs
 
     with Session(ro_engine) as s:
-        return load_forecast_inputs(s, now.tzinfo or settings.tz), effective_cutover_start(s, settings)[0]
+        return load_forecast_inputs(s, now.tzinfo or settings.tz, settings), effective_cutover_start(s, settings)[0]
 
 
 def run_what_if(principal: Principal, ro_engine: Engine, settings: Settings, now: datetime, task_id: str,

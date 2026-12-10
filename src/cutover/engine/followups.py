@@ -304,7 +304,7 @@ def _derived_ends(s: Session, tz: tzinfo, settings: Settings | None) -> dict[str
     start = effective_cutover_start(s, settings)[0] if settings is not None else None
     if start is None:
         return {}
-    return baseline_ends(load_forecast_inputs(s, tz), start)
+    return baseline_ends(load_forecast_inputs(s, tz, settings), start)
 
 
 def load_facts(s: Session, tz: tzinfo, task_ids: list[str] | None = None,

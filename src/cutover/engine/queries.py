@@ -230,7 +230,7 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
     tz = now.tzinfo or UTC
     paused = is_paused(s)
     visible = visible_task_ids(s, principal)
-    views = load_task_views(s, tz)  # all tasks: readiness needs predecessors outside the scope too
+    views = load_task_views(s, tz, settings)  # all tasks: readiness needs predecessors outside the scope too
     facts = followups.load_facts(s, tz, settings=settings)
     reasons = _status_reasons(s, visible)
     tasks = {t.task_id: t for t in s.scalars(select(Task).where(Task.task_id.in_(visible)))}

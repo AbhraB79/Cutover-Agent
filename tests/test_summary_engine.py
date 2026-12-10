@@ -110,7 +110,7 @@ def plan_db(tmp_path: Path):
 def _complete(engine, clock, tid: str, minute: int) -> None:  # noqa: ANN001
     clock.dt = T0 + timedelta(minutes=minute)
     with Session(engine) as s, s.begin():
-        set_task_status(s, tid, "Completed", "done", actor="manager", clock=clock)
+        set_task_status(s, tid, "Completed", "done", actor="manager", clock=clock, settings=Settings())
 
 
 def _task(engine, tid: str) -> Task:  # noqa: ANN001
@@ -151,7 +151,7 @@ def test_summary_is_never_ready_overdue_or_followed_up(plan_db) -> None:  # noqa
     engine, settings, _, _ = plan_db
     late = T0 + timedelta(days=3)
     with Session(engine) as s:
-        views = load_task_views(s, TZ)
+        views = load_task_views(s, TZ, settings)
         assert views["P"].auto_summary
         res = evaluate(views, late, paused=False)
         assert "P" not in {t.task_id for t in res.ready + res.unassigned_ready + res.held_by_pause}
@@ -167,7 +167,7 @@ def test_reopened_child_puts_parent_on_hold_with_reason(plan_db) -> None:  # noq
     for i in range(1, 20):
         _complete(engine, clock, f"C{i:02d}", 30 * i)
     with Session(engine) as s, s.begin():
-        set_task_status(s, "C07", "In Progress", "redo", actor="manager", clock=clock)
+        set_task_status(s, "C07", "In Progress", "redo", actor="manager", clock=clock, settings=Settings())
     p = _task(engine, "P")
     assert p.status == "On Hold - Manager" and p.auto_completed_sim_utc is None
     with Session(engine) as s:
@@ -176,7 +176,7 @@ def test_reopened_child_puts_parent_on_hold_with_reason(plan_db) -> None:  # noq
     _complete(engine, clock, "C07", 700)  # done again: still held until the Cutover Manager releases it
     assert _task(engine, "P").status == "On Hold - Manager"
     with Session(engine) as s, s.begin():
-        set_task_status(s, "P", "Not Started", "release", actor="manager", clock=clock)
+        set_task_status(s, "P", "Not Started", "release", actor="manager", clock=clock, settings=Settings())
     assert _task(engine, "P").status == "Completed"  # released: the rule applies again at once
 
 

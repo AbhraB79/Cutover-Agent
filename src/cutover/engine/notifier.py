@@ -161,7 +161,7 @@ def notify_ready(engine: Engine, provider: MailProvider, settings: Settings, clo
         if is_paused(s):
             report.paused = True
             return report
-        ready = evaluate(load_task_views(s, now.tzinfo), now, paused=False).ready
+        ready = evaluate(load_task_views(s, now.tzinfo, settings), now, paused=False).ready
         report.flagged_reserved = list(s.scalars(
             select(Notification.task_id).where(Notification.state == RESERVED,
                                                Notification.cycle_id == current_cycle_id(s))

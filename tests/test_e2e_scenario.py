@@ -160,7 +160,7 @@ def test_full_cutover_with_time_travel(tmp_path):
                     done[t.task_id] = "blocked"
                 elif state == "blocked" and since >= work + timedelta(hours=1) and t.status == "Blocked":
                     override_status(engine, plan, t.task_id, "In Progress", "interface fixed", actor="manager",
-                                    clock=clock)
+                                    clock=clock, settings=s)
                     done[t.task_id] = "released"
                 elif state == "released" and since >= work + timedelta(hours=1, minutes=30):
                     simulate_reply(engine, clock, t.task_id, t.primary_email, "DONE after the fix")
@@ -171,7 +171,7 @@ def test_full_cutover_with_time_travel(tmp_path):
                     done[t.task_id] = "wrong"
                 elif state == "wrong" and t.status == "On Hold - Manager":
                     override_status(engine, plan, t.task_id, "Completed", "confirmed by phone", actor="manager",
-                                    clock=clock)
+                                    clock=clock, settings=s)
                     done[t.task_id] = "done"
             elif state is None and since >= work:
                 simulate_reply(engine, clock, t.task_id, t.primary_email, "DONE")

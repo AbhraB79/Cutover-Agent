@@ -148,7 +148,7 @@ def test_email_body_contents(engine):
 def test_body_lists_completed_predecessors(engine):
     run(engine)
     with Session(engine) as s, s.begin():
-        set_task_status(s, "A", COMPLETED, "done", actor="m", clock=FixedClock(NOW))
+        set_task_status(s, "A", COMPLETED, "done", actor="m", clock=FixedClock(NOW), settings=base_settings())
     rep = run(engine)
     assert rep.sent == ["B"]
     with Session(engine) as s:
@@ -169,7 +169,7 @@ def test_no_duplicate_even_if_status_reset(engine):
     """The unique notification key protects even if someone puts the task back to Not Started."""
     run(engine)
     with Session(engine) as s, s.begin():
-        set_task_status(s, "A", NOT_STARTED, "oops", actor="m", clock=FixedClock(NOW))
+        set_task_status(s, "A", NOT_STARTED, "oops", actor="m", clock=FixedClock(NOW), settings=base_settings())
     rep = run(engine)
     assert rep.sent == [] and count(engine, Message) == 1
 

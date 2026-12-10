@@ -149,7 +149,7 @@ else:
 # --- status override ------------------------------------------------------------
 
 with Session(engine) as s:
-    task_views = load_task_views(s, tz)
+    task_views = load_task_views(s, tz, settings)
 
 if WRITE:
     with section("Status override", "Set any task's status by hand (Cutover Manager); a reason is required",
@@ -166,7 +166,7 @@ if WRITE:
                 if st.form_submit_button("Save status"):
                     try:
                         rel, plan_err = override_status(engine, make_plan_source(settings), pick, new_status,
-                                                        reason, actor=ACTOR, clock=clock)
+                                                        reason, actor=ACTOR, clock=clock, settings=settings)
                         released = [t.task_id for t in rel.ready + rel.unassigned_ready]
                         msg = f"{pick} set to {new_status}. Follow-ups restart from reminder 1 if it is still overdue."
                         if released:

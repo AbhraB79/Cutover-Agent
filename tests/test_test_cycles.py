@@ -237,11 +237,11 @@ def test_an_override_from_an_old_cycle_does_not_start_the_new_episode(mail_env):
     engine, clock, plan = mail_env
     _notify(engine, clock, at(8, 30))
     clock.dt = at(20)  # cycle 1 travelled far ahead
-    override_status(engine, plan, "A", IN_PROGRESS, "old cycle", actor="manager", clock=clock)
+    override_status(engine, plan, "A", IN_PROGRESS, "old cycle", actor="manager", clock=clock, settings=fu_settings())
     _reset(engine, clock)
     _notify(engine, clock, at(8, 30))
     clock.dt = at(9)
-    override_status(engine, plan, "A", IN_PROGRESS, "new cycle", actor="manager", clock=clock)
+    override_status(engine, plan, "A", IN_PROGRESS, "new cycle", actor="manager", clock=clock, settings=fu_settings())
     with Session(engine) as s:
         facts = load_facts(s, IST, ["A"], settings=fu_settings())["A"]
     assert facts.episode == 1 and facts.episode_started_at == at(9)

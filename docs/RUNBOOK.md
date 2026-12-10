@@ -315,6 +315,12 @@ the two mock providers. Nothing here can override that.
    - "Shift all planned dates by the same change" only matters for a plan with dates. It is off
      by default, and you see a preview first (how many tasks, by how much).
    - Clear the value to fall back to `CUTOVER_START`.
+   - **No task is released before this time** (`RELEASE_GATE_CUTOVER_START=true`, the default): nobody is
+     emailed, reminded, escalated or added to a Teams chat. Until then every open task shows under
+     **Waiting** with "cutover start not reached (starts …)". Tasks already notified keep their status
+     and follow-ups if you move the start later; moving it earlier (or into the past) releases the ready
+     tasks on the agent's next loop, one email each. `RELEASE_GATE_CUTOVER_START=false` (in `.env`, then
+     restart both containers) restores the old behaviour; with no cutover start set there is no gate.
 4. Readiness page → **Resume**. The ready emails of the new cycle go out once, even though the
    old cycle sent the same ones (every idempotency key includes the cycle).
 

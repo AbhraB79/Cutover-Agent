@@ -7,7 +7,12 @@ A task is READY when all of these hold:
   3. planned_start is missing or <= now;
   4. the global pause flag is off;
   5. it has a primary assignee email (otherwise it is 'unassigned_ready' for the
-     Cutover Manager, because FR-03 could not email anyone).
+     Cutover Manager, because FR-03 could not email anyone);
+  6. the release gates (gate_reasons) are open: the effective cutover start has been
+     reached (fix-no-release-before-cutover-start; setting RELEASE_GATE_CUTOVER_START).
+     The gate values are filled into TaskView by task_repo.load_task_views(settings), so
+     the agent (notify_ready) and the categories (engine.categories.classify) read the
+     SAME gate through gate_reasons() and can never disagree.
 
 WHY pure: the agent loop, the UI and the tests all call the same functions with
 an explicit 'now' and 'paused'. No hidden clock or DB reads means the result is
@@ -39,6 +44,8 @@ class TaskView:
     removed: bool = False
     sheet_row: int = 0  # plan order, for stable output
     auto_summary: bool = False  # Phase 12: completed by code from its children, never ready/overdue
+    # Release gate: the effective cutover start while RELEASE_GATE_CUTOVER_START is on, else None (no gate)
+    not_before: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -94,6 +101,18 @@ def blocking_predecessors(task: TaskView, tasks: Mapping[str, TaskView]) -> list
     return out
 
 
+CUTOVER_START_NOT_REACHED = "cutover start not reached"
+
+
+def gate_reasons(task: TaskView, now: datetime) -> list[str]:
+    """Release gates for a Not Started task. THE one place both readiness and the categories read them.
+    WHY separate from the plan's own planned start: the cutover start holds EVERY task, also one with no
+    planned start (undated plans) and one whose planned start is earlier."""
+    if task.not_before is not None and now < task.not_before:
+        return [f"{CUTOVER_START_NOT_REACHED} (starts {task.not_before:%Y-%m-%d %H:%M})"]
+    return []
+
+
 def readiness_reasons(task: TaskView, tasks: Mapping[str, TaskView], now: datetime) -> list[str]:
     """Why the task cannot start yet (ignoring pause and assignee). Empty = can start."""
     reasons: list[str] = []
@@ -108,6 +127,7 @@ def readiness_reasons(task: TaskView, tasks: Mapping[str, TaskView], now: dateti
         reasons.append("waiting on " + ", ".join(_blocker_text(b) for b in blockers))
     if task.planned_start is not None and task.planned_start > now:
         reasons.append(f"planned start {task.planned_start.isoformat()} not reached")
+    reasons += gate_reasons(task, now)
     return reasons
 
 
@@ -139,7 +159,8 @@ def evaluate(tasks: Mapping[str, TaskView], now: datetime, paused: bool) -> Read
             continue  # In Progress / Completed / Blocked / On Hold: not FR-02's business
         reasons = readiness_reasons(task, tasks, now)
         if reasons:
-            starts_at = task.planned_start if task.planned_start and task.planned_start > now else None
+            starts_at = max((t for t in (task.planned_start, task.not_before) if t is not None and t > now),
+                            default=None)
             result.waiting.append(WaitingItem(task.task_id, task.name, reasons,
                                               blocking_predecessors(task, tasks), starts_at))
         elif paused:

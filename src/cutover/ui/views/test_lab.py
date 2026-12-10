@@ -207,8 +207,8 @@ st.subheader("Cutover start time")
 with Session(engine) as s:
     effective, source_label = effective_cutover_start(s, settings)
 st.markdown(f"**Effective:** {_fmt(effective)} ({TZ}) · **source:** {source_label}")
-st.caption("Anchors the forecast, derived planned ends and overdue detection. A Test lab value overrides "
-           "CUTOVER_START until it is cleared.")
+st.caption("Anchors the forecast, derived planned ends and overdue detection. No task is released or emailed "
+           "before it (RELEASE_GATE_CUTOVER_START). A Test lab value overrides CUTOVER_START until it is cleared.")
 if not WRITE:
     locked_note("Cutover start time")
 else:

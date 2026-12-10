@@ -58,7 +58,7 @@ def test_status_reason_and_ladder_stage(env):
     engine, ro, clock, plan = env
     clock.dt = datetime(2026, 12, 5, 10, 20, tzinfo=NOW.tzinfo)
     process_followups(engine, MockMailProvider(engine, clock), settings(), clock)
-    override_status(engine, plan, "C", "On Hold - Manager", "waiting for bank confirmation", actor="m", clock=clock)
+    override_status(engine, plan, "C", "On Hold - Manager", "waiting for bank confirmation", actor="m", clock=clock, settings=settings())
     by = snap(ro, now=clock.dt, role="Leadership").by_id()
     assert by["A"].ladder_stage == "reminder 1" and by["A"].next_followup == "reminder 2"
     assert by["C"].group == "blocked" and by["C"].status_reason == "waiting for bank confirmation"  # On Hold -> Blocked
@@ -67,7 +67,7 @@ def test_status_reason_and_ladder_stage(env):
 
 def test_aggregations(env):
     engine, ro, clock, plan = env
-    override_status(engine, plan, "A", "Completed", "done", actor="m", clock=clock)
+    override_status(engine, plan, "A", "Completed", "done", actor="m", clock=clock, settings=settings())
     rows = snap(ro, role="Leadership").rows
     k = kpis(rows)
     assert (k["total"], k["completed"], k["pct_complete"]) == (5, 1, 20.0)

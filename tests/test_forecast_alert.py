@@ -58,7 +58,7 @@ def test_db_forecast_uses_plan_durations_and_cutover_start(env):
 def test_actual_start_recorded_by_override_drives_the_forecast(env):
     engine, clock, plan, _ = env
     clock.dt = at(8, 10)
-    override_status(engine, plan, "A", IN_PROGRESS, "started on the bridge call", actor="manager", clock=clock)
+    override_status(engine, plan, "A", IN_PROGRESS, "started on the bridge call", actor="manager", clock=clock, settings=settings())
     with Session(engine) as s:
         assert s.get(Task, "A").actual_start_utc is not None
         fc = compute_forecast(s, at(8, 30), settings())

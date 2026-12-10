@@ -49,7 +49,7 @@ def sample_engine(engine, sample_copy):
 
 def views(engine):
     with Session(engine) as s:
-        return load_task_views(s, IST)
+        return load_task_views(s, IST, Settings(database_url="sqlite://"))
 
 
 # --- loading + evaluating the sample ------------------------------------------
@@ -93,7 +93,7 @@ def test_views_convert_times_and_skip_removed(engine, tmp_path):
 
 def test_override_completed_releases_successors(sample_engine):
     with Session(sample_engine) as s, s.begin():
-        rel = set_task_status(s, "TS-PM-002", COMPLETED, "done per call", actor="manager", clock=CLOCK)
+        rel = set_task_status(s, "TS-PM-002", COMPLETED, "done per call", actor="manager", clock=CLOCK, settings=Settings(database_url="sqlite://"))
     released = [t.task_id for t in rel.ready + rel.unassigned_ready]
     assert released == ["TS-LOG-001", "TS-ABAP-001"]
     with Session(sample_engine) as s:
@@ -109,13 +109,13 @@ def test_override_completed_releases_successors(sample_engine):
 
 def test_override_non_completed_releases_nothing(sample_engine):
     with Session(sample_engine) as s, s.begin():
-        rel = set_task_status(s, "TS-PM-002", BLOCKED, "interface down", actor="manager", clock=CLOCK)
+        rel = set_task_status(s, "TS-PM-002", BLOCKED, "interface down", actor="manager", clock=CLOCK, settings=Settings(database_url="sqlite://"))
     assert rel.ready == [] and rel.unassigned_ready == []
 
 
 def test_override_accepts_case_variant(sample_engine):
     with Session(sample_engine) as s, s.begin():
-        set_task_status(s, "TS-PM-002", "completed", "ok", actor="m", clock=CLOCK)
+        set_task_status(s, "TS-PM-002", "completed", "ok", actor="m", clock=CLOCK, settings=Settings(database_url="sqlite://"))
     with Session(sample_engine) as s:
         assert s.get(Task, "TS-PM-002").status == COMPLETED
 
@@ -127,12 +127,12 @@ def test_override_accepts_case_variant(sample_engine):
 )
 def test_override_rejects_bad_input(sample_engine, task_id, status, reason, exc):
     with Session(sample_engine) as s, pytest.raises(exc):
-        set_task_status(s, task_id, status, reason, actor="m", clock=CLOCK)
+        set_task_status(s, task_id, status, reason, actor="m", clock=CLOCK, settings=Settings(database_url="sqlite://"))
 
 
 def test_override_same_status_is_noop(sample_engine):
     with Session(sample_engine) as s, s.begin():
-        set_task_status(s, "TS-PM-002", "Not Started", "no change", actor="m", clock=CLOCK)
+        set_task_status(s, "TS-PM-002", "Not Started", "no change", actor="m", clock=CLOCK, settings=Settings(database_url="sqlite://"))
     with Session(sample_engine) as s:
         assert s.scalars(select(Event).where(Event.event_type == "task_status_override")).first() is None
 
@@ -165,7 +165,7 @@ def test_pause_requires_reason(engine):
 
 def test_events_still_append_only(sample_engine):
     with Session(sample_engine) as s, s.begin():
-        set_task_status(s, "TS-PM-002", COMPLETED, "x", actor="m", clock=CLOCK)
+        set_task_status(s, "TS-PM-002", COMPLETED, "x", actor="m", clock=CLOCK, settings=Settings(database_url="sqlite://"))
     with sample_engine.begin() as conn, pytest.raises(DatabaseError):
         conn.execute(text("DELETE FROM events WHERE event_type='task_status_override'"))
 
@@ -177,8 +177,8 @@ def test_override_starts_new_followup_episode(sample_engine):
     from cutover.engine.status import IN_PROGRESS
 
     with Session(sample_engine) as s, s.begin():
-        set_task_status(s, "TS-PM-002", IN_PROGRESS, "manager checked", actor="m", clock=CLOCK)
-        set_task_status(s, "TS-PM-002", BLOCKED, "interface down", actor="m", clock=CLOCK)
+        set_task_status(s, "TS-PM-002", IN_PROGRESS, "manager checked", actor="m", clock=CLOCK, settings=Settings(database_url="sqlite://"))
+        set_task_status(s, "TS-PM-002", BLOCKED, "interface down", actor="m", clock=CLOCK, settings=Settings(database_url="sqlite://"))
     with Session(sample_engine) as s:
         t = s.get(Task, "TS-PM-002")
         assert t.followup_episode == 2 and t.percent_complete is None and t.actual_end_utc is None
@@ -186,7 +186,7 @@ def test_override_starts_new_followup_episode(sample_engine):
 
 def test_override_completed_sets_percent_and_actual_end(sample_engine):
     with Session(sample_engine) as s, s.begin():
-        set_task_status(s, "TS-PM-002", COMPLETED, "done", actor="m", clock=CLOCK)
+        set_task_status(s, "TS-PM-002", COMPLETED, "done", actor="m", clock=CLOCK, settings=Settings(database_url="sqlite://"))
     with Session(sample_engine) as s:
         t = s.get(Task, "TS-PM-002")
         assert t.percent_complete == 100.0 and t.actual_end_utc == datetime(2026, 12, 5, 4, 30)
@@ -196,14 +196,14 @@ def test_override_status_writes_plan(sample_engine, sample_copy):
     from cutover.engine.task_repo import override_status
 
     plan = ExcelPlanSource(sample_copy)
-    rel, err = override_status(sample_engine, plan, "TS-PM-002", COMPLETED, "done per call", actor="m", clock=CLOCK)
+    rel, err = override_status(sample_engine, plan, "TS-PM-002", COMPLETED, "done per call", actor="m", clock=CLOCK, settings=Settings(database_url="sqlite://"))
     assert err is None and [t.task_id for t in rel.ready + rel.unassigned_ready] == ["TS-LOG-001", "TS-ABAP-001"]
     row = next(r for r in plan.load_tasks().rows if r.get("task_id") == "TS-PM-002")
     assert row.get("status") == COMPLETED and row.get("percent_complete") == 100
     with Session(sample_engine) as s:
         assert s.scalars(select(Event).where(Event.event_type == "plan_updated")).one().actor == "m"
     # same status again: no event, no plan write
-    override_status(sample_engine, plan, "TS-PM-002", COMPLETED, "again", actor="m", clock=CLOCK)
+    override_status(sample_engine, plan, "TS-PM-002", COMPLETED, "again", actor="m", clock=CLOCK, settings=Settings(database_url="sqlite://"))
     with Session(sample_engine) as s:
         assert len(s.scalars(select(Event).where(Event.event_type == "plan_updated")).all()) == 1
 
@@ -215,7 +215,7 @@ def test_override_status_plan_failure_is_audited(sample_engine):
         def update_task(self, task_id, fields):
             raise PermissionError("plan.xlsx is open in Excel")
 
-    _, err = override_status(sample_engine, BrokenPlan(), "TS-PM-002", BLOCKED, "x", actor="m", clock=CLOCK)
+    _, err = override_status(sample_engine, BrokenPlan(), "TS-PM-002", BLOCKED, "x", actor="m", clock=CLOCK, settings=Settings(database_url="sqlite://"))
     assert "PermissionError" in err
     with Session(sample_engine) as s:
         assert s.get(Task, "TS-PM-002").status == BLOCKED  # DB is the source of truth

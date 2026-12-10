@@ -179,12 +179,12 @@ def test_override_starts_new_episode_with_one_new_chat(env):
     engine, clock, plan, _ = env
     run(env, at(10, 31))
     clock.dt = at(11)
-    override_status(engine, plan, "A", "Blocked", "waiting for Basis", actor="manager", clock=clock)
+    override_status(engine, plan, "A", "Blocked", "waiting for Basis", actor="manager", clock=clock, settings=settings())
     rep = run(env, at(11, 5))
     assert rep.posted == ["A"]  # Blocked and still overdue: new episode, new chat
     assert posts(engine, "A") == [("A", 0, "sent"), ("A", 1, "sent")]
     assert run(env, at(12)).posted == []
-    override_status(engine, plan, "A", "On Hold - Manager", "manager takes it", actor="manager", clock=clock)
+    override_status(engine, plan, "A", "On Hold - Manager", "manager takes it", actor="manager", clock=clock, settings=settings())
     assert run(env, at(13)).posted == []  # On Hold: no chat
 
 

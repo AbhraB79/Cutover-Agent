@@ -257,7 +257,7 @@ def test_hold_escalates_with_original_message_then_no_further_action(env):
     assert task(engine, "A").status == ON_HOLD_MANAGER and len(outbox(engine, MGR)) == 1
 
     with Session(engine) as s, s.begin():  # Cutover Manager releases it
-        set_task_status(s, "A", READY_NOTIFIED, "checked with assignee", actor="manager", clock=clock)
+        set_task_status(s, "A", READY_NOTIFIED, "checked with assignee", actor="manager", clock=clock, settings=settings())
     reply(env, "DONE, verified")
     process(env, FakeLLM(result("COMPLETED", 0.99, evidence_quote="DONE, verified")))
     assert task(engine, "A").status == COMPLETED

@@ -183,7 +183,7 @@ def test_the_cutover_manager_email_for_a_non_member_can_be_resent(env):
 def test_a_reply_on_a_completed_task_is_handled_as_email_does(env):
     engine, clock = env
     with Session(engine) as s, s.begin():
-        set_task_status(s, "A", "Completed", "done by phone", actor="manager", clock=clock)
+        set_task_status(s, "A", "Completed", "done by phone", actor="manager", clock=clock, settings=settings())
     post(env, "A", T1, "DONE")
     llm = FakeLLM(result("COMPLETED", 0.95, evidence_quote="DONE"))
     rep = run(env, llm)

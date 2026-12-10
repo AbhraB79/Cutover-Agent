@@ -237,7 +237,7 @@ def test_override_starts_new_episode_counted_from_override(env):
     for t in (at(10, 20), at(10, 50), at(11, 20), at(11, 50)):
         run(env, t)
     clock.dt = at(12)
-    override_status(engine, plan, "A", IN_PROGRESS, "assignee called, still working", actor="manager", clock=clock)
+    override_status(engine, plan, "A", IN_PROGRESS, "assignee called, still working", actor="manager", clock=clock, settings=settings())
     assert all(t != "A" for t, *_ in run(env, at(12, 19)).fired)  # new episode: grace counts from 12:00
     run(env, at(12, 20))
     assert steps(engine, "A")[-1] == (1, "reminder", 1, "sent", T1)

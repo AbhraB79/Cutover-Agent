@@ -166,6 +166,9 @@ src/cutover/
                      #   Skipped/Held per step; escalation addresses only for CM/Leadership viewers
   ui/ladder_panel.py # render_ladder(): overdue-task dropdown + step timeline (Dashboard + Readiness Follow-ups)
   engine/            # deterministic cutover logic (readiness, states, escalation)
+    readiness.py     # FR-02: gate_reasons() = THE release gates (no release before the effective cutover start,
+                     #   RELEASE_GATE_CUTOVER_START), read by readiness_reasons() AND categories.classify();
+                     #   gate values come from task_repo.release_gates() via load_task_views(settings REQUIRED)
     interpreter.py   # reply classification schema + prompt (pure)
     handlers.py      # reply rules decide() + handle_reply(): THE pipeline for email (process_replies) and
                      #   Teams (process_chat_replies: task from the agent's chat_posts thread, sender must be a

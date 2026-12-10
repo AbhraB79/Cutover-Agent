@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     # FR-11 forecast anchor: a root task (no planned start, no predecessors) starts here.
     # Local time in TIMEZONE, e.g. 2026-12-05T08:00. Empty = such tasks "cannot forecast".
     cutover_start: datetime | None = None
+    # Release gate (fix-no-release-before-cutover-start): no task is released or emailed before the
+    # effective cutover start (Test lab setting or CUTOVER_START). false = today's earlier behaviour.
+    # Read only in task_repo.release_gates(). No effective start set = no gate either way.
+    release_gate_cutover_start: bool = True
     # Escalations (FR-08), blocked/backup copies go here; must also be in ALLOWLIST_EMAILS.
     cutover_manager_email: str = ""
 

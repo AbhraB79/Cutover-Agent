@@ -39,7 +39,7 @@ def lab(tmp_path):
     clock = FixedClock(at(9))
     run_import(engine, ExcelPlanSource(plan), settings, clock, actor="test")
     with Session(engine) as s, s.begin():  # progress the new plan must not undo (keep)
-        set_task_status(s, "A", "Completed", "done", actor="manager", clock=clock)
+        set_task_status(s, "A", "Completed", "done", actor="manager", clock=clock, settings=settings)
     yield engine, settings, clock, plan
     engine.dispose()
 
