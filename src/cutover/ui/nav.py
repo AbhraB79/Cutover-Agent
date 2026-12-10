@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from cutover.engine.access import Role
+from cutover.engine.admin_access import ADMIN_VIEWER
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,7 @@ class PageSpec:
     icon: str
     roles: frozenset[Role] | None = None  # None = every role
     default: bool = False
+    admin_only: bool = False  # v0.23: listed ONLY for the Admin viewer (never for a plan role)
 
 
 PAGES = (
@@ -31,13 +33,18 @@ PAGES = (
     PageSpec("views/teams.py", "Simulated Teams", ":material/forum:", roles=frozenset({Role.CUTOVER_MANAGER})),
     PageSpec("views/audit.py", "Audit log", ":material/history:"),
     PageSpec("views/test_lab.py", "Test lab", ":material/science:", roles=frozenset({Role.CUTOVER_MANAGER})),
+    # v0.23 Client Configurability: the Admin sees ONLY this page; the page calls viewer.require_admin_page
+    PageSpec("views/admin.py", "Admin", ":material/admin_panel_settings:", admin_only=True),
 )
 
 
 def pages_for(role: str | None) -> list[PageSpec]:
-    """Pages to list for the stored viewer role; an unknown role counts as Assignee (least privilege)."""
+    """Pages to list for the stored viewer role; an unknown role counts as Assignee (least privilege).
+    The Admin viewer gets only the admin_only pages; no plan role ever gets one."""
+    if role == ADMIN_VIEWER:
+        return [p for p in PAGES if p.admin_only]
     try:
         r = Role(role) if role else Role.ASSIGNEE
     except ValueError:
         r = Role.ASSIGNEE
-    return [p for p in PAGES if p.roles is None or r in p.roles]
+    return [p for p in PAGES if not p.admin_only and (p.roles is None or r in p.roles)]

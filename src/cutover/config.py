@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     # Phase 9: shared password for Cutover Manager write actions in the PoC UI (no login yet).
     # Empty = all UI write actions are disabled.
     ui_admin_password: SecretStr = SecretStr("")
+    # v0.23 Admin tab: its OWN password (never the Cutover Manager's). Empty = the Admin tab stays locked.
+    admin_password: SecretStr = SecretStr("")
+    # v0.23 secret store: Fernet key (cryptography) that encrypts client secrets in the DB.
+    # Empty or invalid = the secret store is locked (fail closed). Later: Azure Key Vault.
+    secrets_encryption_key: SecretStr = SecretStr("")
     mail_from_name: str = "SAP Cutover Agent (PoC)"
     # Named in the banner at the top of every real email ("... run by <owner>"); empty = MAIL_USER.
     mail_owner_name: str = ""
@@ -61,6 +66,8 @@ class Settings(BaseSettings):
     # --- paths ---
     database_url: str = "sqlite:////data/cutover.db"
     plan_path: str = "/data/plan/cutover_plan.xlsx"
+    # v0.23 FileStore root (client logo). Local folder now; Azure Blob / Files later (adapters/file_store.py).
+    file_store_dir: str = Field("/data/files", min_length=1)
 
     # --- behaviour ---
     timezone: str = "Asia/Kolkata"

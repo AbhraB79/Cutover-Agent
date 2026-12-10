@@ -17,16 +17,16 @@ from sqlalchemy.orm import Session
 from cutover.adapters.mail_factory import make_mail_provider
 from cutover.agent.lease import current_holder
 from cutover.clock import SimulatedClock
-from cutover.config import get_settings
 from cutover.db import latest_heartbeat, utcnow_naive
 from cutover.engine.access import Role
+from cutover.engine.allowlist import SOURCE_ADMIN, effective_allowlist
 from cutover.engine.dashboard_email import last_and_next, send_digest
-from cutover.ui.common import get_engine
+from cutover.ui.common import get_engine, local, runtime_settings
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.layout import section, tile_row
 from cutover.ui.viewer import require_role, viewer_sidebar
 
-settings = get_settings()
+settings = runtime_settings()
 tz = settings.tz
 
 st.title("SAP Cutover Agent — status")
@@ -108,6 +108,13 @@ with section("Dashboard email (FR-13)", "Last and next digest to the Cutover Man
         locked_note("Send dashboard email now")
 
 st.subheader("Configuration (secrets masked)")
+with Session(get_engine()) as _s:
+    _allow = effective_allowlist(_s, settings)
+if _allow.source == SOURCE_ADMIN:
+    st.caption(f"Effective allow-list: {len(_allow.emails)} address(es) from the Admin upload of "
+               f"{local(_allow.uploaded_utc)} (ALLOWLIST_EMAILS below shows this effective list).")
+else:
+    st.caption(f"Effective allow-list: {len(_allow.emails)} address(es) from ALLOWLIST_EMAILS (.env).")
 cfg = settings.masked_dict()
 with section("Effective configuration", "Every setting the agent runs with; passwords and keys masked",
              key="sec_status_cfg", count=len(cfg), icon=":material/settings:"):

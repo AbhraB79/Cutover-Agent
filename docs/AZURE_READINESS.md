@@ -10,11 +10,14 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
   - Remove `UI_ADMIN_PASSWORD` once SSO is in place. Until then (Phase 10b) it gates choosing the Cutover Manager viewer; Leadership is still unprotected.
 - ☑ Role-based access is enforced in code (`engine/access.py`, `ui/guard.py`). Tools take the user from the session, never from LLM arguments.
 - ☐ Put the UI behind a private endpoint or VNet integration. Never expose it publicly without SSO.
+- ☐ Map an Entra group to the **Admin** viewer (v0.23 Admin tab) and remove `ADMIN_PASSWORD`. Keep Admin separate from the plan roles: it sees no task data and no chat (`engine/admin_access.py`).
 
 ## Secrets
 - ☐ Move `ANTHROPIC_API_KEY`, the mail credentials and the database password to **Azure Key Vault**. Load them through managed identity into environment variables; the code reads only the environment.
 - ☑ Secrets are masked in the UI and redacted in logs (`redact.py`), and `.env` is never committed or built into the image (`.gitignore`, `.dockerignore`).
 - ☐ Set a key-rotation calendar (RUNBOOK §9).
+- ☐ **Client secrets** (v0.23): add a Key Vault `SecretStore` behind `adapters/secret_store.make_secret_store()`; the local `DbSecretStore` (Fernet, `SECRETS_ENCRYPTION_KEY`) then retires. Keep the write-only UI and the `{"set": …}`-only audit.
+- ☑ The secret store fails closed without its key, never shows or logs a value, and accepts only registered names (`SECRET_NAMES`, empty in 1a).
 
 ## Mail and chat (Microsoft Graph)
 - ☐ **Graph `MailProvider`:**
@@ -29,6 +32,7 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
   - application permissions Chat.Create and ChatMessage.Send, approved by the tenant admin.
 - ☑ Every send goes through reservation (idempotency) + `send_guard` + `OutboundGuard` (`engine/outbound_guard.py`), so a new adapter cannot bypass pause, DRY_RUN, the allow-list, the clock-offset check or the hourly cap.
 - ☐ Replace `ALLOWLIST_EMAILS` with a curated Entra group, or keep the allow-list for the first live go-live.
+- ☑ One effective allow-list (`engine/allowlist.effective_allowlist`): the Admin upload once applied, else `ALLOWLIST_EMAILS`; read from the database at run time by the guard, the adapter, the agent and the UI.
 
 ## Plan source
 - ☐ A `PlanSource` for SharePoint / Smartsheet (FR-01 names Smartsheet on SharePoint). The status write-back must use the API's concurrency control (eTag), not overwrite the file.
@@ -50,6 +54,7 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
   - The offline render in `tests/test_postgres_compat.py` covers it.
 
 ## Runtime
+- ☐ Client files (logo; later more) to **Azure Blob Storage or Azure Files**: implement `adapters/file_store.FileStore` and select it in `make_file_store()`. The database stores keys, never paths.
 - ☐ **Containers:** Azure Container Apps or App Service. Run the agent with **exactly one replica**. The database lease (`agent/lease.py`) also protects against a second one.
 - ☑ Health probes: `python -m cutover.tools.healthcheck agent|ui` (exit code 0 or 1).
 - ☐ Configure liveness and readiness probes to use them; the UI probe is `/_stcore/health`.
@@ -61,6 +66,9 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
   - The agent stays the only writer.
   - It re-checks every rule.
   - It never re-runs a request that was interrupted.
+  - Exception (v0.23): Admin **configuration** (branding, allow-list) is written by the UI directly, in one
+    audited transaction checked by `require_admin()`. It is configuration, not runtime state: the agent reads it
+    at the start of every run, and the guard reads the allow-list live at send time.
 
 ## Observability
 - ☐ Ship the stdout JSON lines to **Log Analytics / Application Insights**. Alert on these events:

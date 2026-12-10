@@ -55,6 +55,27 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
 - A plan without the optional columns must import exactly as before (tests/test_plan_layout_snapshot.py).
   Plan sources are built with adapters.plan_excel.make_plan_source(settings) (header names).
 
+## Admin tab (v0.23, Client Configurability 1a)
+- Admin is a "Viewing as" choice but NOT an engine.access.Role (Role also validates the People sheet): no
+  Principal, so no task data and no chat. Own password ADMIN_PASSWORD (empty = locked), own session key and
+  HMAC context (ui/guard admin_*; engine/admin_access.admin_token): a CM unlock never unlocks Admin and the
+  reverse. nav.pages_for("Admin") = only the Admin page (admin_only); the page calls viewer.require_admin_page();
+  every Admin write calls require_admin(admin, settings) FIRST (tests/test_admin_access.py ADMIN_WRITERS).
+- Client settings: engine/client_settings.EDITABLE is THE registry (1a: branding.name, branding.logo only);
+  precedence valid DB value > .env > default; PROTECTED settings (DRY_RUN, providers, caps, gates, secrets...)
+  never editable. Secrets: adapters/secret_store (Fernet, SECRETS_ENCRYPTION_KEY, fail closed); SECRET_NAMES is
+  empty in 1a and only tests may add names (monkeypatch); values never in events, logs, UI, chat.
+- Files: adapters/file_store.FileStore (LocalFileStore under FILE_STORE_DIR); the DB stores keys, not paths.
+  Logo: engine/branding.process_logo (PNG/JPG by content, re-encoded PNG); ui/branding.render_branding on
+  every page draws nothing when nothing is set.
+- Allow-list: engine/allowlist.effective_allowlist(session, settings) is THE list (Admin upload once applied,
+  else ALLOWLIST_EMAILS; empty = nothing sent). OutboundGuard + IMAP adapter read it live; agent tick, UI pages
+  (ui/common.runtime_settings, never get_settings() in ui/ except common.py and guard.py) and CLIs use
+  resolve_settings() (the SAME object when no upload is in force). `.allowlist_emails` is read only in
+  config.py, engine/allowlist.py, outbound_guard.is_allowlisted (tests/test_allowlist_effective.py).
+  Uploads: untrusted .xlsx, preview first, Confirm replaces the whole list; audit = counts + uploader only.
+- The chat gets no tool for any of this, and chat modules import none of these modules (tests/test_ui_admin.py).
+
 ## Architecture
 - Adapters behind interfaces: PlanSource, MailProvider, ChatProvider, Directory, LLMClient.
   PoC: Excel, mock mail then SMTP/IMAP, mock chat, People sheet, Anthropic API. Azure later: Graph.
@@ -122,6 +143,8 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
 - Simulated Inbox, Simulated Teams and Test lab are Cutover Manager only (nav.pages_for AND
   viewer.require_role on each page); the delete / reset actions keep their own engine checks.
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
+- The Admin tab (v0.23) is Admin only (nav.pages_for AND viewer.require_admin_page on the page); the Cutover
+  Manager, even unlocked, is refused; the engine writes check require_admin() again.
 
 ## Working agreement
 - Work on ONE phase at a time. Propose a plan first, wait for approval.
@@ -155,7 +178,10 @@ src/cutover/
                      #   (combined above 5; read-only), the one "Delete all old-test ..." control (enqueue)
   ui/plan_report.py  # the plan validation report shared by the Plan page and the Test lab
   ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
-  ui/guard.py        # UI_ADMIN_PASSWORD unlock: needed to BE the Cutover Manager viewer (10b) and to write
+  ui/guard.py        # UI_ADMIN_PASSWORD unlock: needed to BE the Cutover Manager viewer (10b) and to write;
+                     #   v0.23: the separate ADMIN_PASSWORD unlock of the Admin viewer (admin_actor())
+  ui/views/admin.py  # v0.23 Admin tab (Admin only): branding, client settings, secrets status, allow-list upload
+  ui/branding.py     # v0.23: client logo + name on every page (nothing set = nothing drawn)
   ui/charts.py       # Plotly builders; light colours from ui/theme.py
   ui/theme.py        # palette "Harbour": ONE source for charts + .streamlit/config.toml (tests/test_theme.py);
                      #   TILE_CSS: tile labels/values wrap, never truncated; smaller font in long-value rows;
@@ -196,6 +222,11 @@ src/cutover/
                      #   offset, hourly-cap circuit breaker) + check_at_send() before ANY provider call
     plan_watch.py    # re-import the plan when the Excel file changes (ignores own write-backs)
     access.py        # roles + visible_task_ids(): THE access gate for dashboard and chat
+    admin_access.py  # v0.23: Admin (not a plan Role), ADMIN_PASSWORD token, require_admin() = THE Admin check
+    client_settings.py # v0.23: EDITABLE registry, precedence DB > .env > default, PROTECTED, audited writes
+    allowlist.py     # v0.23: effective_allowlist() = THE allow-list; resolve_settings(); upload parse/preview/
+                     #   apply/revert/history/template
+    branding.py      # v0.23: process_logo() (PNG/JPG by content, re-encoded), set/remove name + logo
     control_requests.py # UI -> agent request queue: UI enqueues, agent executes first in its tick
     test_lab.py      # test cycles: start_new_cycle, reset_test, reload_plan, shift preview,
                      #   delete_old_cycles + the agent's request handlers (re-check every rule)
@@ -218,6 +249,8 @@ src/cutover/
     chat_guard.py    # precision guard: numbers/IDs/names/emails in a chat answer must come from this
                      #   question's tool results; 1 correction round, else "could not verify" (never shown)
   adapters/          # PlanSource, MailProvider, ChatProvider (chat_base/chat_mock), Directory, LLMClient
+    file_store.py    # v0.23 FileStore + LocalFileStore (FILE_STORE_DIR); Azure Blob/Files later
+    secret_store.py  # v0.23 SecretStore + DbSecretStore (Fernet, SECRETS_ENCRYPTION_KEY); Key Vault later
     plan_excel.py    # Excel PlanSource: writes back only WRITABLE_KEYS; shift_dates() (Start/End
                      #   cells of Task-ID rows) is the one other write, used only by the Test lab
     mail_imap_smtp.py # real mailbox (MAIL_PROVIDER=imap_smtp): SMTP send, read-only IMAP_FOLDER, cursor

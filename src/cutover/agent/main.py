@@ -46,6 +46,7 @@ from cutover.db import (
     to_naive_utc,
     utcnow_naive,
 )
+from cutover.engine.allowlist import resolve_settings
 from cutover.engine.control_requests import run_pending
 from cutover.engine.dashboard_email import send_digest
 from cutover.engine.followups import process_followups
@@ -66,6 +67,7 @@ def tick(
     llm: LLMClient | None = None, plan_source: PlanSource | None = None, chat: ChatProvider | None = None,
 ) -> Heartbeat:
     """One loop iteration. Kept separate from run() so tests can call it directly."""
+    settings = _tick_settings(engine, settings)
     sim_now = clock.now()
     hb = Heartbeat(
         real_utc=utcnow_naive(),
@@ -116,6 +118,19 @@ def tick(
     for name, step in steps:
         run_step(engine, clock, name, step)
     return hb
+
+
+def _tick_settings(engine: Engine, base: Settings) -> Settings:
+    """v0.23: this tick's Settings with the EFFECTIVE allow-list (engine/allowlist.resolve_settings; the
+    same object when no Admin upload is in force). If it cannot be read, FAIL CLOSED: an empty allow-list
+    for this tick (nothing sent, no reply processed), never the possibly wider .env list."""
+    try:
+        with Session(engine) as s:
+            return resolve_settings(s, base)
+    except Exception:  # noqa: BLE001 - DB busy: the next tick retries
+        log.error("allow-list unreadable: nothing sent this tick", exc_info=True,
+                  extra={"fields": {"event": "allowlist_unreadable"}})
+        return base.model_copy(update={"allowlist_emails": []})
 
 
 def run_step(engine: Engine, clock: Clock, name: str, step: Callable[[], None]) -> bool:
@@ -207,7 +222,9 @@ def _log_digest(dr) -> None:  # noqa: ANN001
 
 def run() -> None:
     settings = get_settings()
-    setup_logging(secrets=(settings.anthropic_api_key.get_secret_value(), settings.mail_password.get_secret_value()))
+    setup_logging(secrets=(settings.anthropic_api_key.get_secret_value(), settings.mail_password.get_secret_value(),
+                           settings.ui_admin_password.get_secret_value(), settings.admin_password.get_secret_value(),
+                           settings.secrets_encryption_key.get_secret_value()))
     engine = make_engine(settings.database_url)
     init_db(engine)
     clock = SimulatedClock(engine, settings.tz)

@@ -35,20 +35,19 @@ from cutover.adapters.llm import make_llm_client
 from cutover.adapters.mail_factory import make_mail_provider
 from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
-from cutover.config import get_settings
 from cutover.db import Interpretation, Task
 from cutover.engine import handlers
 from cutover.engine.access import Role
 from cutover.engine.overdue_chat import process_overdue_chats
 from cutover.engine.queries import ChatPostView, ChatView, chat_posts, visible_chats
-from cutover.ui.common import get_engine, get_readonly_engine, local, md_escape
+from cutover.ui.common import get_engine, get_readonly_engine, local, md_escape, runtime_settings
 from cutover.ui.guard import actor, can_write
 from cutover.ui.layout import section
 from cutover.ui.old_tests import DeleteControls, current_description, cycles, old_tests
 from cutover.ui.task_groups import group_by_task
 from cutover.ui.viewer import require_role, viewer_sidebar
 
-settings = get_settings()
+settings = runtime_settings()
 engine = get_engine()
 clock = SimulatedClock(engine, settings.tz)
 tz = settings.tz

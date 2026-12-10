@@ -49,6 +49,7 @@ from cutover.adapters.mail_parse import classify_auto, clean_body, extract_text,
 from cutover.clock import Clock
 from cutover.config import Settings
 from cutover.db import MailboxCursor, Message, record_event, to_naive_utc, utcnow_naive
+from cutover.engine.allowlist import EffectiveAllowList, effective_allowlist
 
 log = logging.getLogger("cutover.mail.imap_smtp")
 
@@ -220,7 +221,7 @@ class ImapSmtpMailProvider(MailProvider):
 
     def send(self, email: OutboundEmail) -> str:
         to = email.to.strip().lower()
-        if to not in self._s.allowlist_emails:  # defence in depth; OutboundGuard decided already
+        if not self._allowed().contains(to):  # defence in depth; OutboundGuard decided already
             raise PermissionError("recipient not in ALLOWLIST_EMAILS")
         msg = self.build_message(email)
         with self._smtp() as conn:
@@ -243,13 +244,19 @@ class ImapSmtpMailProvider(MailProvider):
             raise
         return ro
 
-    def _senders(self) -> list[str]:
+    def _allowed(self) -> EffectiveAllowList:
+        """v0.23: the EFFECTIVE allow-list, read live (engine/allowlist.py), not the startup .env copy."""
+        with Session(self._engine) as s:
+            return effective_allowlist(s, self._s)
+
+    def _senders(self, allowed: EffectiveAllowList) -> list[str]:
         """Allow-listed addresses we search for: never ourselves, never odd characters."""
         me = self._s.mail_user
-        return sorted(a for a in set(self._s.allowlist_emails) if a != me and _SAFE_SEARCH_VALUE.match(a))
+        return sorted(a for a in allowed.emails if a != me and _SAFE_SEARCH_VALUE.match(a))
 
     def fetch_new(self) -> list[InboundEmail]:
-        senders = self._senders()
+        allowed = self._allowed()
+        senders = self._senders(allowed)
         if not senders:
             return []
         stats = {"scanned": 0, "accepted": 0, "ignored": 0}
@@ -267,7 +274,7 @@ class ImapSmtpMailProvider(MailProvider):
                 for uid in batch:
                     stats["scanned"] += 1
                     size, header_bytes = headers.get(uid, (None, b""))
-                    inbound = self._accept(conn, uid, validity, size, header_bytes)
+                    inbound = self._accept(conn, uid, validity, size, header_bytes, allowed)
                     # False: another process (UI button vs agent loop) stored it first
                     if self._commit(uid, validity, inbound) and inbound is not None:
                         stats["accepted"] += 1
@@ -309,7 +316,7 @@ class ImapSmtpMailProvider(MailProvider):
             return cur.last_uid
 
     def _accept(self, conn: _ReadOnlyImap, uid: int, validity: int, size: int | None,
-                header_bytes: bytes) -> InboundEmail | None:
+                header_bytes: bytes, allowed: EffectiveAllowList) -> InboundEmail | None:
         """Exact checks on the headers; the body is fetched only for accepted, non-automatic mail."""
         try:
             h = message_from_bytes(header_bytes, policy=default_policy)
@@ -317,7 +324,7 @@ class ImapSmtpMailProvider(MailProvider):
             subject = clean_header(str(h.get("Subject", "")))
         except Exception:  # noqa: BLE001 - malformed headers: not processed
             return None
-        if not sender or sender == self._s.mail_user or sender not in self._s.allowlist_emails:
+        if not sender or sender == self._s.mail_user or not allowed.contains(sender):
             return None
         task_id = extract_task_tag(subject)
         if task_id is None:

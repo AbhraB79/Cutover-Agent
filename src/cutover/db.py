@@ -476,6 +476,61 @@ class ControlRequest(Base):
     result_json: Mapped[str | None] = mapped_column(Text)
 
 
+class ClientSetting(Base):
+    """v0.23 Admin tab: one client setting (migration 0012). Only keys in
+    engine/client_settings.EDITABLE are ever read or written; precedence DB > .env > safe default."""
+
+    __tablename__ = "client_settings"
+
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_by: Mapped[str] = mapped_column(String(100))
+    updated_utc: Mapped[datetime] = mapped_column(DateTime)
+
+
+class ClientSecret(Base):
+    """v0.23 secret store (adapters/secret_store.DbSecretStore): Fernet ciphertext only, never plain text.
+    key_fingerprint tells a value stored under an older key apart (it then reads as unavailable)."""
+
+    __tablename__ = "client_secrets"
+
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    ciphertext: Mapped[str] = mapped_column(Text)
+    key_fingerprint: Mapped[str] = mapped_column(String(16))
+    updated_by: Mapped[str] = mapped_column(String(100))
+    updated_utc: Mapped[datetime] = mapped_column(DateTime)
+
+
+class AllowlistUpload(Base):
+    """v0.23 allow-list history: one row per applied upload ('replace') or 'revert_to_env'. The latest
+    row decides the effective list's source (engine/allowlist.effective_allowlist). Counts only."""
+
+    __tablename__ = "allowlist_uploads"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    uploaded_utc: Mapped[datetime] = mapped_column(DateTime, index=True)
+    uploaded_by: Mapped[str] = mapped_column(String(100))
+    action: Mapped[str] = mapped_column(String(20))
+    file_sha256: Mapped[str | None] = mapped_column(String(64))
+    rows_read: Mapped[int] = mapped_column(Integer, default=0)
+    valid_count: Mapped[int] = mapped_column(Integer, default=0)
+    invalid_count: Mapped[int] = mapped_column(Integer, default=0)
+    duplicate_count: Mapped[int] = mapped_column(Integer, default=0)
+    added_count: Mapped[int] = mapped_column(Integer, default=0)
+    removed_count: Mapped[int] = mapped_column(Integer, default=0)
+    total_after: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AllowlistEntry(Base):
+    """v0.23: one address of the Admin-uploaded allow-list (replaced as a whole on every upload)."""
+
+    __tablename__ = "allowlist_entries"
+
+    email: Mapped[str] = mapped_column(String(254), primary_key=True)
+    upload_id: Mapped[int] = mapped_column(ForeignKey("allowlist_uploads.id"))
+    added_utc: Mapped[datetime] = mapped_column(DateTime)
+
+
 # Every table with simulated traffic or an idempotency key (migration 0008).
 CYCLE_MODELS: tuple[type[Base], ...] = (Message, Notification, Interpretation, Followup, ChatPost, MockChat,
                                         MockChatMessage, DashboardDigest, ChatReply)

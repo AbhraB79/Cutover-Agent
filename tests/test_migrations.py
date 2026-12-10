@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from cutover.db import Base, init_db, make_engine
 
-HEAD = "0011_review_category"
+HEAD = "0012_admin_config"
 
 
 def version(engine) -> str:
@@ -356,7 +356,7 @@ def test_0011_review_category_upgrade_and_downgrade(tmp_path):
         c.execute(text("INSERT INTO tasks (task_id, name, critical, quarantined, removed, status, created_utc, "
                        "updated_utc) VALUES ('A', 'x', 0, 0, 0, 'Completed', :t, :t)"), {"t": "2026-12-01 00:00:00"})
     init_db(engine)
-    assert version(engine) == "0011_review_category"
+    assert version(engine) == HEAD
     with engine.connect() as c:
         assert tuple(c.execute(text("SELECT review_status, category, status FROM tasks")).one()) == \
             ("No", None, "Completed")
@@ -366,4 +366,30 @@ def test_0011_review_category_upgrade_and_downgrade(tmp_path):
     assert "review_status" not in cols and "category" not in cols
     with engine.connect() as c:
         assert c.execute(text("SELECT status FROM tasks WHERE task_id = 'A'")).scalar_one() == "Completed"
+    engine.dispose()
+
+
+def test_0012_admin_config_is_additive_upgrade_and_downgrade(tmp_path):
+    """v0.23: four new, empty tables; existing data untouched; the downgrade drops only them."""
+    from alembic import command
+
+    from cutover.migrate import alembic_config
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'a.db'}")
+    with engine.begin() as c:
+        command.upgrade(alembic_config(c), "0011_review_category")
+        c.execute(text("INSERT INTO tasks (task_id, name, critical, quarantined, removed, status, created_utc, "
+                       "updated_utc) VALUES ('A', 'x', 0, 0, 0, 'Completed', :t, :t)"), {"t": "2026-12-01 00:00:00"})
+    before = set(inspect(engine).get_table_names())
+    init_db(engine)
+    assert version(engine) == "0012_admin_config"
+    new = {"client_settings", "client_secrets", "allowlist_uploads", "allowlist_entries"}
+    assert set(inspect(engine).get_table_names()) == before | new
+    with engine.connect() as c:
+        assert c.execute(text("SELECT status FROM tasks")).scalar_one() == "Completed"
+        for t in new:
+            assert c.execute(text(f"SELECT COUNT(*) FROM {t}")).scalar_one() == 0
+    with engine.begin() as c:
+        command.downgrade(alembic_config(c), "0011_review_category")
+    assert set(inspect(engine).get_table_names()) == before
     engine.dispose()

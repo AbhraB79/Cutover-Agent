@@ -5,7 +5,8 @@ digest, FR-14 chats, Resend and tools/test_mailbox) asks the same class, in two 
 
 1. check_reserve() - before a notifications / chat_posts row is reserved. All rules:
    idempotency (key already handled), global pause, recipient present and in
-   ALLOWLIST_EMAILS (exact, case-insensitive), and for REAL providers: DRY_RUN, a zero
+   the EFFECTIVE allow-list (engine/allowlist.py: Admin upload, else ALLOWLIST_EMAILS; exact,
+   case-insensitive, read live from the DB), and for REAL providers: DRY_RUN, a zero
    simulated-clock offset and the hourly cap. Reaching the cap is a circuit breaker:
    the caller calls trip(), which pauses the agent and writes an audit event; the UI
    shows a red banner until the Cutover Manager resumes.
@@ -45,6 +46,7 @@ from cutover.db import (
     set_state,
     utcnow_naive,
 )
+from cutover.engine.allowlist import effective_allowlist
 
 # Row states (shared by notifications and chat_posts) that mean "already handled":
 # never sent again automatically (golden rule 5).
@@ -79,7 +81,8 @@ class GuardDecision:
 
 
 def is_allowlisted(recipient: str | None, settings: Settings) -> bool:
-    """Exact address match (case-insensitive); no domains or wildcards."""
+    """Exact address match (case-insensitive); no domains or wildcards. `settings` must come from
+    engine.allowlist.resolve_settings() (agent tick, UI, CLIs), so its list IS the effective one."""
     return bool(recipient) and recipient.strip().lower() in settings.allowlist_emails
 
 
@@ -96,8 +99,11 @@ class OutboundGuard:
         self._settings = settings
         self._clock = clock
 
-    def is_allowlisted(self, recipient: str | None) -> bool:
-        return is_allowlisted(recipient, self._settings)
+    def is_allowlisted(self, recipient: str | None, s: Session | None = None) -> bool:
+        """With a session: the LIVE effective list (v0.23: an Admin upload or revert counts at once)."""
+        if s is None:
+            return is_allowlisted(recipient, self._settings)
+        return effective_allowlist(s, self._settings).contains(recipient)
 
     def check_reserve(self, s: Session, *, is_real: bool, recipient: str | None,
                       existing_state: str | None = None) -> GuardDecision:
@@ -108,7 +114,7 @@ class OutboundGuard:
             return GuardDecision(Verdict.PAUSED, "global pause is on")
         if not recipient:
             return GuardDecision(Verdict.SKIP, NO_RECIPIENT)
-        if not self.is_allowlisted(recipient):
+        if not self.is_allowlisted(recipient, s):
             return GuardDecision(Verdict.SKIP, NOT_ALLOWLISTED)
         if is_real:
             if self._settings.dry_run:
@@ -127,7 +133,8 @@ class OutboundGuard:
         """Last check right before the provider call. None = go; otherwise why not."""
         if is_paused(s):
             return "global pause is on (set after the message was queued)"
-        if any(not self.is_allowlisted(r) for r in recipients):
+        allowed = effective_allowlist(s, self._settings)
+        if any(not allowed.contains(r) for r in recipients):
             return "recipient not in ALLOWLIST_EMAILS (changed after the message was queued)"
         if is_real:
             if self._settings.dry_run:
