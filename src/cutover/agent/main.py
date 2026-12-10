@@ -207,7 +207,9 @@ def _log_digest(dr) -> None:  # noqa: ANN001
 
 def run() -> None:
     settings = get_settings()
-    setup_logging(secrets=(settings.anthropic_api_key.get_secret_value(), settings.mail_password.get_secret_value()))
+    setup_logging(secrets=(settings.anthropic_api_key.get_secret_value(), settings.mail_password.get_secret_value(),
+                           settings.ui_admin_password.get_secret_value(), settings.admin_password.get_secret_value(),
+                           settings.secrets_encryption_key.get_secret_value()))
     engine = make_engine(settings.database_url)
     init_db(engine)
     clock = SimulatedClock(engine, settings.tz)

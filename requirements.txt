@@ -12,3 +12,5 @@ tenacity
 tzdata
 pytest
 pytest-cov
+cryptography==51.0.1
+pillow==13.0.0
