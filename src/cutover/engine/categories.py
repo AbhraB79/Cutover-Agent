@@ -62,7 +62,8 @@ LABEL: dict[Category, str] = {
 DESCRIPTION: dict[Category, str] = {
     Category.READY_NOTIFIED: "The agent has emailed the assignee; waiting for their reply.",
     Category.WAITING: "Not started yet; one or more predecessor tasks are not completed, its planned start "
-                      "time has not arrived, or the cutover start has not been reached.",
+                      "time has not arrived, the cutover start has not been reached, or it is awaiting "
+                      "review (Reviewed is not Yes).",
     Category.BLOCKED: "Marked Blocked by the assignee or Cutover Manager, On Hold - Manager, or quarantined because "
                       "of a plan error. The Cutover Manager can release it, except quarantined tasks, which need the "
                       "plan fixed.",

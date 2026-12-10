@@ -20,9 +20,10 @@ from cutover.adapters.plan_base import PlanSource
 
 from cutover.clock import Clock
 from cutover.config import Settings
-from cutover.db import Task, TaskDep, is_paused, record_event, to_naive_utc, utcnow_naive
+from cutover.db import Task, TaskDep, get_state, is_paused, record_event, to_naive_utc, utcnow_naive
 from cutover.engine.cutover_start import effective_cutover_start
 from cutover.engine.forecast import CutoverForecast, ForecastInput, forecast
+from cutover.engine.plan_import import REVIEWED_YES
 from cutover.engine.readiness import Release, TaskView, newly_ready_after
 from cutover.engine.status import COMPLETED, IN_PROGRESS, canonical
 from cutover.engine.summary import ACTOR as SUMMARY_ACTOR
@@ -39,12 +40,23 @@ class ReleaseGates:
     """The release gates as values (fix-no-release-before-cutover-start). None = that gate is off."""
 
     not_before: datetime | None = None  # the effective cutover start while RELEASE_GATE_CUTOVER_START is on
+    # feat-review-gate: Task IDs whose Reviewed is not Yes, while RELEASE_GATE_REVIEWED is on AND the last
+    # imported plan has a Reviewed column; None = no review gate
+    unreviewed: frozenset[str] | None = None
 
 
 def release_gates(session: Session, settings: Settings) -> ReleaseGates:
-    """THE one place the gate settings are read. No effective cutover start = no start gate (today's rule)."""
+    """THE one place the gate settings are read, and the ONLY reader of the plan's Reviewed value.
+    No effective cutover start = no start gate; no Reviewed column in the plan (or an older database
+    without the app_state key) = no review gate: an old plan layout must never stall."""
+    from cutover.engine.plan_store import REVIEWED_COLUMN_KEY  # local: plan_store imports engine modules
+
     start = effective_cutover_start(session, settings)[0] if settings.release_gate_cutover_start else None
-    return ReleaseGates(not_before=start)
+    unreviewed = None
+    if settings.release_gate_reviewed and get_state(session, REVIEWED_COLUMN_KEY) == "true":
+        unreviewed = frozenset(session.scalars(select(Task.task_id).where(
+            Task.removed.is_(False), Task.review_status != REVIEWED_YES)))
+    return ReleaseGates(not_before=start, unreviewed=unreviewed)
 
 
 def load_task_views(session: Session, tz: tzinfo, settings: Settings) -> dict[str, TaskView]:
@@ -78,6 +90,9 @@ def load_task_views(session: Session, tz: tzinfo, settings: Settings) -> dict[st
             sheet_row=order[t.task_id],
             auto_summary=t.task_id in autos,
             not_before=gates.not_before,
+            # an Auto summary task is never emailed, so the review gate is not about it
+            awaiting_review=gates.unreviewed is not None and t.task_id in gates.unreviewed
+            and t.task_id not in autos,
         )
     return out
 

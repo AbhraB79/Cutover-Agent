@@ -1,8 +1,10 @@
-"""Phase 18 Part 1: optional plan columns "Reviewed" and "Category" are INFORMATION ONLY.
+"""Phase 18 optional plan columns "Reviewed" and "Category".
 
-They are parsed (Yes/No, never guessed as Yes), stored, audited on re-import and shown in reports,
-and they change NOTHING else: the readiness categories, notifications, follow-ups and the forecast
-of a plan with the columns are identical to the same plan without them (current test cycle).
+Both are parsed (Reviewed Yes/No, never guessed as Yes), stored, audited on re-import and shown in reports.
+Category changes NOTHING else. Reviewed is read ONLY by task_repo.release_gates() (feat-review-gate): with
+RELEASE_GATE_REVIEWED on, a task is released only when it is Yes; no other rule reads it. So a plan with
+Reviewed Yes everywhere (or with the gate off) behaves exactly like the same plan without the columns
+(readiness categories, notifications, follow-ups, forecast). tests/test_review_gate.py covers the gate.
 """
 
 from __future__ import annotations
@@ -107,28 +109,29 @@ def test_a_plan_without_the_columns_gets_no_new_note_or_warning(tmp_path):
     engine.dispose()
 
 
-def test_reimport_with_changed_review_is_audited_and_sends_nothing(tmp_path):
+def test_reimport_with_changed_review_is_audited_and_releases_the_task(tmp_path):
     engine, _, plan, settings = _import(tmp_path, [row("A", "Open client", Reviewed="No")])
     clock = FixedClock(at(8, 30))
     notify_ready(engine, MockMailProvider(engine, clock), settings, clock)
     with Session(engine) as s:
-        sent_before = s.query(Notification).count()
+        assert s.query(Notification).count() == 0  # Reviewed No: held by the review gate
     write_plan(plan, [row("A", "Open client", Reviewed="Yes", Category="Finance")], headers=WITH_COLUMNS)
     run_import(engine, make_plan_source(settings, plan), settings, clock, actor="test")
-    notify_ready(engine, MockMailProvider(engine, clock), settings, clock)
     with Session(engine) as s:
-        assert s.query(Notification).count() == sent_before
         [ev] = s.scalars(select(Event).where(Event.event_type == "task_plan_updated")).all()
         assert ev.entity_id == "A" and '"review_status": "No"' in ev.before_json
         assert '"review_status": "Yes"' in ev.after_json and '"category": "Finance"' in ev.after_json
-        assert s.get(Task, "A").status == "Ready - Notified"  # the status the first email set; unchanged
+        assert s.get(Task, "A").status == "Not Started"  # the re-import never changes a status
+    notify_ready(engine, MockMailProvider(engine, clock), settings, clock)
+    with Session(engine) as s:
+        assert s.query(Notification).count() == 1 and s.get(Task, "A").status == "Ready - Notified"
     engine.dispose()
 
 
-# --- information only: no effect on any rule (current cycle) -------------------------------------------
+# --- Category never, Reviewed only through the review gate (current cycle) ------------------------------
 
 
-def _world(tmp_path, name: str, review: str | None) -> dict:
+def _world(tmp_path, name: str, review: str | None, **settings_kw) -> dict:
     """Import, email, let the follow-up ladder run, forecast: everything the rules decide, as plain values."""
     rows = [row("A", "Open client", T1), row("B", "Load data", T2, preds="A"),
             row("C", "Post payments", T1, **{"Backup Email": T2}),
@@ -139,7 +142,7 @@ def _world(tmp_path, name: str, review: str | None) -> dict:
     d = tmp_path / name
     d.mkdir()
     settings = fu_settings().model_copy(update={"database_url": f"sqlite:///{d / 'db.sqlite'}",
-                                                "cutover_manager_email": MGR})
+                                                "cutover_manager_email": MGR, **settings_kw})
     plan = write_plan(d / "plan.xlsx", rows, headers=WITH_COLUMNS if review is not None else None)
     engine = make_engine(settings.database_url)
     init_db(engine)
@@ -174,10 +177,12 @@ def _world(tmp_path, name: str, review: str | None) -> dict:
     return out
 
 
-@pytest.mark.parametrize("review", ["No", "Yes"])
-def test_review_and_category_change_no_rule(tmp_path, review):
-    without = _world(tmp_path, "without", None)
-    with_cols = _world(tmp_path, "with", review)
+@pytest.mark.parametrize("review,gate", [("Yes", True), ("No", False), ("Yes", False)])
+def test_category_never_and_reviewed_only_through_the_gate(tmp_path, review, gate):
+    """Category: no effect, ever. Reviewed Yes (gate on), or any Reviewed with the gate off: identical to the
+    plan without the columns, so nothing but the gate reads Reviewed."""
+    without = _world(tmp_path, "without", None, release_gate_reviewed=gate)
+    with_cols = _world(tmp_path, "with", review, release_gate_reviewed=gate)
     assert without["notifications"] and without["followups"]  # the comparison has something to compare
     for key in ("groups", "rows", "forecast", "notifications", "followups", "statuses"):
         assert with_cols[key] == without[key], key
@@ -186,11 +191,34 @@ def test_review_and_category_change_no_rule(tmp_path, review):
     assert set(without["info"].values()) == {(False, None)}
 
 
+def test_reviewed_no_with_the_gate_on_holds_every_task(tmp_path):
+    held = _world(tmp_path, "held", "No")
+    assert held["notifications"] == [] and held["followups"] == []
+    assert set(held["groups"].values()) == {"waiting"}
+
+
+def test_only_release_gates_reads_reviewed():
+    """Source check: the rule modules never touch review_status / reviewed; in task_repo only release_gates()
+    does. (Display code - queries, chat, stream_progress, ui - may show it; it decides nothing there.)"""
+    import inspect
+
+    from cutover.engine import (categories, followups, forecast, handlers, notifier, overdue_chat, readiness,
+                                summary, task_repo, whatif)
+
+    for mod in (categories, followups, forecast, handlers, notifier, overdue_chat, readiness, summary, whatif):
+        assert "review_status" not in inspect.getsource(mod), mod.__name__
+    src = inspect.getsource(task_repo)
+    gate_src = inspect.getsource(task_repo.release_gates)
+    assert src.count("review_status") == gate_src.count("review_status") == 1
+
+
 # --- Test lab: reload / upload reports; earlier cycles untouched ---------------------------------------
 
 
 def _lab(tmp_path):  # noqa: ANN202
-    engine, _, plan, settings = _import(tmp_path, [row("A", "Open client"), row("B", "Load data", T2)])
+    # Reviewed Yes: these tests are about reload reports and cycles, so the review gate must let them be emailed
+    engine, _, plan, settings = _import(tmp_path, [row("A", "Open client", Reviewed="Yes"),
+                                                   row("B", "Load data", T2, Reviewed="Yes")])
     settings = settings.model_copy(update={"plan_path": str(plan)})
     return engine, settings, plan
 

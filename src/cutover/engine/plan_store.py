@@ -29,6 +29,7 @@ from cutover.db import (
     Task,
     TaskDep,
     record_event,
+    set_state,
     to_json,
     to_naive_utc,
     utcnow_naive,
@@ -42,8 +43,12 @@ PLAN_FIELDS = (
     "backup_email", "support_team_email", "predecessors_raw", "planned_start_utc",
     "planned_end_utc", "duration_min", "stream", "team", "extra_teams", "plan",
     "critical", "quarantined", "quarantine_reason", "removed", "parent_id", "completion_mode",
-    "review_status", "category",  # Phase 18: information only; a change is audited and triggers nothing else
+    "review_status", "category",  # audited; review_status feeds ONLY the review gate (task_repo.release_gates)
 )
+
+
+# feat-review-gate: app_state key, "true" / "false" per import; missing (older database) = no review gate
+REVIEWED_COLUMN_KEY = "plan_has_reviewed_column"
 
 
 def validate_plan(source: PlanSource, settings: Settings) -> ImportReport:
@@ -118,6 +123,8 @@ def persist(s: Session, result: ImportResult, clock: Clock, actor: str) -> None:
     s.execute(delete(SupportTeam))
     s.add_all(SupportTeam(key=t.key, email=t.email) for t in result.support_teams)
 
+    # feat-review-gate: whether THIS plan has a Reviewed column (no column = the review gate never applies)
+    set_state(s, REVIEWED_COLUMN_KEY, "true" if result.has_reviewed_column else "false")
     _save_report(s, report, stamp)
     stamp.event(s, "plan_imported", "plan", report.source, None, report.counts,
                 f"strict={report.strict}")

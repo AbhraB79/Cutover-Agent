@@ -47,8 +47,11 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   overdue, followed up, chatted about or counted in KPIs; visible to Cutover Manager + Leadership only.
 - Phase 18 adds two more OPTIONAL columns (settings PLAN_REVIEWED_COLUMN / PLAN_CATEGORY_COLUMN): "Reviewed"
   (Yes/Y/True/1 = Yes; No/N/False/0/blank = No; else warning bad_reviewed, treated as No) and "Category"
-  (free text). INFORMATION ONLY: no rule (readiness, notify, follow-ups, forecast, categories) may read them
-  (tests/test_review_category.py). Stored as tasks.review_status / tasks.category (migration 0011).
+  (free text). Stored as tasks.review_status / tasks.category (migration 0011). Category is INFORMATION ONLY:
+  no rule may read it. Reviewed is read ONLY by task_repo.release_gates() (feat-review-gate): with
+  RELEASE_GATE_REVIEWED on AND a Reviewed column in the last imported plan (app_state plan_has_reviewed_column),
+  a task is released only when Reviewed = Yes; no other rule (readiness, notify, follow-ups, forecast,
+  categories) reads it (tests/test_review_category.py).
 - A plan without the optional columns must import exactly as before (tests/test_plan_layout_snapshot.py).
   Plan sources are built with adapters.plan_excel.make_plan_source(settings) (header names).
 
@@ -167,7 +170,8 @@ src/cutover/
   ui/ladder_panel.py # render_ladder(): overdue-task dropdown + step timeline (Dashboard + Readiness Follow-ups)
   engine/            # deterministic cutover logic (readiness, states, escalation)
     readiness.py     # FR-02: gate_reasons() = THE release gates (no release before the effective cutover start,
-                     #   RELEASE_GATE_CUTOVER_START), read by readiness_reasons() AND categories.classify();
+                     #   RELEASE_GATE_CUTOVER_START; none while Reviewed is not Yes, RELEASE_GATE_REVIEWED),
+                     #   read by readiness_reasons() AND categories.classify();
                      #   gate values come from task_repo.release_gates() via load_task_views(settings REQUIRED)
     interpreter.py   # reply classification schema + prompt (pure)
     handlers.py      # reply rules decide() + handle_reply(): THE pipeline for email (process_replies) and

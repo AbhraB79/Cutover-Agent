@@ -38,7 +38,7 @@ from cutover.engine.access import Role
 
 DEFAULT_STATUS = "Not Started"
 AUTO, MANUAL = "Auto", "Manual"  # Completion Mode values (blank = Manual)
-REVIEWED_YES, REVIEWED_NO = "Yes", "No"  # Phase 18 Reviewed values (information only)
+REVIEWED_YES, REVIEWED_NO = "Yes", "No"  # Phase 18 Reviewed values (read only by task_repo.release_gates)
 _REVIEWED_YES = frozenset({"yes", "y", "true", "1"})
 _REVIEWED_NO = frozenset({"no", "n", "false", "0"})
 # Phase 12 report codes about summary tasks (shown together in the Plan page / Test lab report)
@@ -144,7 +144,7 @@ class ParsedTask:
     quarantine_reason: str | None = None
     parent_id: str | None = None  # Phase 12: resolved parent Task ID (None = top level or bad link)
     completion_mode: str = MANUAL  # Auto | Manual
-    review_status: str = REVIEWED_NO  # Phase 18: Yes | No, INFORMATION ONLY (no rule reads it)
+    review_status: str = REVIEWED_NO  # Phase 18: Yes | No; the review gate (task_repo.release_gates) reads it
     category: str | None = None  # Phase 18: the plan's free-text Category, information only
     end_derived: bool = False  # planned end = start + duration (no End Date cell)
 
@@ -156,6 +156,9 @@ class ImportResult:
     people: list[PersonRow]
     support_teams: list[SupportTeamRow]
     report: ImportReport
+    # feat-review-gate: the plan HAS a Reviewed column (the adapter creates a 'reviewed' key only for a column
+    # it found). Saved as app_state plan_has_reviewed_column: no column = no review gate (old layouts).
+    has_reviewed_column: bool = False
 
 
 # --- small parsers ------------------------------------------------------------
@@ -324,7 +327,7 @@ def parse_completion_mode(value: Any) -> str:
 def parse_reviewed(value: Any) -> str:
     """Reviewed: Yes / Y / True / 1 -> Yes; No / N / False / 0 / blank -> No (trimmed, any case; Excel
     TRUE/FALSE and 1/0 cells too). Anything else is refused (the caller warns and uses No): never guessed
-    as Yes. Information only: no rule reads it."""
+    as Yes. Only the review gate (task_repo.release_gates) reads the stored value."""
     if value is None or isinstance(value, bool):
         return REVIEWED_YES if value is True else REVIEWED_NO
     if isinstance(value, int | float):
@@ -417,7 +420,8 @@ def build_plan(data: PlanData, *, tz: ZoneInfo, day_hours: float, strict: bool) 
         people=len(people), support_teams=len(teams),
     )
     _finish_counts(report)
-    return ImportResult(tasks=tasks, deps=deps, people=people, support_teams=teams, report=report)
+    return ImportResult(tasks=tasks, deps=deps, people=people, support_teams=teams, report=report,
+                        has_reviewed_column=any("reviewed" in r.values for r in data.rows))
 
 
 def _fail(report: ImportReport, reason: str) -> ImportResult:

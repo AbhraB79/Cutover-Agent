@@ -108,6 +108,8 @@ class TaskRow:
     parent_id: str | None = None  # Phase 12 Parent Task ID
     completion_mode: str = "Manual"
     comments: str | None = None  # the plan's Comments cell + reply notes (untrusted free text)
+    # feat-review-gate: held by the review gate (Not Started, Reviewed not Yes, gate on, plan has the column)
+    awaiting_review: bool = False
 
 
 @dataclass(frozen=True)
@@ -280,7 +282,7 @@ def snapshot(s: Session, principal: Principal, now: datetime, settings: Settings
             schedule_start_derived=v.planned_start is None and tf is not None and tf.baseline_start is not None,
             duration_min=t.duration_min, predecessor_ids=tuple(v.predecessors), assigned_to=t.assigned_to,
             backup_name=t.backup, parent_id=t.parent_id, completion_mode=t.completion_mode or "Manual",
-            comments=t.comments))
+            comments=t.comments, awaiting_review=v.awaiting_review and canonical(v.status) == NOT_STARTED))
     return snap
 
 
@@ -334,7 +336,14 @@ def forecast_kpis(rows: list[TaskRow]) -> dict[str, int]:
     """Counts over the viewer's rows: at risk, on the critical path, cannot be forecast."""
     rows = work_rows(rows)
     return {"at_risk": sum(r.at_risk for r in rows), "on_critical_path": sum(r.on_critical_path for r in rows),
-            "cannot_forecast": sum(r.cannot_forecast is not None for r in rows)}
+            "cannot_forecast": sum(r.cannot_forecast is not None for r in rows),
+            "awaiting_review": awaiting_review(rows)}
+
+
+def awaiting_review(rows: list[TaskRow]) -> int:
+    """Tasks held by the review gate (feat-review-gate), Auto summary tasks left out: ONE count for the
+    Readiness caption, the forecast card note and the chat."""
+    return sum(r.awaiting_review for r in work_rows(rows))
 
 
 def completion_curve(rows: list[TaskRow]) -> dict[str, list[tuple[datetime, int]]]:

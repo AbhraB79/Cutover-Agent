@@ -40,7 +40,7 @@ from cutover.engine.categories import (
     SUMMARY_LABEL,
     Category,
 )
-from cutover.engine.queries import kpis, last_notifications, snapshot, summary_label, work_rows
+from cutover.engine.queries import awaiting_review, kpis, last_notifications, snapshot, summary_label, work_rows
 from cutover.engine.status import ALL_STATUSES
 from cutover.engine.task_repo import load_task_views, override_status
 from cutover.ui.common import get_engine, get_readonly_engine
@@ -197,6 +197,10 @@ with header:
     if paused:
         st.error("Global pause is ON: no task is emailed (ready tasks are 'Held by pause') and no outbound action "
                  "is taken.")
+    held_for_review = awaiting_review(rows)  # feat-review-gate: the same count as the chat and the forecast card
+    if held_for_review:
+        st.caption(f"{held_for_review} tasks awaiting review: held under Waiting until their Reviewed value is Yes "
+                   "in the plan (re-import to release them).")
     if "readiness_flash" in st.session_state:
         kind, msg = st.session_state.pop("readiness_flash")
         getattr(st, kind)(msg)

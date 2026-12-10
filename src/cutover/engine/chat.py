@@ -49,6 +49,7 @@ from cutover.engine.queries import (
     GROUP_LABEL,
     Snapshot,
     TaskRow,
+    awaiting_review,
     completion_curve,
     kpis,
     progress_by,
@@ -98,8 +99,9 @@ SORTS = ("most_late", "plan_order", "planned_start", "planned_end")
 WINDOW_FIELDS = ("start", "end")
 REVIEWED = ("yes", "no")
 TOOLS: list[dict] = [
-    _tool("my_scope", "Who the viewer is (role), how many tasks they can see, the simulated current time and "
-                      "whether the agent is paused. Call this first if unsure.", {}),
+    _tool("my_scope", "Who the viewer is (role), how many tasks they can see, the simulated current time, "
+                      "whether the agent is paused and how many tasks are awaiting review. Call this first if "
+                      "unsure.", {}),
     _tool("ready_for_execution", "Tasks the viewer can see in the category Ready - Notified: emailed and not yet "
                                  "done (status Ready - Notified or In Progress), plus tasks the agent emails on its "
                                  "next tick. Paged (offset/limit); the application shows the page as a table.",
@@ -149,8 +151,8 @@ TOOLS: list[dict] = [
            "count": {"type": ["integer", "null"], "description": f"1 to {MAX_LIST}, or null."}}),
     _tool("progress_summary", "Counts per category (Ready - Notified, Waiting, Blocked, Unassigned ready, Held by "
                               "pause, Completed; they add up to the total) and " + PROGRESS_LABEL + " (share of tasks "
-                              "Completed), grouped by phase or "
-                              "stream.",
+                              "Completed), grouped by phase or stream; overall.awaiting_review = tasks held "
+                              "until their Reviewed value is Yes (they are counted in Waiting).",
           {"group_by": {"type": "string", "enum": ["phase", "stream"]}}),
     _tool("what_is_blocking", "Open (not completed) predecessors of one task.", {"task_id": _TASK_ID}),
     _tool("cutover_schedule", "WHEN is the cutover: its start time and where it comes from, the timezone, now, "
@@ -924,7 +926,8 @@ class ToolBox:
             _NoArgs(**args)
             return {"viewer": self.snap.principal.label, "role": str(self.snap.principal.role),
                     "tasks_visible": len(rows), "now": _when(self.snap.now, self.settings),
-                    "timezone": self.settings.timezone, "agent_paused": self.snap.paused}
+                    "timezone": self.settings.timezone, "agent_paused": self.snap.paused,
+                    "tasks_awaiting_review": awaiting_review(rows)}
         if name == "ready_for_execution":
             a = _ReadyArgs(**args)
             sel = [r for r in rows if r.group == Category.READY_NOTIFIED]
@@ -1002,7 +1005,7 @@ class ToolBox:
             groups = progress_by(rows, a.group_by)
             for g in groups:
                 g[a.group_by] = _txt(g[a.group_by])
-            return {"overall": kpis(rows), "groups": groups}
+            return {"overall": {**kpis(rows), "awaiting_review": awaiting_review(rows)}, "groups": groups}
         raise ValueError(f"unknown tool {name!r}")
 
 

@@ -185,14 +185,23 @@ def _positions(start: datetime | None, planned: datetime | None,
     return clamp((planned - start).total_seconds() / span), clamp((forecast - start).total_seconds() / span)
 
 
-def build_forecast(fv: ForecastView, at_risk: int, tz: tzinfo, start: datetime | None = None) -> ForecastCard:
+def review_note(awaiting: int) -> str:
+    """feat-review-gate: the forecast starts held tasks at 'now' (forecast.py), i.e. it assumes the review
+    happens now. Said on the card only when some task is held (empty otherwise: nothing else changes)."""
+    return f" {awaiting} tasks awaiting review: the forecast assumes they are released now." if awaiting > 0 else ""
+
+
+def build_forecast(fv: ForecastView, at_risk: int, tz: tzinfo, start: datetime | None = None,
+                   awaiting: int = 0) -> ForecastCard:
     """The badge state comes from the engine (fv.available, fv.slipping, fv.slip_min); 'cannot forecast'
-    when data is missing, never a guess. start: the cutover start for the bar (fv.anchor if None)."""
+    when data is missing, never a guess. start: the cutover start for the bar (fv.anchor if None).
+    awaiting: queries.awaiting_review() (forecast_kpis key 'awaiting_review')."""
     cannot = fv.cannot_forecast_total
     if not fv.available or fv.slip_min is None:
         hint = " Set CUTOVER_START, or give root tasks a planned start." if fv.anchor is None else ""
         return ForecastCard(CANNOT, NEUTRAL, "Cannot forecast",
-                            f"No task has enough schedule data ({cannot} task(s) cannot be forecast).{hint}",
+                            f"No task has enough schedule data ({cannot} task(s) cannot be forecast).{hint}"
+                            + review_note(awaiting),
                             _fmt(fv.planned_end, tz), "", at_risk, cannot, None, None, partial=False)
     at_least = "≥ " if fv.lower_bound else ""
     slip = fv.slip_min
@@ -209,6 +218,7 @@ def build_forecast(fv: ForecastView, at_risk: int, tz: tzinfo, start: datetime |
         note = "Forecast cutover end is ahead of plan."
     if fv.lower_bound:
         note += " ≥ = lower bound: a blocked / on-hold task (or one with an unknown start) feeds the end."
+    note += review_note(awaiting)
     p_frac, f_frac = _positions(start or fv.anchor, fv.planned_end, fv.forecast_end)
     return ForecastCard(state, tone, badge, note, _fmt(fv.planned_end, tz), at_least + _fmt(fv.forecast_end, tz),
                         at_risk, cannot, p_frac, f_frac, partial=cannot > 0)
@@ -218,7 +228,8 @@ def build_header(k: dict, fk: dict, fv: ForecastView | None, tz: tzinfo,
                  start: datetime | None = None) -> HeaderModel:
     """k = queries.kpis(rows), fk = queries.forecast_kpis(rows), fv = snapshot.forecast."""
     return HeaderModel(build_hero(k), build_attention(k),
-                       build_forecast(fv, int(fk["at_risk"]), tz, start) if fv is not None else None)
+                       build_forecast(fv, int(fk["at_risk"]), tz, start, int(fk.get("awaiting_review", 0)))
+                       if fv is not None else None)
 
 
 # --- HTML (pure, tested) -----------------------------------------------------------------------------

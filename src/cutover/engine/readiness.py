@@ -9,7 +9,9 @@ A task is READY when all of these hold:
   5. it has a primary assignee email (otherwise it is 'unassigned_ready' for the
      Cutover Manager, because FR-03 could not email anyone);
   6. the release gates (gate_reasons) are open: the effective cutover start has been
-     reached (fix-no-release-before-cutover-start; setting RELEASE_GATE_CUTOVER_START).
+     reached (fix-no-release-before-cutover-start; setting RELEASE_GATE_CUTOVER_START), and
+     the plan's Reviewed value is Yes when the plan has that column (feat-review-gate;
+     setting RELEASE_GATE_REVIEWED).
      The gate values are filled into TaskView by task_repo.load_task_views(settings), so
      the agent (notify_ready) and the categories (engine.categories.classify) read the
      SAME gate through gate_reasons() and can never disagree.
@@ -46,6 +48,8 @@ class TaskView:
     auto_summary: bool = False  # Phase 12: completed by code from its children, never ready/overdue
     # Release gate: the effective cutover start while RELEASE_GATE_CUTOVER_START is on, else None (no gate)
     not_before: datetime | None = None
+    # Review gate: Reviewed is not Yes while RELEASE_GATE_REVIEWED is on and the plan has the column
+    awaiting_review: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,15 +106,19 @@ def blocking_predecessors(task: TaskView, tasks: Mapping[str, TaskView]) -> list
 
 
 CUTOVER_START_NOT_REACHED = "cutover start not reached"
+AWAITING_REVIEW = "awaiting review"
 
 
 def gate_reasons(task: TaskView, now: datetime) -> list[str]:
     """Release gates for a Not Started task. THE one place both readiness and the categories read them.
     WHY separate from the plan's own planned start: the cutover start holds EVERY task, also one with no
     planned start (undated plans) and one whose planned start is earlier."""
+    reasons = []
     if task.not_before is not None and now < task.not_before:
-        return [f"{CUTOVER_START_NOT_REACHED} (starts {task.not_before:%Y-%m-%d %H:%M})"]
-    return []
+        reasons.append(f"{CUTOVER_START_NOT_REACHED} (starts {task.not_before:%Y-%m-%d %H:%M})")
+    if task.awaiting_review:
+        reasons.append(AWAITING_REVIEW)
+    return reasons
 
 
 def readiness_reasons(task: TaskView, tasks: Mapping[str, TaskView], now: datetime) -> list[str]:

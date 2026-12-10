@@ -111,13 +111,27 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
 
 ### Plan columns "Reviewed" and "Category" (Phase 18)
 
-- **Information only.** `Reviewed` (Yes/No) and `Category` (free text) never change readiness, emails,
-  reminders, escalation, the forecast or the readiness categories.
+- **`Category` is information only.** It never changes readiness, emails, reminders, escalation, the
+  forecast or the readiness categories.
+- **`Reviewed` gates the release** (`RELEASE_GATE_REVIEWED=true`, the default): a task is released (first
+  email) only when its Reviewed value is Yes, in addition to every other rule (cutover start reached,
+  predecessors done, assignee, planned start, no pause, not quarantined). Blank or No = held: the task
+  shows under **Waiting** with "awaiting review", the Readiness page shows "N tasks awaiting review", and
+  the forecast card says the forecast assumes they are released now. Nothing else on the Dashboard changes.
+  - It applies only when the **last imported plan has a Reviewed column**; an older plan without it is
+    never held. `RELEASE_GATE_REVIEWED=false` (in `.env`, then `docker compose up -d --force-recreate`)
+    switches the gate off.
+  - **When a review is done:** set Reviewed to Yes in the Excel and save. The agent re-imports the plan on
+    its next loop (or use Test lab → Reload plan data); the change is audited (`task_plan_updated`), the
+    task's status and the test cycle are untouched, and the task is released on the following loop.
+    There is no in-app "mark reviewed" control.
+  - Tasks already notified, in progress or completed are never affected by a later Reviewed change.
 - **Header names:** `Reviewed` and `Category` by default; set `PLAN_REVIEWED_COLUMN` / `PLAN_CATEGORY_COLUMN`
   for other names. A plan without them works as before.
 - **Warning `bad_reviewed`** (Plan & Validation and Test lab reports, "Warnings by type"): a Reviewed cell
   that is not Yes/Y/True/1 or No/N/False/0/blank. The task counts as **not reviewed**; fix the cell and save.
-- **A changed value** is audited on re-import (`task_plan_updated`) and triggers nothing else.
+- **A changed value** is audited on re-import (`task_plan_updated`); for Reviewed, a task that becomes
+  Yes is released on the next loop (above).
 - **Upgrading to Phase 18** adds migration `0011_review_category` (2 columns on `tasks`; existing tasks:
   Reviewed No, no Category). Take a backup first (section 8):
   `docker compose exec agent python -m cutover.tools.backup_db`, then `docker compose up --build -d`.

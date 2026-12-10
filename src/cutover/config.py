@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     # effective cutover start (Test lab setting or CUTOVER_START). false = today's earlier behaviour.
     # Read only in task_repo.release_gates(). No effective start set = no gate either way.
     release_gate_cutover_start: bool = True
+    # Review gate (feat-review-gate): a task is released only when the plan's Reviewed value is Yes, IF the
+    # last imported plan has a Reviewed column (app_state plan_has_reviewed_column). false = no review gate.
+    # Read only in task_repo.release_gates().
+    release_gate_reviewed: bool = True
     # Escalations (FR-08), blocked/backup copies go here; must also be in ALLOWLIST_EMAILS.
     cutover_manager_email: str = ""
 
