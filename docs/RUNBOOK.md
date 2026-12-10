@@ -54,6 +54,23 @@ expires after 3 × poll interval (real time) and a restarted agent takes over.
   - sending the digest.
 - With an empty `UI_ADMIN_PASSWORD`, nobody can view as Cutover Manager, so every write action is disabled.
 - Failed unlock attempts are audited (`ui_unlock_failed`). Audit rows name the viewer, e.g. `ui:Cutover Manager`.
+- **Admin tab (v0.23).** Choose the viewer "Admin" and enter `ADMIN_PASSWORD`. It is separate
+  from `UI_ADMIN_PASSWORD`; neither unlock opens the other. "Lock (leave Admin)" ends it.
+  - While `ADMIN_PASSWORD` is empty, the tab stays locked.
+  - The Admin sees only the Admin tab; the Cutover Manager cannot open it.
+  - Failed attempts are audited (`admin_unlock_failed`); changes are audited as
+    `client_setting_changed`, `allowlist_replaced`, `allowlist_reverted`, `secret_set` and
+    `secret_cleared`, with actor `ui:Admin`.
+- **Allow-list upload (Admin tab).**
+  1. "Download template", fill in the addresses, upload the `.xlsx` and click Preview.
+  2. Check the counts, the invalid rows and who would be added or removed. Nothing has changed yet.
+  3. If `CUTOVER_MANAGER_EMAIL` is not on the new list, tick "I understand" first. Then click
+     "Confirm and replace the list".
+
+  The upload then IS the allow-list for sending AND for reading replies. The OutboundGuard reads it
+  live; the agent reads it on its next run. Adding an address releases that person's earlier skipped
+  notifications on a later run (subject to DRY_RUN and the pause). "Revert to .env list" goes back to
+  `ALLOWLIST_EMAILS`. The Status page shows which list is in force.
 
 ## 3. Pause and resume (FR-09)
 
@@ -223,6 +240,13 @@ Readiness page → +15 min / +1 h / +1 day / Jump / Reset.
 5. Check that the Status page shows `****` and the agent log shows no `llm_not_configured` warning.
 
 Changing `UI_ADMIN_PASSWORD` logs out every UI session that was unlocked.
+Changing `ADMIN_PASSWORD` locks every unlocked Admin session.
+
+**`SECRETS_ENCRYPTION_KEY` (v0.23 secret store).** Generate a key with
+`docker compose run --rm agent python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
+and put it in `.env`. If the key is missing or invalid, the store is locked: nothing is read or written.
+Secrets stored under an old key can no longer be read after the key changes, so after a rotation set
+each secret again in the Admin tab. Never back up `.env` together with the database.
 
 ## 10. LLM outage
 

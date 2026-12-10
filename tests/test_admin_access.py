@@ -67,6 +67,8 @@ def test_actor_repr_never_shows_the_token():
 ADMIN_WRITERS = {
     "engine/client_settings.py": {"set_value", "clear_value"},
     "adapters/secret_store.py": {"set", "clear"},
+    "engine/allowlist.py": {"apply_upload", "revert_to_env"},
+    "engine/branding.py": {"set_logo", "remove_logo", "set_name", "remove_name"},
 }
 
 

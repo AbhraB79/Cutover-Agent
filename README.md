@@ -253,6 +253,46 @@ How it stays safe:
   0008), so an old rehearsal can never suppress a new one's emails.
 - **The hourly send cap counts across all cycles.**
 
+## Admin tab (v0.23, Client Configurability 1a)
+
+A separate **Admin** viewer configures the client deployment. Nothing in the Admin tab talks to
+an outside service, and with nothing configured every screen and every agent action is exactly as
+before.
+
+- **Access:** choose "Admin" under "Viewing as" and enter `ADMIN_PASSWORD`. This is a separate password
+  from `UI_ADMIN_PASSWORD`, and unlocking one never unlocks the other. While `ADMIN_PASSWORD` is empty, the tab
+  stays locked. The Admin sees **only** the Admin tab: no task data and no chat, because Admin is not a
+  plan role. The Cutover Manager cannot open the tab. Every write also checks the Admin in the engine
+  (`engine/admin_access.require_admin`).
+- **Branding:** an optional client name (up to 60 characters, plain text) and logo (PNG or JPG only,
+  checked by content, at most 1 MB and 4096 px, re-encoded as a PNG of at most 512 px with no metadata).
+  Both appear on every page for every role, and Remove clears them. Files go through
+  `adapters/file_store.FileStore` (local folder `FILE_STORE_DIR`; Azure Blob or Files later).
+- **Client settings:** a key/value store (`client_settings` table, `engine/client_settings.py`).
+  Precedence: a valid database value, then `.env`, then the safe default. In 1a only the branding keys
+  are editable. Safety settings (DRY_RUN, providers, caps, gates, thresholds, paths, secrets) can never
+  be edited there.
+- **Secrets:** `adapters/secret_store.py` encrypts with Fernet using `SECRETS_ENCRYPTION_KEY`. A missing
+  key locks the store (fail closed). The tab shows only whether a secret is set, and when it changed.
+  No secret is used yet in 1a.
+- **Allow-list upload:** an `.xlsx` whose first sheet has a column named Email, Email ID, Email Address
+  or E-mail ("Download template" gives a sample). The upload replaces the whole list after a preview:
+  - the preview shows rows read, valid, invalid with reasons, duplicates, and who would be added or
+    removed;
+  - nothing changes until Confirm;
+  - an upload with no valid address is refused;
+  - if `CUTOVER_MANAGER_EMAIL` is missing from the new list, Confirm needs an "I understand" tick;
+  - formulas are refused and never evaluated;
+  - limits: 2 MB and 2,000 addresses.
+
+  Once an upload is applied, **it is the effective allow-list**. Otherwise `ALLOWLIST_EMAILS` from
+  `.env` is used, and "Revert to .env list" returns to it. An empty list sends nothing.
+  `engine/allowlist.effective_allowlist()` is the one function every reader uses: the OutboundGuard and
+  the IMAP adapter read it live, and the agent tick, the UI pages and the CLIs read it through
+  `resolve_settings()`. Assignees who are not on the list are skipped as before, and their
+  notifications are sent once their address is added. The history and the audit events hold counts
+  and the uploader only, never addresses.
+
 ## Quick start
 
 ```bash
@@ -260,6 +300,8 @@ cp .env.example .env            # then edit .env (never commit it)
 #   ALLOWLIST_EMAILS=...        exact addresses that may receive mail
 #   CUTOVER_MANAGER_EMAIL=...
 #   UI_ADMIN_PASSWORD=...       long random value; needed for every UI write action
+#   ADMIN_PASSWORD=...          optional; a DIFFERENT value; unlocks the Admin tab
+#   SECRETS_ENCRYPTION_KEY=...  optional Fernet key for the secret store (see .env.example)
 #   CUTOVER_START=2026-12-05T08:00   anchors a plan without dates
 #   ANTHROPIC_API_KEY=...       optional; without it replies go On Hold for the manager
 mkdir -p data/plan && cp data/sample/Cutover_Sample_File.xlsx data/plan/cutover_plan.xlsx
@@ -291,6 +333,10 @@ and the switch-over steps are in `docs/RUNBOOK.md` section 12.
 All settings are environment variables, validated at start-up (`src/cutover/config.py`).
 `.env.example` lists every one with its safe default. Secrets live only in `.env` / the
 environment, are masked on the Status page and redacted in logs.
+
+v0.23: client settings that the Admin may change at run time are stored in the database
+(precedence: a valid database value, then `.env`, then the safe default; see "Admin tab").
+The effective allow-list is the Admin upload once one is applied, else `ALLOWLIST_EMAILS`.
 
 ## Dashboard: Cutover readiness by category and stream (Phase 19)
 
@@ -368,7 +414,7 @@ timers, DRY_RUN, mock providers) and passes the same way under
 `docker run` and `docker compose run`. A test that needs a setting sets
 it with `monkeypatch.setenv`. Guarded by `tests/test_env_isolation.py`.
 
-The suite has about 680 tests. Notable ones:
+The suite has about 1,510 tests (v0.23: 1511 passed + 1 expected failure). Notable ones:
 
 - **End-to-end:** `tests/test_e2e_scenario.py` runs a whole cutover on a generated plan through the real agent loop with time travel.
 - **Coverage:** about 93% of `src/cutover`, measured with branch coverage. The Streamlit view scripts are tested with AppTest and are not counted in that figure.

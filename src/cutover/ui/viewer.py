@@ -16,10 +16,13 @@ import streamlit as st
 from sqlalchemy.orm import Session
 
 from cutover.engine.access import AccessError, Principal, Role, known_people, known_streams, make_principal
+from cutover.engine.admin_access import ADMIN_VIEWER, AdminActor
 from cutover.ui.common import get_engine
-from cutover.ui.guard import is_unlocked, lock_button, unlock_box
+from cutover.ui.guard import admin_actor, admin_lock_button, admin_unlock_box, is_unlocked, lock_button, unlock_box
 
-_ROLES = [r.value for r in Role]
+# v0.23: "Admin" is a viewer choice but NOT a plan Role: it gets no Principal, so every data page and the
+# chat refuse it; it only opens the Admin tab (require_admin_page).
+_ROLES = [r.value for r in Role] + [ADMIN_VIEWER]
 
 
 def _keep(widget_key: str, store_key: str) -> None:
@@ -47,6 +50,13 @@ def viewer_sidebar() -> Principal | None:
     stream = _pick("Stream", streams, "viewer_stream", "viewer_stream_w") if role == Role.WORKSTREAM_LEAD else None
     st.sidebar.caption("PoC: pick the viewer here (later: the signed-in user). What each role may see is "
                        "enforced in code; the chatbot cannot change it.")
+    if role == ADMIN_VIEWER:  # v0.23: its own password; never a Principal (no task data, no chat)
+        if admin_actor() is None:
+            admin_unlock_box()
+            st.sidebar.info("Enter the Admin password to open the Admin tab.")
+        else:
+            admin_lock_button()
+        return None
     if role == Role.CUTOVER_MANAGER:  # Phase 10b: the role itself needs the password
         if not is_unlocked():
             unlock_box()
@@ -75,3 +85,15 @@ def require_role(principal: Principal | None, *roles: Role, page: str) -> Princi
         st.error(f"🔒 Access denied: the {page} page is for the {who} only.")
         st.stop()
     return principal
+
+
+def require_admin_page() -> AdminActor:
+    """THE gate for the Admin tab (v0.23): call right after viewer_sidebar(), before reading anything.
+    Only a session that chose the Admin viewer AND entered ADMIN_PASSWORD passes; the Cutover Manager
+    (even unlocked) and every other role are refused. Engine writes check require_admin() again."""
+    admin = admin_actor()
+    if admin is None:
+        st.error("🔒 Access denied: the Admin page is for the Admin only (choose the Admin viewer and enter "
+                 "the Admin password; it stays locked while ADMIN_PASSWORD is not set).")
+        st.stop()
+    return admin
