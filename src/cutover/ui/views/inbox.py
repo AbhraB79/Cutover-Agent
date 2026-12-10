@@ -38,12 +38,12 @@ from cutover.adapters.mail_factory import make_mail_provider
 from cutover.adapters.mail_mock import simulate_reply
 from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
-from cutover.config import get_settings
 from cutover.db import Followup, Interpretation, Message, Notification, Person, Task
 from cutover.engine import handlers
 from cutover.engine.access import Role
+from cutover.engine.allowlist import effective_allowlist
 from cutover.engine.notifier import RESENDABLE, resend_notification, run_now
-from cutover.ui.common import get_engine, local, md_escape
+from cutover.ui.common import get_engine, local, md_escape, runtime_settings
 from cutover.ui.guard import actor, can_write
 from cutover.ui.inbox_mail import MailItem, mail_label
 from cutover.ui.layout import section
@@ -54,7 +54,7 @@ from cutover.ui.viewer import require_role, viewer_sidebar
 REPLY_KINDS = ["DONE", "BLOCKED", "UNAVAILABLE", "(free text only)"]
 ALL = "All recipients"
 
-settings = get_settings()
+settings = runtime_settings()
 engine = get_engine()
 clock = SimulatedClock(engine, settings.tz)
 is_mock = settings.mail_provider == "mock"
@@ -84,7 +84,8 @@ with Session(engine) as s:
     addresses |= set(s.scalars(select(Person.email)))
     addresses |= set(s.scalars(select(Task.primary_email).where(Task.primary_email.is_not(None))))
     task_names = dict(s.execute(select(Task.task_id, Task.name)).all())
-PEOPLE = sorted({e for e in addresses | set(settings.allowlist_emails) if e})
+    allowed = effective_allowlist(s, settings).emails  # v0.23: the effective list (Admin upload or .env)
+PEOPLE = sorted({e for e in addresses | allowed if e})
 pick = st.selectbox("Recipient", [ALL, *PEOPLE], key="inbox_person",
                     help="Optional filter for all three sections. Default: every recipient.")
 WHO = None if pick == ALL else pick

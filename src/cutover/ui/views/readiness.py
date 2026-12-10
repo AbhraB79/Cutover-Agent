@@ -26,7 +26,6 @@ from sqlalchemy.orm import Session
 from cutover.adapters.mail_factory import make_mail_provider
 from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
-from cutover.config import get_settings
 from cutover.db import is_paused, record_event, set_paused, to_naive_utc
 from cutover.engine import followups
 from cutover.engine.categories import DESCRIPTION as CATEGORY_DESCRIPTION
@@ -43,7 +42,7 @@ from cutover.engine.categories import (
 from cutover.engine.queries import awaiting_review, kpis, last_notifications, snapshot, summary_label, work_rows
 from cutover.engine.status import ALL_STATUSES
 from cutover.engine.task_repo import load_task_views, override_status
-from cutover.ui.common import get_engine, get_readonly_engine
+from cutover.ui.common import get_engine, get_readonly_engine, runtime_settings
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.ladder_panel import render_ladder
 from cutover.ui.ladder_view import overdue_options
@@ -51,7 +50,7 @@ from cutover.ui.layout import section, tile_row
 from cutover.ui.task_groups import matches
 from cutover.ui.viewer import viewer_sidebar
 
-settings = get_settings()
+settings = runtime_settings()
 engine = get_engine()
 tz = settings.tz
 clock = SimulatedClock(engine, tz)

@@ -14,13 +14,12 @@ import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from cutover.config import get_settings
 from cutover.db import Task
 from cutover.engine.queries import AUDIT_LIMITS, audit_log
-from cutover.ui.common import get_readonly_engine, md_escape
+from cutover.ui.common import get_readonly_engine, md_escape, runtime_settings
 from cutover.ui.viewer import viewer_sidebar
 
-settings = get_settings()
+settings = runtime_settings()
 ALL = "All tasks"
 SECRETS = tuple(v.get_secret_value() for v in (settings.anthropic_api_key, settings.mail_password,
                                                settings.ui_admin_password) if v.get_secret_value())

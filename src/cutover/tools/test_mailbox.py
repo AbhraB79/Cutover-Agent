@@ -35,6 +35,7 @@ from cutover.adapters.mail_imap_smtp import ImapSmtpMailProvider
 from cutover.clock import Clock, SimulatedClock
 from cutover.config import Settings, get_settings
 from cutover.db import Notification, init_db, make_engine, to_naive_utc
+from cutover.engine.allowlist import effective_allowlist, resolve_settings
 from cutover.engine.notifier import KIND_MAILBOX_TEST, NoteKey, NotifyReport, deliver, prepare_notification
 from cutover.redact import safe_error
 
@@ -71,13 +72,16 @@ def main(argv: list[str] | None = None, *, settings: Settings | None = None,
     if to != me and (to.rpartition("@")[2] != me.rpartition("@")[2]
                      or to.rpartition("@")[0].split("+")[0] != me.rpartition("@")[0]):
         return _fail("--to must be MAIL_USER or a plus address of it (the test only mails your own mailbox)")
-    if to not in settings.allowlist_emails:
-        return _fail(f"{'MAIL_USER' if to == me else '--to'} is not in ALLOWLIST_EMAILS "
-                     "(the test email goes only to allow-listed addresses)")
 
     engine = make_engine(settings.database_url)
     try:
         init_db(engine)
+        with Session(engine) as s:  # v0.23: the EFFECTIVE allow-list (Admin upload, else ALLOWLIST_EMAILS)
+            settings = resolve_settings(s, settings)
+            allowed = effective_allowlist(s, settings)
+        if not allowed.contains(to):
+            return _fail(f"{'MAIL_USER' if to == me else '--to'} is not in ALLOWLIST_EMAILS "
+                         "(the test email goes only to allow-listed addresses)")
         clock = SimulatedClock(engine, settings.tz)
         try:
             provider = provider_factory(settings, engine, clock)

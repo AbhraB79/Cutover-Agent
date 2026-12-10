@@ -21,7 +21,6 @@ import streamlit as st
 from sqlalchemy.orm import Session
 
 from cutover.clock import SimulatedClock
-from cutover.config import get_settings
 from cutover.engine.access import Role
 from cutover.engine.categories import DESCRIPTION as CATEGORY_DESCRIPTION
 from cutover.engine.categories import LABEL as CATEGORY_LABEL
@@ -37,7 +36,7 @@ from cutover.engine.queries import (
     snapshot,
 )
 from cutover.ui import charts
-from cutover.ui.common import get_engine, get_readonly_engine, md_escape
+from cutover.ui.common import get_engine, get_readonly_engine, md_escape, runtime_settings
 from cutover.ui.dashboard_header import build_header, render_header
 from cutover.ui.category_tree import render_category_tree
 from cutover.ui.stream_progress import render_stream_progress
@@ -47,7 +46,7 @@ from cutover.ui.layout import section, tile_row
 from cutover.ui.viewer import viewer_sidebar
 
 REFRESH_SECONDS = 30
-settings = get_settings()
+settings = runtime_settings()
 engine = get_engine()
 clock = SimulatedClock(engine, settings.tz)
 tz = settings.tz

@@ -24,17 +24,16 @@ from sqlalchemy.orm import Session
 
 from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
-from cutover.config import get_settings
 from cutover.db import Event, Person, PlanImport, SupportTeam, Task, TaskDep
 from cutover.engine.plan_import import ImportReport
 from cutover.engine.plan_store import latest_import, report_of, run_import, validate_plan
-from cutover.ui.common import get_engine, local
+from cutover.ui.common import get_engine, local, runtime_settings
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.layout import section
 from cutover.ui.plan_report import render_report
 from cutover.ui.viewer import viewer_sidebar
 
-settings = get_settings()
+settings = runtime_settings()
 engine = get_engine()
 
 st.title("Plan & Validation")

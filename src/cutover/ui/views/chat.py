@@ -23,12 +23,11 @@ import streamlit as st
 
 from cutover.adapters import llm as llm_mod
 from cutover.clock import SimulatedClock
-from cutover.config import get_settings
 from cutover.engine.access import Role
 from cutover.engine.chat import answer_question, record_chat_audit
 from cutover.ui import charts, chat_progress
 from cutover.ui.chat_table import column_widths
-from cutover.ui.common import get_engine, get_readonly_engine, md_escape
+from cutover.ui.common import get_engine, get_readonly_engine, md_escape, runtime_settings
 from cutover.ui.viewer import viewer_sidebar
 
 ACTOR = "ui"
@@ -39,7 +38,7 @@ EXAMPLES = {
     Role.LEADERSHIP: "Will the cutover finish on time, and what is on the critical path?",
 }
 
-settings = get_settings()
+settings = runtime_settings()
 engine = get_engine()
 clock = SimulatedClock(engine, settings.tz)
 

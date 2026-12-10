@@ -20,7 +20,6 @@ import streamlit as st
 from sqlalchemy.orm import Session
 
 from cutover.clock import SimulatedClock
-from cutover.config import get_settings
 from cutover.db import TestCycle, current_cycle_id
 from cutover.engine import control_requests as cr
 from cutover.engine.access import Role
@@ -37,7 +36,7 @@ from cutover.engine.test_lab import (
     validate_upload,
 )
 from cutover.engine.plan_store import latest_import, report_of
-from cutover.ui.common import get_engine, local
+from cutover.ui.common import get_engine, local, runtime_settings
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.plan_report import render_report
 from cutover.ui.viewer import require_role, viewer_sidebar
@@ -48,7 +47,7 @@ CURRENT, UPLOAD = "Current file", "Upload a new .xlsx"
 KEEP_LABEL, RESET_LABEL = "Keep statuses", "Reset statuses (new test cycle)"
 AT, NOW_PLUS, CLEAR = "Date and time", "Now + N minutes", "Clear (use CUTOVER_START)"
 
-settings = get_settings()
+settings = runtime_settings()
 engine = get_engine()
 clock = SimulatedClock(engine, settings.tz)
 TZ = settings.timezone

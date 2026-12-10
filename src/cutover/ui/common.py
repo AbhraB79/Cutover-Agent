@@ -11,7 +11,7 @@ from sqlalchemy import Engine
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from cutover.config import get_settings
+from cutover.config import Settings, get_settings
 from cutover.db import (
     PAUSE_CAUSE_CIRCUIT_BREAKER,
     Event,
@@ -21,6 +21,7 @@ from cutover.db import (
     make_readonly_engine,
     pause_cause,
 )
+from cutover.engine.allowlist import resolve_settings
 
 
 @st.cache_resource
@@ -43,6 +44,19 @@ def get_readonly_engine() -> Engine:
     """Read-only connection for the dashboard and the chatbot (writes fail in SQLite itself)."""
     get_engine()  # make sure the schema exists before opening read-only
     return make_readonly_engine(get_settings().database_url)
+
+
+def runtime_settings() -> Settings:
+    """Settings for this page run (v0.23): allowlist_emails is the EFFECTIVE allow-list
+    (engine/allowlist.resolve_settings: the SAME object as get_settings() while no Admin upload is in force).
+    Every UI page takes its Settings from here; tests/test_allowlist_effective.py checks it statically.
+    Unreadable -> fail closed (empty allow-list), never the possibly wider .env list."""
+    base = get_settings()
+    try:
+        with Session(get_engine()) as s:
+            return resolve_settings(s, base)
+    except Exception:  # noqa: BLE001 - DB busy: nothing may be mailed from this run
+        return base.model_copy(update={"allowlist_emails": []})
 
 
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~$:])")
