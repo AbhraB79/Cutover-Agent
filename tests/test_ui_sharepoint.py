@@ -1,5 +1,7 @@
 """v0.26 Admin "Microsoft connection" and SharePoint "Plan source", Status / Dashboard / Plan / Test lab under a
-SharePoint source (AppTest, MS_GRAPH_MODE=mock: no network, every screen says MOCK)."""
+SharePoint source (AppTest, MS_GRAPH_MODE=mock: no network, every screen says MOCK).
+v0.27: the plan source + write-back + Acknowledge moved to the Cutover Manager's Production Cutover page (same
+assertions; page and widget keys changed on purpose); the Microsoft connection stays with the Admin."""
 
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ pytestmark = pytest.mark.usefixtures("no_network")
 VIEWS = Path(__file__).resolve().parents[1] / "src" / "cutover" / "ui" / "views"
 ADMIN_PAGE, STATUS, DASHBOARD = str(VIEWS / "admin.py"), str(VIEWS / "status.py"), str(VIEWS / "dashboard.py")
 PLAN_PAGE, LAB = str(VIEWS / "plan.py"), str(VIEWS / "test_lab.py")
+PC_PAGE = str(VIEWS / "production_cutover.py")  # v0.27
 APW = "admin-secret-pw"
 TENANT, CLIENT = "11111111-2222-3333-4444-555555555555", "66666666-7777-8888-9999-000000000000"
 SECRET = "ui-s3cret~value-0123456789"
@@ -90,14 +93,18 @@ def widget(at: AppTest, kind: str, key: str):  # noqa: ANN201
     return next(w for w in getattr(at, kind) if w.key == key)
 
 
-def configure_sharepoint(at: AppTest) -> AppTest:
+def configure_sharepoint() -> AppTest:
+    """v0.27 separation of duties: the Admin saves the Microsoft connection IDs, then the Cutover Manager sets the
+    SharePoint source on the Production Cutover page. Returns that page."""
+    at = admin().run()
     widget(at, "text_input", "adm_ms_tenant").set_value(TENANT)
     widget(at, "text_input", "adm_ms_client").set_value(CLIENT)
     widget(at, "button", "adm_ms_save_ids").click().run()
-    widget(at, "radio", "adm_plan_type").set_value("SharePoint (MOCK)").run()
-    widget(at, "text_input", "adm_sp_url").set_value(URL).run()
-    widget(at, "text_input", "adm_sp_word").set_value(CONFIRM_WORD)
-    widget(at, "button", "adm_sp_save").click().run()
+    at = cm(PC_PAGE).run()
+    widget(at, "radio", "pc_plan_type").set_value("SharePoint (MOCK)").run()
+    widget(at, "text_input", "pc_sp_url").set_value(URL).run()
+    widget(at, "text_input", "pc_sp_word").set_value(CONFIRM_WORD)
+    widget(at, "button", "pc_sp_save").click().run()
     return at
 
 
@@ -133,18 +140,18 @@ def test_expiry_warning(ui):
 
 def test_switch_to_sharepoint_needs_the_word_test_source_is_read_only_and_status_says_mock(ui):
     engine, _ = ui
-    at = admin().run()
-    widget(at, "radio", "adm_plan_type").set_value("SharePoint (MOCK)").run()
-    widget(at, "text_input", "adm_sp_url").set_value(URL).run()
+    at = cm(PC_PAGE).run()
+    widget(at, "radio", "pc_plan_type").set_value("SharePoint (MOCK)").run()
+    widget(at, "text_input", "pc_sp_url").set_value(URL).run()
     n_events = len(Session(engine).scalars(select(Event)).all())
-    widget(at, "button", "adm_sp_test").click().run()
+    widget(at, "button", "pc_sp_test").click().run()
     tiles = {m.label: m.value for m in at.metric}
     assert tiles["Would be added"] == "0" and tiles["Would be marked removed"] == "0"
     assert len(Session(engine).scalars(select(Event)).all()) == n_events
-    widget(at, "button", "adm_sp_save").click().run()  # no word yet
+    widget(at, "button", "pc_sp_save").click().run()  # no word yet
     assert any(CONFIRM_WORD in plain(e.value) for e in at.error)
-    widget(at, "text_input", "adm_sp_word").set_value(CONFIRM_WORD)
-    widget(at, "button", "adm_sp_save").click().run()
+    widget(at, "text_input", "pc_sp_word").set_value(CONFIRM_WORD)
+    widget(at, "button", "pc_sp_save").click().run()
     assert not at.exception
     with Session(engine) as s:
         assert s.get(ClientSetting, cs.PLAN_SOURCE_TYPE).value == "sharepoint"
@@ -159,13 +166,13 @@ def test_switch_to_sharepoint_needs_the_word_test_source_is_read_only_and_status
 
 def test_writeback_switch_needs_the_word(ui):
     engine, _ = ui
-    at = configure_sharepoint(admin().run())
+    at = configure_sharepoint()
     assert "Now: **off**" in texts(at)
-    widget(at, "text_input", "adm_wb_word").set_value("yes please").run()
-    widget(at, "button", "adm_wb_on").click().run()
+    widget(at, "text_input", "pc_wb_word").set_value("yes please").run()
+    widget(at, "button", "pc_wb_on").click().run()
     assert any(ENABLE_WORD in plain(e.value) for e in at.error)
-    widget(at, "text_input", "adm_wb_word").set_value(ENABLE_WORD).run()
-    widget(at, "button", "adm_wb_on").click().run()
+    widget(at, "text_input", "pc_wb_word").set_value(ENABLE_WORD).run()
+    widget(at, "button", "pc_wb_on").click().run()
     with Session(engine) as s:
         assert s.get(ClientSetting, cs.PLAN_WRITEBACK_ENABLED).value == "true"
 
@@ -179,29 +186,38 @@ def _external_edit(mock_file: Path, who_marker: str = "x") -> None:
 
 
 def test_external_change_warning_on_status_admin_and_dashboard_until_acknowledged(ui):
+    """v0.27: Acknowledge moved from Status to Production Cutover; Status keeps the warning + a pointer (no button);
+    the Admin sees the flag read-only."""
     engine, tmp = ui
-    configure_sharepoint(admin().run())
+    configure_sharepoint()
     with Session(engine) as s:
         settings = resolve_settings(s, get_settings())
     check_plan_source(engine, settings, CLOCK, now_real=1000.0)
     _external_edit(tmp / "mock" / "cutover_plan.xlsx")
     assert check_plan_source(engine, settings, CLOCK, now_real=2000.0) == "imported"
     status = cm(STATUS).run()
-    assert any("changed OUTSIDE the agent" in plain(w.value) and "Mock user" in plain(w.value) for w in status.warning)
-    assert "changed outside the agent" in texts(admin().run())
+    assert any("changed OUTSIDE the agent" in plain(w.value) and "Mock user" in plain(w.value)
+               and "Production Cutover page" in plain(w.value) for w in status.warning)
+    assert not any(b.key == "status_ack_external" for b in status.button)
+    assert "External change not yet acknowledged: **yes**" in texts(admin().run())
+    pc = cm(PC_PAGE).run()
+    assert any("changed OUTSIDE the agent" in plain(w.value) and "Mock user" in plain(w.value) for w in pc.warning)
     dash = cm(DASHBOARD).run()
     assert any("changed outside the agent" in plain(w.value) for w in dash.warning)
     lead = as_viewer(AppTest.from_file(DASHBOARD, default_timeout=30), "Leadership").run()
     assert not any("changed outside the agent" in plain(w.value) for w in list(lead.warning) + list(lead.error))
-    widget(status, "button", "status_ack_external").click().run()
+    widget(pc, "button", "pc_ack_external").click().run()
+    assert not any("OUTSIDE the agent" in plain(w.value) for w in list(pc.warning) + list(pc.error))
+    status = cm(STATUS).run()
     assert not any("OUTSIDE the agent" in plain(w.value) for w in list(status.warning) + list(status.error))
+    assert "External change not yet acknowledged: **no**" in texts(admin().run())
     with Session(engine) as s:
         ack = s.scalars(select(Event).where(Event.event_type == "plan_external_change_acknowledged")).all()
     assert len(ack) == 1 and ack[0].actor == "ui:Cutover Manager"
 
 
 def test_plan_page_and_test_lab_are_disabled_under_sharepoint(ui):
-    configure_sharepoint(admin().run())
+    configure_sharepoint()
     plan = cm(PLAN_PAGE).run()
     assert not plan.exception and any("comes from SharePoint" in plain(i.value) for i in plan.info)
     assert all(b.disabled for b in plan.button if b.label in ("Validate only", "Import plan"))

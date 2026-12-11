@@ -50,7 +50,7 @@ plan_path = Path(settings.plan_path)
 SHAREPOINT = refuse_if_sharepoint(settings)  # v0.26: the agent imports a SharePoint plan; nothing local here
 if SHAREPOINT:
     st.info(f"{SHAREPOINT} Validate / Import are not available here: the agent imports the SharePoint plan on "
-            "every change. Use Admin → Plan source → Test source to check a file without importing it.")
+            "every change. Use Production Cutover → Plan source → Test source to check a file without importing it.")
 elif plan_path.exists():
     mtime = datetime.fromtimestamp(plan_path.stat().st_mtime, UTC).replace(tzinfo=None)
     st.caption(f"Plan file: `{plan_path}` · modified {local(mtime)} · {plan_path.stat().st_size:,} bytes")

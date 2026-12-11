@@ -54,8 +54,8 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   categories) reads it (tests/test_review_category.py).
 - A plan without the optional columns must import exactly as before (tests/test_plan_layout_snapshot.py).
   Plan sources are built with adapters.plan_excel.make_plan_source(settings) (header names).
-- Plan source (v0.24, 1b): the file in force = a valid Admin plan.location (a file NAME in the folder of PLAN_PATH)
-  else PLAN_PATH; engine/plan_location.py is THE lookup, applied via engine/runtime_config.resolve_settings (same
+- Plan source (v0.24, 1b): the file in force = a valid plan.location (a file NAME in the folder of PLAN_PATH; set by
+  the Cutover Manager since v0.27) else PLAN_PATH; engine/plan_location.py is THE lookup, applied via engine/runtime_config.resolve_settings (same
   object when nothing is set; engine/allowlist.resolve_settings is its alias; fail_closed() on a DB error).
   adapters/plan_fetch.PlanFetcher is read-only (FETCHERS = {"local"}; test fakes never registered); the plan watcher
   reads through it. Write-back (plan_sync, Test lab) still writes the file in force. Contract: tests/plan_contract.py
@@ -76,8 +76,19 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   HMAC context (ui/guard admin_*; engine/admin_access.admin_token): a CM unlock never unlocks Admin and the
   reverse. nav.pages_for("Admin") = only the Admin page (admin_only); the page calls viewer.require_admin_page();
   every Admin write calls require_admin(admin, settings) FIRST (tests/test_admin_access.py ADMIN_WRITERS).
+- SEPARATION OF DUTIES (v0.27): the Admin never points the agent at a plan or switches write-back; the Cutover
+  Manager never writes an Admin setting. Plan source, poll interval, Test source, write-back switch and the
+  external-change Acknowledge live on the Production Cutover page (ui/views/production_cutover.py; Cutover
+  Manager only: nav roles AND viewer.require_role, then guard.cutover_manager_actor()). Their engine writers take
+  an engine/cm_access.CutoverManagerActor and call require_cutover_manager(cm, settings) FIRST
+  (tests/test_admin_access.py CM_WRITERS; the two lists are disjoint; every public engine/adapter function with an
+  actor parameter must be listed on its side). CM token = the UI_ADMIN_PASSWORD HMAC (ui/guard.unlock_token ==
+  cm_access.cm_token), never valid as an Admin token and the reverse (tests/test_cm_access.py). The Admin tab
+  shows the plan source READ-ONLY (status line + external-change flag, no controls).
 - Client settings: engine/client_settings.EDITABLE is THE registry (1a: branding.name, branding.logo; v0.24:
   plan.source_type, plan.location, written only via plan_location.set_location/clear_location, typed CHANGE PLAN);
+  v0.27: every key has ONE SettingSpec.owner: set_value/clear_value = Admin keys only (require_admin),
+  set_plan_value/clear_plan_value = the Cutover Manager's plan.* keys only (require_cutover_manager);
   precedence valid DB value > .env > default; PROTECTED settings (DRY_RUN, providers, caps, gates, secrets...)
   never editable. Secrets: adapters/secret_store (Fernet, SECRETS_ENCRYPTION_KEY, fail closed); SECRET_NAMES is
   empty in 1a and only tests may add names (monkeypatch); values never in events, logs, UI, chat.
@@ -156,8 +167,8 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   native <details>/<summary> (never Streamlit expanders inside the section); `open` set from session_state
   (Expand all / Collapse all; initial: collapsed). ui/dash_filters.py = THE shared Phase / Distribution bar
   (keys dash_phase / dash_dist), rendered once in this section and read by Progress by stream. CM + Leadership only.
-- Simulated Inbox, Simulated Teams and Test lab are Cutover Manager only (nav.pages_for AND
-  viewer.require_role on each page); the delete / reset actions keep their own engine checks.
+- Simulated Inbox, Simulated Teams, Test lab and Production Cutover (v0.27) are Cutover Manager only (nav.pages_for
+  AND viewer.require_role on each page); the delete / reset / plan-source actions keep their own engine checks.
 - Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md, docs/CLIENT_IT_SETUP.md (v0.26).
 - The Admin tab (v0.23) is Admin only (nav.pages_for AND viewer.require_admin_page on the page); the Cutover
   Manager, even unlocked, is refused; the engine writes check require_admin() again.
@@ -181,7 +192,7 @@ src/cutover/
   agent/lease.py     # single-instance DB lease; a second agent waits in standby
   ui/app.py          # Streamlit UI router (Dashboard, Chat, Status: Cutover Manager only, Plan, Readiness
                      #   incl. the readiness categories, Simulated Inbox + Simulated Teams (CM only; 3 sections),
-                     #   Audit log: CM/Leadership only, Test lab: Cutover Manager only)
+                     #   Audit log: CM/Leadership only, Test lab + Production Cutover (v0.27): Cutover Manager only)
                      #   theme: .streamlit/config.toml (copied into the image)
   ui/stream_progress.py # Dashboard "Progress by stream" (Phase 18): filters, HTML table, CSV export button
   ui/category_tree.py # Dashboard "Cutover readiness by category and stream" (Phase 19): details/summary tree
@@ -195,9 +206,12 @@ src/cutover/
   ui/plan_report.py  # the plan validation report shared by the Plan page and the Test lab
   ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
   ui/guard.py        # UI_ADMIN_PASSWORD unlock: needed to BE the Cutover Manager viewer (10b) and to write;
-                     #   v0.23: the separate ADMIN_PASSWORD unlock of the Admin viewer (admin_actor())
+                     #   v0.23: the separate ADMIN_PASSWORD unlock of the Admin viewer (admin_actor());
+                     #   v0.27: cutover_manager_actor() for the Cutover Manager engine writers
   ui/views/admin.py  # v0.23 Admin tab (Admin only): branding, client settings, secrets status, allow-list upload;
-                     #   v0.24 Plan source section (Test source read-only)
+                     #   v0.26 Microsoft connection; v0.27 plan source READ-ONLY line (no controls)
+  ui/views/production_cutover.py # v0.27 Production Cutover (Cutover Manager only): plan source, Test source,
+                     #   CHANGE PLAN, write-back switch, external-change warning + Acknowledge
   ui/branding.py     # v0.23: client logo + name on every page (nothing set = nothing drawn)
   ui/charts.py       # Plotly builders; light colours from ui/theme.py
   ui/theme.py        # palette "Harbour": ONE source for charts + .streamlit/config.toml (tests/test_theme.py);
@@ -240,8 +254,10 @@ src/cutover/
     plan_watch.py    # re-import the plan when the Excel file changes (ignores own write-backs)
     access.py        # roles + visible_task_ids(): THE access gate for dashboard and chat
     admin_access.py  # v0.23: Admin (not a plan Role), ADMIN_PASSWORD token, require_admin() = THE Admin check
-    client_settings.py # v0.23: EDITABLE registry, precedence DB > .env > default, PROTECTED, audited writes
-    plan_location.py # v0.24: THE plan file in force, make_plan_fetcher(), probe/set/clear (Admin), last read;
+    client_settings.py # v0.23: EDITABLE registry, precedence DB > .env > default, PROTECTED, audited writes;
+                     #   v0.27 per-key owner (Admin keys vs Cutover Manager plan.* keys)
+    cm_access.py     # v0.27: CutoverManagerActor, require_cutover_manager() = THE Cutover Manager write check
+    plan_location.py # v0.24: THE plan file in force, make_plan_fetcher(), probe/set/clear (CM, v0.27), last read;
                      #   v0.26 SharePoint source (set_source, probe_sharepoint, plan_writer, refuse_if_sharepoint)
     plan_writeback.py # v0.26: SharePoint write-back step, own writes, external changes + acknowledgement
     ms_connection.py # v0.26: Microsoft connection settings, write-only secret, check_connection, make_graph_client

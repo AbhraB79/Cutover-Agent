@@ -45,8 +45,8 @@ from cutover.adapters.plan_fetch import PlanSourceError, SharePointFetcher
 from cutover.clock import Clock
 from cutover.config import Settings
 from cutover.db import Task, get_state, record_event, set_state, to_naive_utc, utcnow_naive
-from cutover.engine.admin_access import AdminActor, require_admin
-from cutover.engine.client_settings import PLAN_WRITEBACK_ENABLED, SettingError, get_value, set_value
+from cutover.engine.cm_access import CutoverManagerActor, require_cutover_manager
+from cutover.engine.client_settings import PLAN_WRITEBACK_ENABLED, SettingError, get_value, set_plan_value
 from cutover.engine.plan_location import is_sharepoint, make_plan_fetcher
 from cutover.engine.status import NOT_STARTED
 from cutover.redact import safe_error
@@ -68,13 +68,13 @@ def writeback_enabled(s: Session, settings: Settings) -> bool:
     return get_value(s, settings, PLAN_WRITEBACK_ENABLED) == "true"
 
 
-def set_writeback(s: Session, admin: AdminActor, settings: Settings, enabled: bool, *,
+def set_writeback(s: Session, cm: CutoverManagerActor, settings: Settings, enabled: bool, *,
                   confirm: str | None = None) -> bool:
     """Turn SharePoint write-back on (typed ENABLE WRITEBACK) or off (caller commits). Audited."""
-    require_admin(admin, settings)
+    require_cutover_manager(cm, settings)
     if enabled and (confirm or "").strip() != ENABLE_WORD:
         raise SettingError(f"type {ENABLE_WORD} to let the agent write Status, % Complete and Comments to SharePoint")
-    set_value(s, admin, settings, PLAN_WRITEBACK_ENABLED, "true" if enabled else "false")
+    set_plan_value(s, cm, settings, PLAN_WRITEBACK_ENABLED, "true" if enabled else "false")
     return enabled
 
 
@@ -389,9 +389,11 @@ def external_change(s: Session) -> ExternalChange | None:
                           int(d.get("count") or 1), bool(d.get("acknowledged")))
 
 
-def acknowledge_external_change(engine: Engine, *, actor: str, clock: Clock) -> bool:
-    """The Cutover Manager has seen the external-change warning (the UI checks the role and the unlock first).
-    Audited. Returns False when there was nothing to acknowledge."""
+def acknowledge_external_change(engine: Engine, cm: CutoverManagerActor, settings: Settings, *, clock: Clock) -> bool:
+    """The Cutover Manager has seen the external-change warning (v0.27: checked here too). Audited.
+    Returns False when there was nothing to acknowledge."""
+    require_cutover_manager(cm, settings)
+    actor = cm.audit_actor
     with Session(engine) as s, s.begin():
         d = _json_state(s, EXTERNAL_KEY)
         if not d or d.get("acknowledged"):

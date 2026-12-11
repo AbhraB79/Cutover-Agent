@@ -64,29 +64,66 @@ def test_actor_repr_never_shows_the_token():
     assert admin_token(PW) not in repr(AdminActor(token=admin_token(PW)))
 
 
+# v0.27 separation of duties: two lists. A writer belongs to exactly one side; its FIRST statement is that
+# side's require_* call. The plan-source writers moved from ADMIN_WRITERS to CM_WRITERS on purpose (v0.27).
 ADMIN_WRITERS = {
-    "engine/client_settings.py": {"set_value", "clear_value"},
+    "engine/client_settings.py": {"set_value", "clear_value"},  # Admin keys only (owner check inside)
     "adapters/secret_store.py": {"set", "clear"},
     "engine/allowlist.py": {"apply_upload", "revert_to_env"},
     "engine/branding.py": {"set_logo", "remove_logo", "set_name", "remove_name"},
-    "engine/plan_location.py": {"set_location", "clear_location", "probe_location",  # v0.24 (probe: read-only)
-                                "set_source", "set_poll_seconds", "probe_sharepoint"},  # v0.26
-    "engine/plan_writeback.py": {"set_writeback"},  # v0.26
     "engine/ms_connection.py": {"set_setting", "clear_setting", "set_secret", "clear_secret",
                                 "check_connection"},  # v0.26 (check: read-only)
 }
+CM_WRITERS = {
+    "engine/client_settings.py": {"set_plan_value", "clear_plan_value"},  # v0.27: plan keys only
+    "engine/plan_location.py": {"set_location", "clear_location", "probe_location",  # v0.24 (probe: read-only)
+                                "set_source", "set_poll_seconds", "probe_sharepoint"},  # v0.26
+    "engine/plan_writeback.py": {"set_writeback", "acknowledge_external_change"},  # v0.26; ack checked since v0.27
+}
+GUARD = {"require_admin": ADMIN_WRITERS, "require_cutover_manager": CM_WRITERS}
+ACTOR_TYPES = {"AdminActor": "require_admin", "CutoverManagerActor": "require_cutover_manager"}
 
 
-def test_every_admin_writer_calls_require_admin_first():
-    """Server-side check: the first statement of every Admin write function is require_admin(...)."""
-    for rel, names in ADMIN_WRITERS.items():
-        tree = ast.parse((SRC / rel).read_text(encoding="utf-8"))
+def _functions(rel: str):
+    tree = ast.parse((SRC / rel).read_text(encoding="utf-8"))
+    return [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+            and not any(getattr(d, "id", None) == "abstractmethod" for d in n.decorator_list)]
+
+
+def _first_call(fn: ast.FunctionDef) -> str | None:
+    body = [st for st in fn.body if not (isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant))]
+    first = body[0]
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Call):
+        return getattr(first.value.func, "id", None)
+    return None
+
+
+@pytest.mark.parametrize("guard", sorted(GUARD))
+def test_every_writer_calls_its_require_first(guard):
+    """Server-side check: the first statement of every listed writer is its side's require_*(...)."""
+    for rel, names in GUARD[guard].items():
         found = set()
-        for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in names
-                   and not any(getattr(d, "id", None) == "abstractmethod" for d in n.decorator_list)):
-            body = [st for st in fn.body if not (isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant))]
-            first = body[0]
-            assert isinstance(first, ast.Expr) and isinstance(first.value, ast.Call), (rel, fn.name)
-            assert getattr(first.value.func, "id", None) == "require_admin", (rel, fn.name)
+        for fn in (f for f in _functions(rel) if f.name in names):
+            assert _first_call(fn) == guard, (rel, fn.name)
             found.add(fn.name)
         assert found == names, rel
+
+
+def test_the_two_lists_never_share_a_writer():
+    for rel in set(ADMIN_WRITERS) & set(CM_WRITERS):
+        assert not (ADMIN_WRITERS[rel] & CM_WRITERS[rel]), rel
+
+
+def test_every_public_function_taking_an_actor_is_listed_on_its_side():
+    """A new writer cannot slip in unlisted: a public function with an AdminActor / CutoverManagerActor
+    parameter in any engine or adapter module must be in the list of that actor's side."""
+    for path in sorted((SRC / "engine").glob("*.py")) + sorted((SRC / "adapters").glob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        if rel in ("engine/admin_access.py", "engine/cm_access.py"):
+            continue
+        for fn in _functions(rel):
+            if fn.name.startswith("_"):
+                continue
+            kinds = {getattr(a.annotation, "id", None) for a in fn.args.args + fn.args.kwonlyargs} & set(ACTOR_TYPES)
+            for kind in kinds:
+                assert fn.name in GUARD[ACTOR_TYPES[kind]].get(rel, set()), (rel, fn.name, kind)

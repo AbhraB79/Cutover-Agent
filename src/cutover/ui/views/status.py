@@ -23,7 +23,7 @@ from cutover.engine.allowlist import SOURCE_ADMIN, effective_allowlist
 from cutover.engine.dashboard_email import last_and_next, send_digest
 from cutover.engine.ms_connection import ms_status
 from cutover.engine.plan_location import source_status, status_line
-from cutover.engine.plan_writeback import acknowledge_external_change, external_change, writeback_status
+from cutover.engine.plan_writeback import external_change, writeback_status
 from cutover.ui.common import get_engine, local, md_escape, runtime_settings
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.layout import section, tile_row
@@ -65,7 +65,7 @@ if not alive:
     st.warning("No agent holds the lease: no agent instance is active.")
 if offset.total_seconds():
     st.info(f"Simulated clock offset: +{offset}  (real email sending is blocked while this is non-zero)")
-# v0.24: the plan source and its last read, in one line (detail: the Admin tab)
+# v0.24: the plan source and its last read, in one line (detail and controls: the Production Cutover page, v0.27)
 with Session(engine) as s:
     plan_src = source_status(s, settings)
 (st.caption if plan_src.ok is not False else st.warning)(md_escape(status_line(plan_src, local)))
@@ -78,13 +78,8 @@ if ext is not None and not ext.acknowledged:
         f"The SharePoint plan was changed OUTSIDE the agent ({local(ext.at)}; last modified by "
         f"{md_escape(ext.modified_by or 'unknown')}; eTag {md_escape(ext.old_etag or '-')} → "
         f"{md_escape(ext.new_etag or '-')})" + (" DURING the cutover" if ext.in_progress else "")
-        + ". It was imported with the normal rules; check the Audit log (plan_changed_externally).")
-    if WRITE:
-        if st.button("Acknowledge", key="status_ack_external", help="Recorded in the audit log."):
-            acknowledge_external_change(engine, actor=actor(principal), clock=clock)
-            st.rerun()
-    else:
-        locked_note("Acknowledge")
+        + ". It was imported with the normal rules; check the Audit log (plan_changed_externally). "
+        "Acknowledge it on the Production Cutover page.")
 if wb_state is not None:
     st.caption(md_escape(f"SharePoint write-back: {'on' if wb_state['enabled'] else 'off'} ({wb_state['mode']})"
                          + (f" · last problem: {wb_state['error']}" if wb_state["error"] else "")))

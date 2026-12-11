@@ -25,14 +25,15 @@ from cutover.engine.plan_store import run_import, validate_plan
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Import the cutover plan (FR-01)")
-    ap.add_argument("--path", help="plan file (default: the plan in force: Admin plan file, else PLAN_PATH)")
+    ap.add_argument("--path", help="plan file (default: the plan in force: the Production Cutover page choice, "
+                                   "else PLAN_PATH)")
     ap.add_argument("--validate", action="store_true", help="validate only; do not write the DB")
     ap.add_argument("--strict", action="store_true", help="force IMPORT_STRICT=true for this run")
     args = ap.parse_args(argv)
 
     settings = get_settings() if args.path else resolve_offline(get_settings())  # v0.24: the file in force
     if not args.path and is_sharepoint(settings):  # v0.26: the agent imports a SharePoint plan
-        print(f"REFUSED: {SHAREPOINT_REFUSAL} The agent imports it; use Admin -> Plan source -> Test source.")
+        print(f"REFUSED: {SHAREPOINT_REFUSAL} The agent imports it; use Production Cutover -> Plan source -> Test source.")
         return 2
     if args.strict:
         settings = settings.model_copy(update={"import_strict": True})

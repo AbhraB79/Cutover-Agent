@@ -17,7 +17,8 @@ from cutover.adapters.plan_excel import ExcelPlanSource, make_plan_source
 from cutover.adapters.plan_fetch import SharePointFetcher
 from cutover.engine import client_settings as cs
 from cutover.engine import plan_location as pl
-from cutover.engine.admin_access import AdminAccessError, AdminActor
+from cutover.engine.admin_access import AdminActor
+from cutover.engine.cm_access import CutoverManagerAccessError, CutoverManagerActor
 from cutover.engine.plan_store import run_import
 from cutover.engine.plan_watch import POLL_KEY, check_plan_file, check_plan_source
 from graph_fakes import CLIENT, HOST, SECRET, TENANT, TOKEN_PREFIX, FakeSharePoint, FILE_URL
@@ -240,7 +241,7 @@ def test_settings_or_secret_missing_is_shown_and_nothing_is_called(tmp_path, mon
         assert "client secret not set" in pl.last_read(s)["error"]
     assert env.fake.log == []
     with Session(env.engine) as s, s.begin():
-        cs.clear_value(s, env.admin, env.base, cs.PLAN_SHAREPOINT_URL)
+        cs.clear_plan_value(s, env.cm, env.base, cs.PLAN_SHAREPOINT_URL)
     with Session(env.engine) as s:
         f = pl.make_plan_fetcher(env.settings, s)
     assert isinstance(f, pl.Unavailable) and "location not set" in f.reason
@@ -264,7 +265,7 @@ def test_mock_mode_is_labelled_and_refused_outside_test_mode(tmp_path, monkeypat
     assert isinstance(f, pl.Unavailable) and "test-mode only" in f.reason
 
 
-# --- Admin writers -------------------------------------------------------------------------------------
+# --- Cutover Manager writers (v0.27; Admin before) -------------------------------------------------------------------------------------
 
 
 def test_switching_source_needs_the_word_while_tasks_exist_and_probe_writes_nothing(tmp_path, monkeypatch):
@@ -272,33 +273,35 @@ def test_switching_source_needs_the_word_while_tasks_exist_and_probe_writes_noth
     check_plan_source(env.engine, env.settings, CLOCK, now_real=1000.0)
     other = FILE_URL.replace("cutover_plan", "other")
     with Session(env.engine) as s, s.begin():
-        for call in (lambda: pl.set_source(s, env.admin, env.base, "local"),
-                     lambda: pl.set_source(s, env.admin, env.base, "sharepoint", url=other)):
+        for call in (lambda: pl.set_source(s, env.cm, env.base, "local"),
+                     lambda: pl.set_source(s, env.cm, env.base, "sharepoint", url=other)):
             with pytest.raises(cs.SettingError, match="CHANGE PLAN"):
                 call()
-        pl.set_source(s, env.admin, env.base, "sharepoint", url=FILE_URL)  # no change: no word needed
+        pl.set_source(s, env.cm, env.base, "sharepoint", url=FILE_URL)  # no change: no word needed
     before = snapshot(env.engine)
     with Session(env.engine) as s:
-        r = pl.probe_sharepoint(s, env.admin, env.base, FILE_URL)
-        bad = pl.probe_sharepoint(s, env.admin, env.base, "https://evil.com/x.xlsx")
+        r = pl.probe_sharepoint(s, env.cm, env.base, FILE_URL)
+        bad = pl.probe_sharepoint(s, env.cm, env.base, "https://evil.com/x.xlsx")
     assert r.ok and r.tasks == 65 and r.would_add == 0 and r.would_remove == 0
     assert not bad.ok and "sharepoint.com" in bad.error
     assert snapshot(env.engine) == before
     with Session(env.engine) as s, s.begin():
-        pl.set_source(s, env.admin, env.base, "local", confirm=pl.CONFIRM_WORD)
+        pl.set_source(s, env.cm, env.base, "local", confirm=pl.CONFIRM_WORD)
     assert not pl.is_sharepoint(env.settings)
 
 
-def test_admin_only(tmp_path, monkeypatch):
+def test_cutover_manager_only(tmp_path, monkeypatch):
+    """v0.27 (was test_admin_only): refused for a forged actor AND for the verified Admin (separation of duties)."""
     env = make_sp_env(tmp_path, monkeypatch)
-    bad = AdminActor(token="")
-    with Session(env.engine) as s:
-        for call in (lambda: pl.set_source(s, bad, env.base, "local"), lambda: pl.set_poll_seconds(s, bad, env.base, "60"),
-                     lambda: pl.probe_sharepoint(s, bad, env.base, FILE_URL)):
-            with pytest.raises(AdminAccessError):
-                call()
+    for bad in (AdminActor(token=""), env.admin, CutoverManagerActor(token="")):
+        with Session(env.engine) as s:
+            for call in (lambda: pl.set_source(s, bad, env.base, "local"),
+                         lambda: pl.set_poll_seconds(s, bad, env.base, "60"),
+                         lambda: pl.probe_sharepoint(s, bad, env.base, FILE_URL)):
+                with pytest.raises(CutoverManagerAccessError):
+                    call()
     with Session(env.engine) as s, s.begin():
-        assert pl.set_poll_seconds(s, env.admin, env.base, "120") == "120"
+        assert pl.set_poll_seconds(s, env.cm, env.base, "120") == "120"
     with Session(env.engine) as s:
         assert pl.poll_seconds(s, env.base) == 120
 

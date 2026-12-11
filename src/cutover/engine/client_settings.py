@@ -9,6 +9,11 @@ a bad row can never switch anything on.
 PROTECTED lists Settings that must never become Admin-editable (safety switches, providers, paths,
 secrets, gates, thresholds); tests/test_client_settings.py proves no registry entry maps onto one.
 Every change writes one audit event (actor, before/after) in the caller's transaction.
+
+v0.27 separation of duties: every key has exactly ONE owner (SettingSpec.owner). Admin keys (branding.*, ms.*)
+are written only through set_value / clear_value (require_admin first); the Cutover Manager's plan keys (plan.*)
+only through set_plan_value / clear_plan_value (require_cutover_manager first). Each pair refuses the other
+owner's keys, so a verified actor of the wrong side is refused twice (actor type, then key owner).
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from sqlalchemy.orm import Session
 from cutover.config import Settings
 from cutover.db import ClientSetting, record_event, utcnow_naive
 from cutover.engine.admin_access import AdminActor, require_admin
+from cutover.engine.cm_access import CutoverManagerActor, require_cutover_manager
 
 log = logging.getLogger(__name__)
 
@@ -188,6 +194,10 @@ def validate_date(value: str) -> str:
     return value.strip()
 
 
+OWNER_ADMIN = "admin"
+OWNER_CM = "cutover_manager"
+
+
 @dataclass(frozen=True)
 class SettingSpec:
     key: str
@@ -195,18 +205,22 @@ class SettingSpec:
     validate: Callable[[str], str]
     env_field: str | None = None  # Settings field used when the DB has no valid value
     default: str | None = None
+    owner: str = OWNER_ADMIN  # v0.27: OWNER_ADMIN or OWNER_CM; the only side that may write this key
 
 
 EDITABLE: dict[str, SettingSpec] = {
     BRANDING_NAME: SettingSpec(BRANDING_NAME, "Client name", validate_name),
     BRANDING_LOGO: SettingSpec(BRANDING_LOGO, "Client logo", validate_logo_key),
-    PLAN_SOURCE_TYPE: SettingSpec(PLAN_SOURCE_TYPE, "Plan source type", validate_plan_source_type, default="local"),
-    PLAN_LOCATION: SettingSpec(PLAN_LOCATION, "Plan file (in the plan folder)", validate_plan_location),
-    PLAN_SHAREPOINT_URL: SettingSpec(PLAN_SHAREPOINT_URL, "SharePoint plan file URL", validate_sharepoint_url),
+    PLAN_SOURCE_TYPE: SettingSpec(PLAN_SOURCE_TYPE, "Plan source type", validate_plan_source_type, default="local",
+                                  owner=OWNER_CM),
+    PLAN_LOCATION: SettingSpec(PLAN_LOCATION, "Plan file (in the plan folder)", validate_plan_location,
+                               owner=OWNER_CM),
+    PLAN_SHAREPOINT_URL: SettingSpec(PLAN_SHAREPOINT_URL, "SharePoint plan file URL", validate_sharepoint_url,
+                                     owner=OWNER_CM),
     PLAN_POLL_SECONDS: SettingSpec(PLAN_POLL_SECONDS, "SharePoint poll interval (seconds)", validate_poll_seconds,
-                                   default=str(POLL_DEFAULT)),
+                                   default=str(POLL_DEFAULT), owner=OWNER_CM),
     PLAN_WRITEBACK_ENABLED: SettingSpec(PLAN_WRITEBACK_ENABLED, "SharePoint write-back", validate_bool_text,
-                                        default="false"),
+                                        default="false", owner=OWNER_CM),
     MS_TENANT_ID: SettingSpec(MS_TENANT_ID, "Microsoft tenant ID", validate_tenant_id),
     MS_CLIENT_ID: SettingSpec(MS_CLIENT_ID, "Microsoft client (application) ID", validate_client_id),
     MS_SECRET_EXPIRES: SettingSpec(MS_SECRET_EXPIRES, "Client secret expires on", validate_date),
@@ -264,37 +278,63 @@ def rows(s: Session, settings: Settings) -> list[SettingRow]:
     return out
 
 
-def set_value(s: Session, admin: AdminActor, settings: Settings, key: str, value: str) -> str:
-    """Validate and store (caller commits). Admin only; one audit event with before/after."""
-    require_admin(admin, settings)
+def _spec_of(key: str, owner: str) -> SettingSpec:
     spec = _spec(key)
+    if spec.owner != owner:
+        side = "the Cutover Manager (Production Cutover page)" if spec.owner == OWNER_CM else "the Admin"
+        raise SettingError(f"this setting is changed by {side} only")
+    return spec
+
+
+def _write(s: Session, actor_name: str, spec: SettingSpec, value: str, reason: str) -> str:
     clean = spec.validate(value)
-    row = s.get(ClientSetting, key)
+    row = s.get(ClientSetting, spec.key)
     before = row.value if row is not None else None
     if before == clean:
         return clean
     now = utcnow_naive()
     if row is None:
-        s.add(ClientSetting(key=key, value=clean, updated_by=admin.audit_actor, updated_utc=now))
+        s.add(ClientSetting(key=spec.key, value=clean, updated_by=actor_name, updated_utc=now))
     else:
-        row.value, row.updated_by, row.updated_utc = clean, admin.audit_actor, now
-    record_event(s, actor=admin.audit_actor, event_type="client_setting_changed", sim_utc=now,
-                 entity_type="client_setting", entity_id=key, before={"value": before}, after={"value": clean},
-                 reason="changed in the Admin tab")
+        row.value, row.updated_by, row.updated_utc = clean, actor_name, now
+    record_event(s, actor=actor_name, event_type="client_setting_changed", sim_utc=now,
+                 entity_type="client_setting", entity_id=spec.key, before={"value": before}, after={"value": clean},
+                 reason=reason)
     return clean
 
 
-def clear_value(s: Session, admin: AdminActor, settings: Settings, key: str) -> str | None:
-    """Remove the DB value (back to .env / default). Returns the removed value; caller commits."""
-    require_admin(admin, settings)
-    _spec(key)
-    row = s.get(ClientSetting, key)
+def _clear(s: Session, actor_name: str, spec: SettingSpec, reason: str) -> str | None:
+    row = s.get(ClientSetting, spec.key)
     if row is None:
         return None
     before = row.value
     s.delete(row)
     now = utcnow_naive()
-    record_event(s, actor=admin.audit_actor, event_type="client_setting_changed", sim_utc=now,
-                 entity_type="client_setting", entity_id=key, before={"value": before}, after={"value": None},
-                 reason="removed in the Admin tab")
+    record_event(s, actor=actor_name, event_type="client_setting_changed", sim_utc=now,
+                 entity_type="client_setting", entity_id=spec.key, before={"value": before}, after={"value": None},
+                 reason=reason)
     return before
+
+
+def set_value(s: Session, admin: AdminActor, settings: Settings, key: str, value: str) -> str:
+    """Validate and store an ADMIN key (caller commits). Admin only; one audit event with before/after."""
+    require_admin(admin, settings)
+    return _write(s, admin.audit_actor, _spec_of(key, OWNER_ADMIN), value, "changed in the Admin tab")
+
+
+def clear_value(s: Session, admin: AdminActor, settings: Settings, key: str) -> str | None:
+    """Remove an ADMIN key's DB value (back to .env / default). Returns the removed value; caller commits."""
+    require_admin(admin, settings)
+    return _clear(s, admin.audit_actor, _spec_of(key, OWNER_ADMIN), "removed in the Admin tab")
+
+
+def set_plan_value(s: Session, cm: CutoverManagerActor, settings: Settings, key: str, value: str) -> str:
+    """Validate and store a Cutover Manager plan key (caller commits; v0.27). One audit event."""
+    require_cutover_manager(cm, settings)
+    return _write(s, cm.audit_actor, _spec_of(key, OWNER_CM), value, "changed on the Production Cutover page")
+
+
+def clear_plan_value(s: Session, cm: CutoverManagerActor, settings: Settings, key: str) -> str | None:
+    """Remove a Cutover Manager plan key's DB value (caller commits; v0.27). One audit event."""
+    require_cutover_manager(cm, settings)
+    return _clear(s, cm.audit_actor, _spec_of(key, OWNER_CM), "removed on the Production Cutover page")

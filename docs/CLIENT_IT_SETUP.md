@@ -51,9 +51,16 @@ for downloads only, the exact SharePoint host of the plan URL (Graph redirects f
 token is sent to it). Public Microsoft cloud only: sovereign clouds (GCC High, DoD, China) use other hosts and
 are out of scope.
 
-## What the cutover team does in the agent (Admin tab)
+## What is done in the agent (v0.27: separation of duties)
+
+Admin (client IT), **Admin tab**:
 
 1. **Microsoft connection:** tenant ID, client ID, client secret (write-only), expiry date → **Test connection**.
+   The Admin tab also shows the plan source **read-only** (source, location, last read, result, external-change
+   flag) to check connectivity; the Admin cannot change it.
+
+Cutover Manager, **Production Cutover page** (the Cutover Manager cannot open the Admin tab):
+
 2. **Plan source:** SharePoint → file URL → **Test source** (reads the file, imports nothing; shows tasks found
    and how many would be added / marked removed) → type `CHANGE PLAN` if tasks exist → **Save**.
 3. **Write-back** (optional, off by default): type `ENABLE WRITEBACK` → **Turn write-back on**.

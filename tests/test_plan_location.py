@@ -22,7 +22,8 @@ from cutover.config import Settings
 from cutover.db import AppState, ClientSetting, Event, Task, init_db, make_engine
 from cutover.engine import client_settings as cs
 from cutover.engine import plan_location as pl
-from cutover.engine.admin_access import AdminAccessError, AdminActor, admin_token
+from cutover.engine.admin_access import AdminActor, admin_token
+from cutover.engine.cm_access import CutoverManagerAccessError, CutoverManagerActor, cm_token
 from cutover.engine.control_requests import MAX_PAYLOAD_BYTES
 from cutover.engine.plan_watch import check_plan_file
 from cutover.engine.runtime_config import fail_closed, resolve_offline, resolve_settings
@@ -51,8 +52,9 @@ def env(tmp_path):
     db = tmp_path / "c.db"
     engine = make_engine(f"sqlite:///{db}")
     init_db(engine)
-    settings = Settings(admin_password=SecretStr(PW), plan_path=str(main), database_url=f"sqlite:///{db}")
-    yield engine, settings, AdminActor(token=admin_token(PW)), folder
+    settings = Settings(admin_password=SecretStr(PW), ui_admin_password=SecretStr(PW), plan_path=str(main),
+                        database_url=f"sqlite:///{db}")
+    yield engine, settings, CutoverManagerActor(token=cm_token(PW)), folder  # v0.27: plan writers are CM only
     engine.dispose()
 
 
@@ -114,9 +116,9 @@ def test_nothing_configured_is_plan_path_and_the_same_settings_object(env):
 
 
 def test_admin_value_wins_and_only_plan_path_changes(env):
-    engine, settings, admin, folder = env
+    engine, settings, cm, folder = env
     with Session(engine) as s, s.begin():
-        pl.set_location(s, admin, settings, "other plan.xlsx")  # no tasks yet: no confirmation needed
+        pl.set_location(s, cm, settings, "other plan.xlsx")  # no tasks yet: no confirmation needed
     with Session(engine) as s:
         resolved = resolve_settings(s, settings)
         eff = pl.effective_plan(s, settings)
@@ -138,70 +140,73 @@ def test_invalid_db_value_is_ignored_with_a_key_only_warning(env, caplog):
 
 
 def test_resolve_offline(env, tmp_path):
-    engine, settings, admin, folder = env
+    engine, settings, cm, folder = env
     assert resolve_offline(settings.model_copy(update={"database_url": f"sqlite:///{tmp_path / 'none.db'}"})) \
         .plan_path == settings.plan_path
     assert resolve_offline(settings) is settings
     with Session(engine) as s, s.begin():
-        pl.set_location(s, admin, settings, "other plan.xlsx")
+        pl.set_location(s, cm, settings, "other plan.xlsx")
     assert resolve_offline(settings).plan_path == str(folder / "other plan.xlsx")
 
 
-# --- Admin writes --------------------------------------------------------------------------------------
+# --- Cutover Manager writes (v0.27; Admin before) ---------------------------------------------------
 
 
 def test_change_with_tasks_needs_the_typed_word_and_is_audited(env):
-    engine, settings, admin, folder = env
+    engine, settings, cm, folder = env
     assert _import_main(engine, settings) == "imported"
     with Session(engine) as s, s.begin():
         for word in (None, "", "change plan", "YES"):
             with pytest.raises(cs.SettingError, match="CHANGE PLAN"):
-                pl.set_location(s, admin, settings, "other plan.xlsx", confirm=word)
+                pl.set_location(s, cm, settings, "other plan.xlsx", confirm=word)
     with Session(engine) as s:
         assert s.get(ClientSetting, cs.PLAN_LOCATION) is None
     with Session(engine) as s, s.begin():
-        pl.set_location(s, admin, settings, "other plan.xlsx", confirm=pl.CONFIRM_WORD)
+        pl.set_location(s, cm, settings, "other plan.xlsx", confirm=pl.CONFIRM_WORD)
     with Session(engine) as s:
         ev = s.scalars(select(Event).where(Event.event_type == "client_setting_changed")).all()
     assert len(ev) == 1 and ev[0].entity_id == cs.PLAN_LOCATION
-    assert json.loads(ev[0].after_json) == {"value": "other plan.xlsx"} and ev[0].actor == admin.audit_actor
+    assert json.loads(ev[0].after_json) == {"value": "other plan.xlsx"} and ev[0].actor == cm.audit_actor
     # the same file again is no change: no confirmation, no event
     with Session(engine) as s, s.begin():
-        pl.set_location(s, admin, settings, "other plan.xlsx")
+        pl.set_location(s, cm, settings, "other plan.xlsx")
     # back to .env needs the word as well while tasks exist
     with Session(engine) as s, s.begin(), pytest.raises(cs.SettingError):
-        pl.clear_location(s, admin, settings)
+        pl.clear_location(s, cm, settings)
     with Session(engine) as s, s.begin():
-        assert pl.clear_location(s, admin, settings, confirm=pl.CONFIRM_WORD) == "other plan.xlsx"
+        assert pl.clear_location(s, cm, settings, confirm=pl.CONFIRM_WORD) == "other plan.xlsx"
 
 
 def test_picking_the_file_already_in_force_needs_no_word(env):
-    engine, settings, admin, _ = env
+    engine, settings, cm, _ = env
     _import_main(engine, settings)
     with Session(engine) as s, s.begin():
-        pl.set_location(s, admin, settings, "cutover_plan.xlsx")
+        pl.set_location(s, cm, settings, "cutover_plan.xlsx")
 
 
 def test_set_refuses_missing_bad_and_outside_files(env, tmp_path):
-    engine, settings, admin, folder = env
+    engine, settings, cm, folder = env
     outside = tmp_path / "outside.xlsx"
     shutil.copyfile(SAMPLE_PLAN, outside)
     (folder / "link.xlsx").symlink_to(outside)
     with Session(engine) as s, s.begin():
         for name in ("missing.xlsx", "../outside.xlsx", str(outside), "link.xlsx"):
             with pytest.raises(cs.SettingError):
-                pl.set_location(s, admin, settings, name)
+                pl.set_location(s, cm, settings, name)
     assert "link.xlsx" not in pl.candidate_files(settings)
 
 
-def test_admin_only(env):
+def test_cutover_manager_only(env):
+    """v0.27 (was test_admin_only): the plan-location writers are Cutover Manager only; a VERIFIED Admin is
+    refused too (separation of duties), as are forged / stale Cutover Manager actors."""
     engine, settings, _, _ = env
-    for bad in (AdminActor(token=""), AdminActor(token=admin_token("wrong"))):
+    for bad in (AdminActor(token=""), AdminActor(token=admin_token("wrong")), AdminActor(token=admin_token(PW)),
+                CutoverManagerActor(token=""), CutoverManagerActor(token=cm_token("wrong"))):
         with Session(engine) as s:
             for call in (lambda: pl.set_location(s, bad, settings, "other plan.xlsx"),
                          lambda: pl.clear_location(s, bad, settings),
                          lambda: pl.probe_location(s, bad, settings, "other plan.xlsx")):
-                with pytest.raises(AdminAccessError):
+                with pytest.raises(CutoverManagerAccessError):
                     call()
 
 
@@ -218,34 +223,34 @@ def test_candidate_files_lists_only_valid_xlsx_files(env):
 
 
 def test_probe_counts_adds_and_removals_and_writes_nothing(env):
-    engine, settings, admin, folder = env
+    engine, settings, cm, folder = env
     _import_main(engine, settings)
     before, counts = snapshot(engine), _counts(engine)
     with Session(engine) as s:
-        r = pl.probe_location(s, admin, settings, "other plan.xlsx")
+        r = pl.probe_location(s, cm, settings, "other plan.xlsx")
     assert r.ok and r.tasks == 2 and r.would_add == 1 and r.would_remove == 64 and r.size and r.version
     with Session(engine) as s:
-        same = pl.probe_location(s, admin, settings, "cutover_plan.xlsx")
+        same = pl.probe_location(s, cm, settings, "cutover_plan.xlsx")
     assert same.ok and same.tasks == 65 and same.would_add == 0 and same.would_remove == 0
     assert snapshot(engine) == before and _counts(engine) == counts
 
 
 def test_probe_reports_wrong_headers_missing_and_too_large(env, monkeypatch):
-    engine, settings, admin, folder = env
+    engine, settings, cm, folder = env
     write_plan(folder / "bad.xlsx", [{"Task ID": "A", "Task Name": "=cmd|' /C calc'!A0"}],
                headers=["Task ID", "Task Name"])
     counts = _counts(engine)
     with Session(engine) as s:
-        bad = pl.probe_location(s, admin, settings, "bad.xlsx")
-        missing = pl.probe_location(s, admin, settings, "gone.xlsx")
-        refused = pl.probe_location(s, admin, settings, "../x.xlsx")
+        bad = pl.probe_location(s, cm, settings, "bad.xlsx")
+        missing = pl.probe_location(s, cm, settings, "gone.xlsx")
+        refused = pl.probe_location(s, cm, settings, "../x.xlsx")
     assert not bad.ok and set(bad.missing_headers) == {"System Details", "Cutover Phase", "Predecessors"}
     assert "calc" not in repr(bad)  # never cell text
     assert not missing.ok and missing.error == "file not found"
     assert not refused.ok and "path" in refused.error
     monkeypatch.setattr(plan_excel, "MAX_PLAN_BYTES", 100)
     with Session(engine) as s:
-        big = pl.probe_location(s, admin, settings, "cutover_plan.xlsx")
+        big = pl.probe_location(s, cm, settings, "cutover_plan.xlsx")
     assert not big.ok and "PlanTooLarge" in big.error
     assert _counts(engine) == counts
 
@@ -386,10 +391,10 @@ def test_fail_closed_reads_and_writes_no_plan(env):
 def test_agent_tick_reads_and_writes_the_file_in_force(env):
     from cutover.agent import main
 
-    engine, settings, admin, folder = env
+    engine, settings, cm, folder = env
     clock = FixedClock(CLOCK_AT)
     with Session(engine) as s, s.begin():
-        pl.set_location(s, admin, settings, "other plan.xlsx")
+        pl.set_location(s, cm, settings, "other plan.xlsx")
     main.tick(engine, clock, settings, 1, plan_source=ExcelPlanSource(settings.plan_path))
     with Session(engine) as s:
         assert sorted(s.scalars(select(Task.task_id))) == ["N1", "TS-PM-001"]
@@ -404,9 +409,9 @@ def test_agent_tick_reads_and_writes_the_file_in_force(env):
 def test_test_lab_reload_uploads_into_the_file_in_force(env):
     from cutover.engine.test_lab import reload_plan
 
-    engine, settings, admin, folder = env
+    engine, settings, cm, folder = env
     with Session(engine) as s, s.begin():
-        pl.set_location(s, admin, settings, "other plan.xlsx")
+        pl.set_location(s, cm, settings, "other plan.xlsx")
     with Session(engine) as s:
         resolved = resolve_settings(s, settings)
     main_bytes = Path(settings.plan_path).read_bytes()

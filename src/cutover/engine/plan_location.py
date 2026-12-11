@@ -10,10 +10,10 @@ the effective path into settings.plan_path, so the Plan page, the Test lab (uplo
 write-back and the plan watcher all use the file in force without their own lookup.
 make_plan_fetcher() is THE factory for the read-only fetch layer (adapters/plan_fetch.py).
 
-Admin writes (set_location / clear_location) call require_admin() first (tests/test_admin_access.py
-ADMIN_WRITERS) and need the typed confirmation CONFIRM_WORD while tasks exist: switching plan files marks
-every task that is not in the new file removed on the next import. probe_location() (the Admin's
-"Test source") is read-only.
+Cutover Manager writes (v0.27; before: Admin) call require_cutover_manager() first (tests/test_admin_access.py
+CM_WRITERS) and need the typed confirmation CONFIRM_WORD while tasks exist: switching plan files marks
+every task that is not in the new file removed on the next import. probe_location() ("Test source" on the
+Production Cutover page) is read-only.
 
 v0.26 (1c): plan.source_type "sharepoint" (plan.sharepoint_url, plan.poll_seconds). The plan is then read by the
 agent through SharePointFetcher; settings.plan_path becomes SHAREPOINT_NAME, a local name that never exists, so
@@ -45,7 +45,7 @@ from cutover.adapters.plan_fetch import (
 )
 from cutover.config import Settings
 from cutover.db import ClientSetting, Task, get_state, set_state, utcnow_naive
-from cutover.engine.admin_access import AdminActor, require_admin
+from cutover.engine.cm_access import CutoverManagerActor, require_cutover_manager
 from cutover.engine.client_settings import (
     PLAN_LOCATION,
     PLAN_POLL_SECONDS,
@@ -53,9 +53,9 @@ from cutover.engine.client_settings import (
     PLAN_SOURCE_TYPE,
     POLL_DEFAULT,
     SettingError,
-    clear_value,
+    clear_plan_value,
     get_value,
-    set_value,
+    set_plan_value,
     validate_plan_location,
     validate_plan_source_type,
     validate_sharepoint_url,
@@ -66,7 +66,7 @@ log = logging.getLogger(__name__)
 
 ORIGIN_ADMIN = "admin"
 ORIGIN_ENV = "env"
-ORIGIN_LABELS = {ORIGIN_ADMIN: "Admin", ORIGIN_ENV: ".env PLAN_PATH"}
+ORIGIN_LABELS = {ORIGIN_ADMIN: "Production Cutover page", ORIGIN_ENV: ".env PLAN_PATH"}
 SOURCE_LABELS = {SOURCE_LOCAL: "Local file", SOURCE_SHAREPOINT: "SharePoint"}
 CONFIRM_WORD = "CHANGE PLAN"
 # Used when the location cannot be resolved (database unreadable): a name the validator never accepts and
@@ -75,7 +75,7 @@ UNRESOLVED_NAME = ".~plan-unresolved.xlsx"
 # v0.26: settings.plan_path while the plan comes from SharePoint: never accepted by the validator, never exists.
 SHAREPOINT_NAME = ".~plan-sharepoint.xlsx"
 SHAREPOINT_REFUSAL = ("The plan comes from SharePoint (a controlled plan): this action never modifies it. "
-                      "Switch the plan source to Local file in the Admin tab to use it.")
+                      "Switch the plan source to Local file on the Production Cutover page to use it.")
 LAST_READ_KEY = "plan_source_last_read"
 
 
@@ -257,10 +257,10 @@ class SourceTest:
     missing_headers: tuple[str, ...] = ()
 
 
-def probe_location(s: Session, admin: AdminActor, settings: Settings, name: str) -> SourceTest:
+def probe_location(s: Session, cm: CutoverManagerActor, settings: Settings, name: str) -> SourceTest:
     """Read the candidate file and run every import rule WITHOUT writing anything (no row, no event).
     would_add / would_remove compare its Task IDs with the active tasks in the database."""
-    require_admin(admin, settings)
+    require_cutover_manager(cm, settings)
     from cutover.adapters.plan_excel import make_plan_source
     from cutover.adapters.plan_fetch import LocalFileSource
     from cutover.engine.plan_store import preview_plan
@@ -289,10 +289,10 @@ def probe_location(s: Session, admin: AdminActor, settings: Settings, name: str)
         missing_headers=tuple(_missing_headers(report.fatal))))
 
 
-def probe_sharepoint(s: Session, admin: AdminActor, settings: Settings, url: str) -> SourceTest:
+def probe_sharepoint(s: Session, cm: CutoverManagerActor, settings: Settings, url: str) -> SourceTest:
     """Test source for a SharePoint URL: one metadata call and one download through Graph, every import rule on
     a private temp copy, the added / removed counts against the database. Writes NOTHING (no row, no event)."""
-    require_admin(admin, settings)
+    require_cutover_manager(cm, settings)
     from cutover.adapters.plan_excel import make_plan_source
     from cutover.engine.plan_store import preview_plan
 
@@ -347,36 +347,36 @@ def _confirm(s: Session, settings: Settings, new_path: Path, confirm: str | None
         raise SettingError(f"tasks exist: type {CONFIRM_WORD} to change the plan file")
 
 
-def set_location(s: Session, admin: AdminActor, settings: Settings, name: str, *,
+def set_location(s: Session, cm: CutoverManagerActor, settings: Settings, name: str, *,
                  confirm: str | None = None) -> str:
     """Store plan.location (caller commits): valid name, an existing file inside the plan folder, and the
     typed confirmation while tasks exist. One client_setting_changed audit event (file names only)."""
-    require_admin(admin, settings)
+    require_cutover_manager(cm, settings)
     path = _target_path(settings, name)
     if not path.is_file():
         raise SettingError("file not found in the plan folder")
     _confirm(s, settings, path, confirm)
-    return set_value(s, admin, settings, PLAN_LOCATION, path.name)
+    return set_plan_value(s, cm, settings, PLAN_LOCATION, path.name)
 
 
-def clear_location(s: Session, admin: AdminActor, settings: Settings, *, confirm: str | None = None) -> str | None:
+def clear_location(s: Session, cm: CutoverManagerActor, settings: Settings, *, confirm: str | None = None) -> str | None:
     """Back to PLAN_PATH from .env (caller commits). While tasks exist this needs the typed confirmation:
     the .env file may be a different plan (settings here may already carry the Admin file, so the .env
     path is not known for certain; asking is the safe side)."""
-    require_admin(admin, settings)
+    require_cutover_manager(cm, settings)
     if s.get(ClientSetting, PLAN_LOCATION) is None:
         return None
     if _active_tasks(s) and (confirm or "").strip() != CONFIRM_WORD:
         raise SettingError(f"tasks exist: type {CONFIRM_WORD} to change the plan file")
-    return clear_value(s, admin, settings, PLAN_LOCATION)
+    return clear_plan_value(s, cm, settings, PLAN_LOCATION)
 
 
-def set_source(s: Session, admin: AdminActor, settings: Settings, source_type: str, *, url: str | None = None,
+def set_source(s: Session, cm: CutoverManagerActor, settings: Settings, source_type: str, *, url: str | None = None,
                confirm: str | None = None) -> str:
     """Choose the plan source (caller commits): "local" (the plan folder) or "sharepoint" with its file URL.
     While tasks exist, changing the source (type or URL) needs the typed CHANGE PLAN. Audited (key names and
     values: the URL is a location, never a secret)."""
-    require_admin(admin, settings)
+    require_cutover_manager(cm, settings)
     kind = validate_plan_source_type(source_type)
     clean = validate_sharepoint_url(url or "") if kind == SOURCE_SHAREPOINT else None
     eff = effective_plan(s, settings)
@@ -384,13 +384,13 @@ def set_source(s: Session, admin: AdminActor, settings: Settings, source_type: s
     if changes and _active_tasks(s) and (confirm or "").strip() != CONFIRM_WORD:
         raise SettingError(f"tasks exist: type {CONFIRM_WORD} to change the plan source")
     if clean is not None:
-        set_value(s, admin, settings, PLAN_SHAREPOINT_URL, clean)
-    return set_value(s, admin, settings, PLAN_SOURCE_TYPE, kind)
+        set_plan_value(s, cm, settings, PLAN_SHAREPOINT_URL, clean)
+    return set_plan_value(s, cm, settings, PLAN_SOURCE_TYPE, kind)
 
 
-def set_poll_seconds(s: Session, admin: AdminActor, settings: Settings, value: str) -> str:
-    require_admin(admin, settings)
-    return set_value(s, admin, settings, PLAN_POLL_SECONDS, str(value))
+def set_poll_seconds(s: Session, cm: CutoverManagerActor, settings: Settings, value: str) -> str:
+    require_cutover_manager(cm, settings)
+    return set_plan_value(s, cm, settings, PLAN_POLL_SECONDS, str(value))
 
 
 # --- last read (written by the agent's plan watcher, shown on the Admin and Status pages) ----------------

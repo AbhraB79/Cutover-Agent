@@ -264,13 +264,21 @@ before.
   stays locked. The Admin sees **only** the Admin tab: no task data and no chat, because Admin is not a
   plan role. The Cutover Manager cannot open the tab. Every write also checks the Admin in the engine
   (`engine/admin_access.require_admin`).
+- **Separation of duties (v0.27):** the Admin (client IT) cannot point the agent at a plan or switch write-back
+  on; the plan source lives on the Cutover Manager's **Production Cutover** page (see below). The Admin tab shows
+  the plan source **read-only** (source, location in force, last read, result, external-change flag) so IT can
+  check connectivity. Every client setting has one owner: `client_settings.set_value` / `clear_value` write only
+  Admin keys (branding, Microsoft connection), `set_plan_value` / `clear_plan_value` only the Cutover Manager's
+  `plan.*` keys (`engine/cm_access.require_cutover_manager`). `tests/test_admin_access.py` keeps the two writer
+  lists (`ADMIN_WRITERS`, `CM_WRITERS`) and `tests/test_cm_access.py` proves both refusal directions.
 - **Branding:** an optional client name (up to 60 characters, plain text) and logo (PNG or JPG only,
   checked by content, at most 1 MB and 4096 px, re-encoded as a PNG of at most 512 px with no metadata).
   Both appear on every page for every role, and Remove clears them. Files go through
   `adapters/file_store.FileStore` (local folder `FILE_STORE_DIR`; Azure Blob or Files later).
 - **Client settings:** a key/value store (`client_settings` table, `engine/client_settings.py`).
   Precedence: a valid database value, then `.env`, then the safe default. In 1a only the branding keys
-  are editable (v0.24 adds the plan source keys, see "Plan source"). Safety settings (DRY_RUN, providers, caps, gates, thresholds, paths, secrets) can never
+  are editable (v0.24 adds the plan source keys, see "Plan source"; since v0.27 the Cutover Manager writes those,
+  the Admin sees them read-only in the table). Safety settings (DRY_RUN, providers, caps, gates, thresholds, paths, secrets) can never
   be edited there.
 - **Secrets:** `adapters/secret_store.py` encrypts with Fernet using `SECRETS_ENCRYPTION_KEY`. A missing
   key locks the store (fail closed). The tab shows only whether a secret is set, and when it changed.
@@ -300,13 +308,13 @@ The agent reads the plan through a small read-only interface, `adapters/plan_fet
 (`LocalFileSource`); SharePoint through Microsoft Graph is a later phase and plugs in through the
 factory `engine/plan_location.make_plan_fetcher()` without changing the importer.
 
-- **Which file is in force:** a valid Admin choice (`plan.location`, a file **name** in the plan folder,
-  that is the folder of `PLAN_PATH`), else `PLAN_PATH` from `.env`. With nothing set in the Admin tab
+- **Which file is in force:** a valid Cutover Manager choice (v0.27; Admin before) (`plan.location`, a file **name** in the plan folder,
+  that is the folder of `PLAN_PATH`), else `PLAN_PATH` from `.env`. With nothing set
   everything is exactly as before: `engine/runtime_config.resolve_settings()` returns the same Settings
   object (`engine/allowlist.resolve_settings` is a thin alias of it). The agent tick, every UI page and the
   CLIs read the file in force from there: the plan watcher, the Plan page, the Test lab (upload, reset,
   shift) and the status write-back all use the same file.
-- **Admin tab, "Plan source":** source type (SharePoint shown disabled), the file in force and where it
+- **Production Cutover page, "Plan source"** (Cutover Manager only, v0.27; the Admin tab before): source type, the file in force and where it
   comes from, the agent's last read (time, ok or error, version marker, size, tasks found). Pick another
   `.xlsx` from the plan folder; **Test source** reads it and runs every import rule without writing
   anything, and shows the task count, how many tasks would be added and how many existing tasks would be
@@ -318,7 +326,7 @@ factory `engine/plan_location.make_plan_fetcher()` without changing the importer
   the folder is refused). Every workbook read or write-back refuses a file over 10 MiB or over 100 MiB
   unzipped before openpyxl opens it. Formulas are never evaluated.
 - **Failures** (missing, locked, unreadable, wrong headers, too large) keep the last good plan in force;
-  the error shows in the Admin tab and on the Status page.
+  the error shows on the Production Cutover page, the Admin tab (read-only) and the Status page.
 - **Write-back:** the plan file is still written by the agent (Status, % Complete, Comments; the Test lab
   reset, upload and date shift), always to the file in force. `PLAN_PROVIDER` is not used by the code.
 
@@ -330,22 +338,23 @@ assumptions to verify: `docs/CLIENT_IT_SETUP.md`.
 - **Microsoft connection (Admin tab):** tenant ID, client ID, client secret (write-only, encrypted in the secret
   store, shown as set / not set), optional secret expiry date (warning 30 days ahead and after expiry on Admin and
   Status), **Test connection** (signs in, one harmless read; safe words only). Shared with 1e Graph mail.
-- **Plan source (Admin tab):** Local file or SharePoint. SharePoint takes the file's direct URL (https,
+- **Plan source (Production Cutover page, Cutover Manager only since v0.27):** Local file or SharePoint. SharePoint takes the file's direct URL (https,
   `*.sharepoint.com`, `/sites/<site>/<library>/.../<file>.xlsx`, no credentials, no `?` part) and a poll interval
   (default 60 s, 30–3600). **Test source** downloads once and imports nothing. Changing the source while tasks
   exist needs `CHANGE PLAN`.
 - **Reading:** the agent checks the file's version every poll; an unchanged cTag is never downloaded. A new version
   goes through the same importer and size caps as a local file; the audit event records its eTag, cTag,
   lastModified and modified-by. Any failure (sign-in, 401/403/404, throttling, network, bad file) keeps the last
-  good plan and shows the reason in safe words on Admin and Status.
-- **Write-back (off by default):** Admin + `ENABLE WRITEBACK`. One batched agent step writes only Status,
+  good plan and shows the reason in safe words on Production Cutover, Admin (read-only) and Status.
+- **Write-back (off by default):** Cutover Manager (Production Cutover page) + `ENABLE WRITEBACK`. One batched agent step writes only Status,
   % Complete and Comments cells that differ from the database, as literal text, conditional on the eTag
   (`PLAN_WRITEBACK_MODE=range` default, `upload` fallback). Conflicts: one re-read and retry, else
   `plan_writeback_conflict`. The database status is never lost. With write-back off, statuses stay in the database
   and the audit log.
 - **External changes:** a version that is neither imported nor the agent's own write is imported as usual and
-  audited as `plan_changed_externally`; a warning stays on Admin, Status and (Cutover Manager) Dashboard until the
-  Cutover Manager presses **Acknowledge** on Status (audited). Stronger warning when the cutover is in progress.
+  audited as `plan_changed_externally`; a warning stays on Production Cutover, Status and (Cutover Manager)
+  Dashboard, and a flag on Admin (read-only), until the Cutover Manager presses **Acknowledge** on the Production
+  Cutover page (v0.27; Status before; audited, checked in the engine). Stronger warning when the cutover is in progress.
 - **Controlled plan:** under SharePoint the Test lab never resets, reloads or shifts the plan, the Plan page does
   not validate / import locally, and `import_plan` without `--path` refuses.
 - **Dev copy without Microsoft:** `MS_GRAPH_MODE=mock` (PROTECTED; only with mock mail, mock chat and DRY_RUN=true)
@@ -399,9 +408,9 @@ environment, are masked on the Status page and redacted in logs.
 v0.23: client settings that the Admin may change at run time are stored in the database
 (precedence: a valid database value, then `.env`, then the safe default; see "Admin tab").
 The effective allow-list is the Admin upload once one is applied, else `ALLOWLIST_EMAILS`.
-v0.24: the plan file in force is the Admin's choice in the plan folder, else `PLAN_PATH` (see "Plan source").
+v0.24: the plan file in force is the choice in the plan folder (Cutover Manager since v0.27), else `PLAN_PATH` (see "Plan source").
 v0.26: `MS_GRAPH_MODE`, `MS_MOCK_DIR` and `PLAN_WRITEBACK_MODE` are protected env settings; the Microsoft connection
-and the SharePoint source are Admin settings (see "SharePoint plan source").
+is an Admin setting, the SharePoint source a Cutover Manager setting since v0.27 (see "SharePoint plan source").
 
 ## Dashboard: Cutover readiness by category and stream (Phase 19)
 

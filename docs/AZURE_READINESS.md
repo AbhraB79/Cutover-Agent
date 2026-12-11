@@ -10,7 +10,7 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
   - Remove `UI_ADMIN_PASSWORD` once SSO is in place. Until then (Phase 10b) it gates choosing the Cutover Manager viewer; Leadership is still unprotected.
 - ☑ Role-based access is enforced in code (`engine/access.py`, `ui/guard.py`). Tools take the user from the session, never from LLM arguments.
 - ☐ Put the UI behind a private endpoint or VNet integration. Never expose it publicly without SSO.
-- ☐ Map an Entra group to the **Admin** viewer (v0.23 Admin tab) and remove `ADMIN_PASSWORD`. Keep Admin separate from the plan roles: it sees no task data and no chat (`engine/admin_access.py`).
+- ☐ Map an Entra group to the **Admin** viewer (v0.23 Admin tab) and remove `ADMIN_PASSWORD`. Keep it a DIFFERENT group from the Cutover Manager's (v0.27 separation of duties: `engine/cm_access.py` vs `engine/admin_access.py`). Keep Admin separate from the plan roles: it sees no task data and no chat (`engine/admin_access.py`).
 
 ## Secrets
 - ☐ Move `ANTHROPIC_API_KEY`, the mail credentials and the database password to **Azure Key Vault**. Load them through managed identity into environment variables; the code reads only the environment.
@@ -36,7 +36,7 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
 
 ## Plan source
 - ☑ v0.24 (1b): a read-only fetch layer `adapters/plan_fetch.PlanFetcher` (`stat()` with a version marker, `fetch()`), the production registry `FETCHERS = {"local"}` and the factory `engine/plan_location.make_plan_fetcher(settings, session)`. The plan watcher already supports an etag source (`version_reliable`: an unchanged etag is not downloaded); a fake remote source proves the importer works unchanged with downloaded bytes (tests only).
-- ☑ The plan file in force is read from the database at run time (`plan.location`, Admin tab), else `PLAN_PATH`; no hard-coded path. Size caps (10 MiB, 100 MiB unzipped) before any workbook is opened.
+- ☑ The plan file in force is read from the database at run time (`plan.location`, Production Cutover page since v0.27), else `PLAN_PATH`; no hard-coded path. Size caps (10 MiB, 100 MiB unzipped) before any workbook is opened.
 - ☑ v0.26 (1c, **mocks only, no real tenant yet**): `SharePointFetcher` registered as `"sharepoint"`; app-only Graph sign-in (client credentials, `Sites.Selected` + a per-site grant); tenant / client IDs in client_settings, the client secret in the secret store (`ms.client_secret`, shared with 1e Graph mail). cTag as the version (unchanged file = no download), downloads capped and imported through the same importer; every import audits the file's eTag / cTag / lastModified / modified-by. Outbound hosts: `login.microsoftonline.com`, `graph.microsoft.com`, plus exactly the plan URL's host for the download redirect (no token sent there). Client IT steps and every unverified assumption: `docs/CLIENT_IT_SETUP.md`.
 - ☑ **Write-back decided (1c):** through Graph, off by default (`plan.writeback_enabled`, typed confirmation), one batched agent step, only Status / % Complete / Comments cells, conditional on the eTag, `PLAN_WRITEBACK_MODE=range` (Excel range update) or `upload` (fallback). 412 → one re-read, then `plan_writeback_conflict`; own writes never re-imported; any other change imported and audited as `plan_changed_externally` with a warning until the Cutover Manager acknowledges it. Under SharePoint the Test lab never resets, replaces or shifts the plan.
 - ☐ Verify on the first real tenant: the assumptions list in `docs/CLIENT_IT_SETUP.md` (workbook API app-only, download redirect host, 412/423 behaviour, re-tagging after writes, literal-text prefix).
@@ -72,8 +72,9 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
   - The agent stays the only writer.
   - It re-checks every rule.
   - It never re-runs a request that was interrupted.
-  - Exception (v0.23): Admin **configuration** (branding, allow-list; v0.24 the plan file; v0.26 the Microsoft connection and SharePoint source) is written by the UI directly, in one
-    audited transaction checked by `require_admin()`. It is configuration, not runtime state: the agent reads it
+  - Exception (v0.23): Admin **configuration** (branding, allow-list; v0.26 the Microsoft connection) is written by the UI directly, in one
+    audited transaction checked by `require_admin()`. Likewise (v0.27) the Cutover Manager's plan source (plan file,
+    SharePoint source, write-back switch, external-change acknowledgement), checked by `require_cutover_manager()`. It is configuration, not runtime state: the agent reads it
     at the start of every run, and the guard reads the allow-list live at send time.
 
 ## Observability

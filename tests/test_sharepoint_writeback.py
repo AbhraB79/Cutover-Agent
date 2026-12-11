@@ -16,7 +16,8 @@ from cutover.db import Task
 from cutover.engine import client_settings as cs
 from cutover.engine import plan_location as pl
 from cutover.engine import plan_writeback as wb
-from cutover.engine.admin_access import AdminAccessError, AdminActor
+from cutover.engine.admin_access import AdminActor
+from cutover.engine.cm_access import CutoverManagerAccessError, CutoverManagerActor
 from cutover.engine.control_requests import Refused
 from cutover.engine.plan_sync import sync_task_to_plan
 from cutover.engine.plan_watch import check_plan_source
@@ -46,7 +47,7 @@ def poll(e):  # noqa: ANN001, ANN201
 
 def enable(e, mode: str | None = None) -> None:  # noqa: ANN001
     with Session(e.engine) as s, s.begin():
-        wb.set_writeback(s, e.admin, e.base, True, confirm=wb.ENABLE_WORD)
+        wb.set_writeback(s, e.cm, e.base, True, confirm=wb.ENABLE_WORD)
     if mode:
         e.base = e.base.model_copy(update={"plan_writeback_mode": mode})
 
@@ -86,14 +87,16 @@ def test_writeback_is_off_by_default_and_per_event_writers_write_nothing(env):
     assert env.events("plan_updated") == [] and env.events("plan_update_failed") == []
 
 
-def test_enabling_needs_the_admin_and_the_typed_word(env):
+def test_enabling_needs_the_cutover_manager_and_the_typed_word(env):
+    """v0.27 (was ..._needs_the_admin_...): Cutover Manager only; a forged actor AND the verified Admin are refused."""
     with Session(env.engine) as s, s.begin():
         for word in (None, "", "enable writeback", "YES"):
             with pytest.raises(cs.SettingError, match=wb.ENABLE_WORD):
-                wb.set_writeback(s, env.admin, env.base, True, confirm=word)
-        with pytest.raises(AdminAccessError):
-            wb.set_writeback(s, AdminActor(token=""), env.base, True, confirm=wb.ENABLE_WORD)
-        assert wb.set_writeback(s, env.admin, env.base, False) is False  # turning off needs no word
+                wb.set_writeback(s, env.cm, env.base, True, confirm=word)
+        for bad in (AdminActor(token=""), env.admin, CutoverManagerActor(token="")):
+            with pytest.raises(CutoverManagerAccessError):
+                wb.set_writeback(s, bad, env.base, True, confirm=wb.ENABLE_WORD)
+        assert wb.set_writeback(s, env.cm, env.base, False) is False  # turning off needs no word
     ev = env.events("client_setting_changed")
     assert ev[-1].entity_id == cs.PLAN_WRITEBACK_ENABLED and json.loads(ev[-1].after_json) == {"value": "false"}
 
@@ -239,8 +242,8 @@ def test_external_change_is_imported_audited_and_warned_until_acknowledged(env):
     with Session(env.engine) as s:
         x = wb.external_change(s)
     assert x and not x.acknowledged and not x.in_progress and x.modified_by == "Pat <b>"
-    assert wb.acknowledge_external_change(env.engine, actor="ui:Cutover Manager", clock=CLOCK) is True
-    assert wb.acknowledge_external_change(env.engine, actor="ui:Cutover Manager", clock=CLOCK) is False
+    assert wb.acknowledge_external_change(env.engine, env.cm, env.base, clock=CLOCK) is True  # v0.27: an actor
+    assert wb.acknowledge_external_change(env.engine, env.cm, env.base, clock=CLOCK) is False
     ack = env.events("plan_external_change_acknowledged")
     assert len(ack) == 1 and ack[0].actor == "ui:Cutover Manager"
 
