@@ -194,7 +194,7 @@ class ExcelPlanSource(PlanSource):
         finally:
             wb.close()
 
-    def shift_dates(self, delta: timedelta, tz: ZoneInfo) -> ShiftResult:
+    def shift_dates(self, delta: timedelta, tz: ZoneInfo, *, time_cells: bool = False) -> ShiftResult:
         """Move the Start/End date+time cells of every Task-ID row by delta, in ONE atomic save.
 
         WHY a separate method: update_tasks may write only agent-owned fields (WRITABLE_KEYS);
@@ -204,11 +204,12 @@ class ExcelPlanSource(PlanSource):
         Cells are read exactly as the import reads them (combine_datetime), and the arithmetic is done
         in UTC, so a shift across a daylight-saving change keeps every task at the same real distance
         from the cutover start. A date the import cannot read either is left alone and reported.
+        time_cells (v0.28 production shift only; the Test lab keeps False): see _write_pair.
         """
         check_workbook_limits(self.path)
         wb = openpyxl.load_workbook(self.path)  # not data_only: keep formulas intact
         try:
-            outcome = _shift_workbook(wb, delta, tz)
+            outcome = _shift_workbook(wb, delta, tz, time_cells=time_cells)
             if outcome.result.rows_shifted:
                 self._atomic_save(wb)
             return outcome.result
@@ -304,7 +305,7 @@ class ShiftOutcome:
     undated: list[str]  # Task IDs with no date cell at all (nothing to move)
 
 
-def _shift_workbook(wb: Workbook, delta: timedelta, tz: ZoneInfo) -> ShiftOutcome:
+def _shift_workbook(wb: Workbook, delta: timedelta, tz: ZoneInfo, *, time_cells: bool = False) -> ShiftOutcome:
     """THE shift of the four date/time columns of every Task-ID row of an open workbook (caller saves).
     Shared by ExcelPlanSource.shift_dates (Test lab, local production shift) and shift_workbook_bytes
     (v0.28 SharePoint upload); the golden test pins its output (tests/test_schedule_shift_golden.py)."""
@@ -335,7 +336,7 @@ def _shift_workbook(wb: Workbook, delta: timedelta, tz: ZoneInfo) -> ShiftOutcom
                 continue  # no date: nothing planned to move
             any_date = True
             new = (old.astimezone(UTC) + delta).astimezone(tz)
-            _write_pair(dcell, tcell, new.replace(tzinfo=None))
+            _write_pair(dcell, tcell, new.replace(tzinfo=None), time_cells=time_cells)
             moves.append(DateMove(task_id, date_key, old, new))
             changed = True
         shifted += changed
@@ -344,7 +345,8 @@ def _shift_workbook(wb: Workbook, delta: timedelta, tz: ZoneInfo) -> ShiftOutcom
     return ShiftOutcome(ShiftResult(rows_shifted=shifted, skipped=sorted(skipped)), moves, undated)
 
 
-def shift_workbook_bytes(data: bytes, delta: timedelta, tz: ZoneInfo) -> tuple[bytes, ShiftOutcome]:
+def shift_workbook_bytes(data: bytes, delta: timedelta, tz: ZoneInfo, *,
+                         time_cells: bool = False) -> tuple[bytes, ShiftOutcome]:
     """v0.28: the same shift on an in-memory copy (preview, and the SharePoint upload). Returns the new bytes
     (the input unchanged when nothing moves) and the outcome. Size caps first, as for every workbook read."""
     import io
@@ -352,7 +354,7 @@ def shift_workbook_bytes(data: bytes, delta: timedelta, tz: ZoneInfo) -> tuple[b
     check_workbook_bytes(data)
     wb = openpyxl.load_workbook(io.BytesIO(data))  # not data_only: keep formulas intact
     try:
-        outcome = _shift_workbook(wb, delta, tz)
+        outcome = _shift_workbook(wb, delta, tz, time_cells=time_cells)
         if not outcome.result.rows_shifted:
             return data, outcome
         out = io.BytesIO()
@@ -476,12 +478,23 @@ def check_workbook_bytes(data: bytes) -> None:
                            f"max {MAX_PLAN_UNZIPPED_BYTES:,})")
 
 
-def _write_pair(dcell, tcell, new: datetime) -> None:  # noqa: ANN001 - openpyxl cells
+def _write_pair(dcell, tcell, new: datetime, *, time_cells: bool = False) -> None:  # noqa: ANN001 - cells
     """Write a shifted local datetime back into a date cell and its (optional) time cell, keeping
     each cell's kind: text time stays text, a time value stays a time value. A text date becomes a
-    real date (it imports to the same moment; only its display format may change)."""
+    real date (it imports to the same moment; only its display format may change).
+
+    time_cells (v0.28 production shift only): a real date cell whose number format shows NO time, next to a
+    blank Time cell, keeps a plain date and the time goes into the Time cell as HH:MM (blank stays blank at
+    00:00). Without it (the Test lab, unchanged) the time would be written INTO the date cell, where a
+    date-only format hides it. A date cell whose format shows a time keeps its time inside, as before."""
     old_date, old_time = dcell.value, tcell.value if tcell is not None else None
     has_time = old_time not in (None, "")
+    if time_cells and tcell is not None and isinstance(old_date, datetime) and not has_time \
+            and not format_shows_time(dcell.number_format):
+        dcell.value = datetime(new.year, new.month, new.day)
+        if new.time() != time(0):
+            tcell.value = new.strftime("%H:%M")
+        return
     if tcell is None or (isinstance(old_date, datetime) and not has_time):
         # the time lives inside the date cell (or there is no time column): one datetime value
         dcell.value = new if isinstance(old_date, datetime) or new.time() != time(0) else new.date()
@@ -491,6 +504,89 @@ def _write_pair(dcell, tcell, new: datetime) -> None:  # noqa: ANN001 - openpyxl
         tcell.value = _same_kind_time(old_time, new.time())
     elif new.time() != time(0):
         tcell.value = new.strftime("%H:%M")
+
+
+def format_shows_time(number_format: str | None) -> bool:
+    """Does an Excel number format display a time of day (hours, seconds or AM/PM)? Quoted text, escaped
+    characters and [colour]/[$-locale] sections are ignored; [h]/[mm]/[ss] elapsed-time codes count.
+    'm' alone is NOT a time (it is the month in yyyy-mm-dd)."""
+    import re
+
+    fmt = (number_format or "").split(";")[0]
+    fmt = re.sub(r'"[^"]*"', "", fmt)  # literal text
+    fmt = re.sub(r"\\.", "", fmt)  # escaped characters such as \- (the cell format yyyy\-mm\-dd)
+    fmt = re.sub(r"\[(?![hms]+\])[^\]]*\]", "", fmt, flags=re.I)  # [Red], [$-409]; keep [h] [mm] [ss]
+    return bool(re.search(r"[hs]|am/pm|a/p", fmt, flags=re.I))
+
+
+def schedule_findings(data: bytes, tz: ZoneInfo) -> tuple[list[str], list[str]]:
+    """v0.28 preview warnings (read-only; never block): (Task IDs whose planned end is before their start,
+    Task IDs with a date cell holding a time that its number format hides, next to a blank or missing Time
+    cell). Cells are read exactly as the import reads them."""
+    import io
+
+    from cutover.engine.plan_import import combine_datetime
+
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    try:
+        located = _locate_task_sheet(wb)
+        if located is None:
+            return [], []
+        ws, header_row, cols = located
+        end_before, hidden = [], []
+        for r in range(header_row + 1, ws.max_row + 1):
+            task_id = _str(ws.cell(row=r, column=cols["task_id"]).value)
+            if task_id is None:
+                continue
+            when = {}
+            for date_key, time_key in _DATE_PAIRS:
+                if date_key not in cols:
+                    continue
+                dcell = ws.cell(row=r, column=cols[date_key])
+                tval = ws.cell(row=r, column=cols[time_key]).value if time_key in cols else None
+                if isinstance(dcell.value, datetime) and dcell.value.time() != time(0) and tval in (None, "") \
+                        and not format_shows_time(dcell.number_format) and task_id not in hidden:
+                    hidden.append(task_id)
+                try:
+                    when[date_key] = combine_datetime(dcell.value, tval, tz)
+                except ValueError:
+                    when[date_key] = None
+            if when.get("start_date") and when.get("end_date") and when["end_date"] < when["start_date"]:
+                end_before.append(task_id)
+        return end_before, hidden
+    finally:
+        wb.close()
+
+
+def planned_instants(data: bytes, tz: ZoneInfo) -> dict[tuple[str, str], datetime | None]:
+    """(Task ID, start_date | end_date) -> the instant the import reads (v0.28 read-back verification: compares
+    moments, not cell layouts). An unreadable cell maps to None."""
+    import io
+
+    from cutover.engine.plan_import import combine_datetime
+
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    try:
+        located = _locate_task_sheet(wb)
+        if located is None:
+            return {}
+        ws, header_row, cols = located
+        out = {}
+        for r in range(header_row + 1, ws.max_row + 1):
+            task_id = _str(ws.cell(row=r, column=cols["task_id"]).value)
+            if task_id is None:
+                continue
+            for date_key, time_key in _DATE_PAIRS:
+                if date_key not in cols:
+                    continue
+                tval = ws.cell(row=r, column=cols[time_key]).value if time_key in cols else None
+                try:
+                    out[(task_id, date_key)] = combine_datetime(ws.cell(row=r, column=cols[date_key]).value, tval, tz)
+                except ValueError:
+                    out[(task_id, date_key)] = None
+        return out
+    finally:
+        wb.close()
 
 
 def _same_kind_time(old: Any, t: time) -> Any:

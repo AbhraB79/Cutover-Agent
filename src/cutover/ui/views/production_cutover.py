@@ -278,6 +278,14 @@ def _render_shift_preview(pv: ssh.SchedulePreview) -> None:
                    + (" …" if len(pv.undated) > 20 else ""))
     if pv.unreadable:
         st.warning("Skipped, date not readable: " + ", ".join(md_escape(t) for t in pv.unreadable))
+    if pv.end_before_start:
+        st.warning(f"Planned end before planned start in the plan for {len(pv.end_before_start)} task(s): "
+                   + ", ".join(md_escape(t) for t in pv.end_before_start[:20])
+                   + ". The shift keeps that; correct the plan if it is a mistake.")
+    if pv.hidden_times:
+        st.warning(f"{len(pv.hidden_times)} task(s) have a date cell holding a time its format does not show: "
+                   + ", ".join(md_escape(t) for t in pv.hidden_times[:20])
+                   + ". Where the plan has a Time column, the shift writes the time there, so it becomes visible.")
     if pv.dst_tasks:
         st.warning(f"This shift crosses a daylight-saving change in {md_escape(settings.timezone)} for "
                    f"{len(pv.dst_tasks)} task(s): the times stay the same distance apart, so their wall-clock "

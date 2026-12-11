@@ -33,7 +33,7 @@ from pathlib import Path
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from cutover.adapters.plan_excel import ShiftOutcome, shift_workbook_bytes
+from cutover.adapters.plan_excel import ShiftOutcome, schedule_findings, shift_workbook_bytes
 from cutover.adapters.plan_fetch import SOURCE_SHAREPOINT, PlanLocationError, PlanSourceError
 from cutover.clock import CLOCK_OFFSET_KEY, Clock
 from cutover.config import Settings
@@ -183,6 +183,8 @@ class SchedulePreview:
     dst_tasks: tuple[str, ...] = ()  # tasks with a moment whose UTC offset changes (wall clock moves 1 h)
     writeback_on: bool = False
     refusals: tuple[str, ...] = field(default_factory=tuple)
+    end_before_start: tuple[str, ...] = ()  # warnings only (never block): planned end before planned start
+    hidden_times: tuple[str, ...] = ()  # a date cell holds a time its number format does not show
 
     @property
     def needs_dst_ack(self) -> bool:
@@ -260,13 +262,13 @@ def preview_schedule_shift(s: Session, cm: CutoverManagerActor, settings: Settin
     ref, ref_source = _reference(s, settings, current)
     try:
         delta = resolve_delta(ref, new_start=new_start, shift_minutes=shift_minutes)
-        _, outcome = shift_workbook_bytes(data, delta, settings.tz)
+        shifted_bytes, outcome = shift_workbook_bytes(data, delta, settings.tz, time_cells=True)
     except ShiftRefused as exc:
         return SchedulePreview(False, (str(exc),), source_type=fetcher.source_type, label=fetched.label)
     first, last, dst = _summary(outcome)
     target = ref + delta if ref is not None else None
     lock = schedule_lock(s, settings, clock, new_start=target)
-    shifted_bytes, _ = shift_workbook_bytes(data, delta, settings.tz)
+    end_before, hidden = schedule_findings(data, settings.tz)  # warnings only
     refusals = list(_refusals(s, settings, fetcher.source_type, len(outcome.moves), data, shifted_bytes))
     if ref is None:
         refusals.append("there is no cutover start to move (set CUTOVER_START or use a dated plan)")
@@ -276,7 +278,8 @@ def preview_schedule_shift(s: Session, cm: CutoverManagerActor, settings: Settin
         delta_minutes=int(delta.total_seconds() // 60), ref_start=ref, ref_source=ref_source, new_start=target,
         first_start=first, last_end=last, tasks_shifted=outcome.result.rows_shifted, date_cells=len(outcome.moves),
         undated=tuple(outcome.undated), unreadable=tuple(outcome.result.skipped), dst_tasks=tuple(dst),
-        writeback_on=writeback_enabled(s, settings), refusals=tuple(refusals))
+        writeback_on=writeback_enabled(s, settings), refusals=tuple(refusals),
+        end_before_start=tuple(end_before), hidden_times=tuple(hidden))
 
 
 def _refusals(s: Session, settings: Settings, source_type: str, date_cells: int, data: bytes,
@@ -405,7 +408,7 @@ def _handle_shift(engine: Engine, settings: Settings, clock: Clock, req: Control
             raise cr.Refused(f"nothing changed: the plan cannot be read ({exc})") from None
         if _digest(data) != params["sha256"]:
             raise cr.Refused("the plan changed since the preview; preview again")
-        shifted, outcome = shift_workbook_bytes(data, delta, settings.tz)
+        shifted, outcome = shift_workbook_bytes(data, delta, settings.tz, time_cells=True)
         _, _, dst = _summary(outcome)
         ref, _ = _reference(s, settings, shift_workbook_bytes(data, timedelta(0), settings.tz)[1])
         if ref is None:
@@ -451,12 +454,18 @@ def _backup(settings: Settings, label: str, data: bytes) -> str:
     return name
 
 
-def _verified(original: bytes, expected: bytes, actual: bytes) -> list[str]:
-    """[] when the plan read back holds exactly the shifted cells and nothing else changed."""
-    from cutover.adapters.plan_excel import schedule_guard, sheet_values
+def _verified(original: bytes, expected: bytes, actual: bytes, delta: timedelta, tz) -> list[str]:  # noqa: ANN001
+    """[] when nothing outside the four date/time columns changed and every planned moment read back is the
+    original moment + delta. Compares the instants the import reads, never cell layouts (a time may move from
+    the date cell into the Time cell)."""
+    from cutover.adapters.plan_excel import planned_instants, schedule_guard
 
     problems = schedule_guard(original, actual)
-    if sheet_values(actual) != sheet_values(expected):
+    before, after, written = planned_instants(original, tz), planned_instants(actual, tz), \
+        planned_instants(expected, tz)
+    want = {k: (None if v is None else v + delta) for k, v in before.items()}
+    if set(after) != set(before) or any(after[k] != want[k] for k in before if before[k] is not None) \
+            or after != written:
         problems.append("the dates read back differ from the dates written")
     return problems
 
@@ -479,7 +488,7 @@ def _write_local(engine: Engine, settings: Settings, clock: Clock, ctx: dict) ->
         raise ShiftFailed("nothing changed: " + "; ".join(problems))
     backup = _backup(settings, plan.name, original)
     try:
-        ExcelPlanSource(plan).shift_dates(ctx["delta"], settings.tz)
+        ExcelPlanSource(plan).shift_dates(ctx["delta"], settings.tz, time_cells=True)
     except Exception as exc:  # noqa: BLE001 - the save is atomic: the plan is unchanged
         raise ShiftFailed(f"nothing changed: the dates could not be written ({safe_error(exc)})") from None
 
@@ -494,7 +503,7 @@ def _write_local(engine: Engine, settings: Settings, clock: Clock, ctx: dict) ->
             raise ShiftFailed(f"{why}; the backup {backup} could not be restored: ALARM") from None
         raise ShiftFailed(f"{why}; the previous plan was restored, nothing changed")
 
-    problems = _verified(original, ctx["shifted"], plan.read_bytes())
+    problems = _verified(original, ctx["shifted"], plan.read_bytes(), ctx["delta"], settings.tz)
     if problems:
         restore("the plan read back did not match (" + "; ".join(problems) + ")")
     report = run_import(engine, make_plan_source(settings, plan), settings, clock, actor=_agent(ctx))
@@ -578,7 +587,7 @@ def _after_upload(engine: Engine, settings: Settings, clock: Clock, ctx: dict, b
     except PlanSourceError as exc:
         _alarm(engine, clock, ctx, backup, f"the plan could not be read back after the upload ({exc})")
     actual = back.content or b""
-    problems = _verified(ctx["data"], ctx["shifted"], actual)
+    problems = _verified(ctx["data"], ctx["shifted"], actual, ctx["delta"], settings.tz)
     if back.stat.etag == ctx["fetched"].stat.etag:
         problems.append("the eTag did not change")
     if problems:
