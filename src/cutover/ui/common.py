@@ -22,6 +22,7 @@ from cutover.db import (
     pause_cause,
 )
 from cutover.engine.allowlist import resolve_settings
+from cutover.engine.runtime_config import fail_closed
 
 
 @st.cache_resource
@@ -47,16 +48,17 @@ def get_readonly_engine() -> Engine:
 
 
 def runtime_settings() -> Settings:
-    """Settings for this page run (v0.23): allowlist_emails is the EFFECTIVE allow-list
-    (engine/allowlist.resolve_settings: the SAME object as get_settings() while no Admin upload is in force).
-    Every UI page takes its Settings from here; tests/test_allowlist_effective.py checks it statically.
-    Unreadable -> fail closed (empty allow-list), never the possibly wider .env list."""
+    """Settings for this page run: allowlist_emails is the EFFECTIVE allow-list (v0.23) and plan_path the plan
+    file in force (v0.24) (engine/runtime_config.resolve_settings: the SAME object as get_settings() while
+    nothing is configured in the Admin tab). Every UI page takes its Settings from here;
+    tests/test_allowlist_effective.py checks it statically. Unreadable -> fail closed (empty allow-list,
+    unresolvable plan path), never the possibly wider .env list or a possibly different .env plan file."""
     base = get_settings()
     try:
         with Session(get_engine()) as s:
             return resolve_settings(s, base)
-    except Exception:  # noqa: BLE001 - DB busy: nothing may be mailed from this run
-        return base.model_copy(update={"allowlist_emails": []})
+    except Exception:  # noqa: BLE001 - DB busy: nothing may be mailed (or read from / written to the plan)
+        return fail_closed(base)
 
 
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~$:])")

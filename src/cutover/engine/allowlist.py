@@ -96,8 +96,16 @@ def current_version(s: Session) -> int:
 
 
 def resolve_settings(s: Session, base: Settings) -> Settings:
-    """Settings for this tick / page / CLI run: allowlist_emails = the effective list.
-    No Admin upload in force -> the SAME object (identical behaviour to before v0.23)."""
+    """Settings for this tick / page / CLI run. v0.24: a thin alias of engine.runtime_config.resolve_settings
+    (allow-list AND plan file in force), kept so no existing caller changes."""
+    from cutover.engine.runtime_config import resolve_settings as _resolve  # local: runtime_config imports us
+
+    return _resolve(s, base)
+
+
+def apply_allowlist(s: Session, base: Settings) -> Settings:
+    """allowlist_emails = the effective list. No Admin upload in force -> the SAME object (identical
+    behaviour to before v0.23)."""
     eff = effective_allowlist(s, base)
     if eff.source == SOURCE_ENV:
         return base

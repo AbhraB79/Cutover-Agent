@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
@@ -39,6 +40,36 @@ HEADER_SCAN_ROWS = 15  # a title block above the table is common in real plans
 PEOPLE_SHEETS = {"people"}
 SUPPORT_SHEETS = {"supportteams", "support teams", "support_teams"}
 PEOPLE_COLUMNS = ("email", "name", "manager_email", "level", "role", "stream")  # stream: optional (FR-11)
+# v0.24: the plan file is untrusted. Both caps are checked BEFORE openpyxl opens the workbook (every read and
+# every write-back), so an oversized file or a zip bomb is refused instead of filling memory.
+MAX_PLAN_BYTES = 10 * 1024 * 1024  # = control_requests.MAX_PAYLOAD_BYTES (the Test lab upload cap)
+MAX_PLAN_UNZIPPED_BYTES = 100 * 1024 * 1024
+
+
+class PlanTooLarge(ValueError):
+    """The plan file (or its unzipped content) is over the cap; nothing was read."""
+
+
+def check_workbook_limits(path: str | Path) -> None:
+    """Raise PlanTooLarge when the file or its total unzipped size is over the caps.
+
+    WHY a missing / non-zip file passes silently: openpyxl then raises exactly the error it raised before
+    v0.24, so the audit reasons of a failed import stay word-for-word the same.
+    """
+    try:
+        size = os.stat(path).st_size
+    except OSError:
+        return
+    if size > MAX_PLAN_BYTES:
+        raise PlanTooLarge(f"plan file too large ({size:,} bytes; max {MAX_PLAN_BYTES:,})")
+    try:
+        with zipfile.ZipFile(path) as zf:
+            unzipped = sum(i.file_size for i in zf.infolist())
+    except (zipfile.BadZipFile, OSError):
+        return
+    if unzipped > MAX_PLAN_UNZIPPED_BYTES:
+        raise PlanTooLarge(f"plan workbook too large when unzipped ({unzipped:,} bytes; "
+                           f"max {MAX_PLAN_UNZIPPED_BYTES:,})")
 
 
 def _clean(value: Any) -> Any:
@@ -60,7 +91,8 @@ class ExcelPlanSource(PlanSource):
     # --- reading ----------------------------------------------------------------
 
     def load_tasks(self) -> PlanData:
-        # data_only=True: read the values Excel last calculated, not formula text.
+        # data_only=True: read the values Excel last calculated, not formula text (nothing is evaluated).
+        check_workbook_limits(self.path)
         wb = openpyxl.load_workbook(self.path, data_only=True)
         try:
             data = PlanData(source=self.path.name)
@@ -127,6 +159,7 @@ class ExcelPlanSource(PlanSource):
         changes is either {task_id: fields} (every id must exist) or a function
         (task_id, current writable values) -> fields or None, applied to every row with a Task ID.
         """
+        check_workbook_limits(self.path)
         wb = openpyxl.load_workbook(self.path)  # not data_only: keep formulas intact
         try:
             located = _locate_task_sheet(wb)
@@ -173,6 +206,7 @@ class ExcelPlanSource(PlanSource):
         """
         from cutover.engine.plan_import import combine_datetime  # the import's own reading of these cells
 
+        check_workbook_limits(self.path)
         wb = openpyxl.load_workbook(self.path)  # not data_only: keep formulas intact
         try:
             located = _locate_task_sheet(wb)

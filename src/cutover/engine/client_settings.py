@@ -1,8 +1,8 @@
 """Client settings store (v0.23 Admin tab): key/value settings the Admin may change at run time.
 
-THE registry is EDITABLE: a key not listed there is never read from or written to the DB. In 1a it
-holds only the branding keys. Precedence for a registered key: a VALID DB value, else the .env value
-(spec.env_field, if the key has one), else the safe default. A DB value that fails validation is
+THE registry is EDITABLE: a key not listed there is never read from or written to the DB. 1a: the branding
+keys; v0.24 (1b): plan.source_type and plan.location (written through engine/plan_location.py).
+Precedence for a registered key: a VALID DB value, else the .env value (spec.env_field, if the key has one), else the safe default. A DB value that fails validation is
 ignored (logged with the key only), so a bad row can never switch anything on.
 
 PROTECTED lists Settings that must never become Admin-editable (safety switches, providers, paths,
@@ -28,6 +28,12 @@ log = logging.getLogger(__name__)
 
 BRANDING_NAME = "branding.name"
 BRANDING_LOGO = "branding.logo"
+# v0.24 (1b): where the plan comes from. Neither maps onto a Settings field: PLAN_PATH / PLAN_PROVIDER stay
+# PROTECTED; plan.location only picks a file NAME inside the folder of PLAN_PATH (engine/plan_location.py).
+PLAN_SOURCE_TYPE = "plan.source_type"
+PLAN_LOCATION = "plan.location"
+PLAN_SOURCE_TYPES = ("local",)  # 1c adds "sharepoint"
+PLAN_LOCATION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,99}\.xlsx$", re.IGNORECASE)
 NAME_MAX = 60
 LOGO_KEY_RE = re.compile(r"^branding/logo-[0-9a-f]{64}\.png$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩]")
@@ -67,6 +73,23 @@ def validate_logo_key(value: str) -> str:
     return value
 
 
+def validate_plan_source_type(value: str) -> str:
+    if value not in PLAN_SOURCE_TYPES:
+        raise SettingError("only a local plan file is available in this phase")
+    return value
+
+
+def validate_plan_location(value: str) -> str:
+    """A plain .xlsx file NAME inside the plan folder: never a path, never '..', no hidden or temp file."""
+    if not isinstance(value, str) or not value:
+        raise SettingError("choose a plan file")
+    if _CONTROL.search(value) or "/" in value or "\\" in value or ".." in value:
+        raise SettingError("the plan file must be a file name inside the plan folder, not a path")
+    if not PLAN_LOCATION_RE.match(value):
+        raise SettingError("the plan file name must be letters, digits, space, '_', '-' or '.', ending .xlsx")
+    return value
+
+
 @dataclass(frozen=True)
 class SettingSpec:
     key: str
@@ -79,6 +102,8 @@ class SettingSpec:
 EDITABLE: dict[str, SettingSpec] = {
     BRANDING_NAME: SettingSpec(BRANDING_NAME, "Client name", validate_name),
     BRANDING_LOGO: SettingSpec(BRANDING_LOGO, "Client logo", validate_logo_key),
+    PLAN_SOURCE_TYPE: SettingSpec(PLAN_SOURCE_TYPE, "Plan source type", validate_plan_source_type, default="local"),
+    PLAN_LOCATION: SettingSpec(PLAN_LOCATION, "Plan file (in the plan folder)", validate_plan_location),
 }
 
 

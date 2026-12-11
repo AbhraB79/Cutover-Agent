@@ -32,7 +32,7 @@ from cutover.adapters.llm import LLMClient, make_llm_client
 from cutover.adapters.mail_base import MailProvider
 from cutover.adapters.mail_factory import make_mail_provider
 from cutover.adapters.plan_base import PlanSource
-from cutover.adapters.plan_excel import make_plan_source
+from cutover.adapters.plan_excel import ExcelPlanSource, make_plan_source
 from cutover.agent.lease import LEASE_FACTOR, acquire, current_holder, new_holder_id, release
 from cutover.clock import Clock, SimulatedClock
 from cutover.config import Settings, get_settings
@@ -55,6 +55,7 @@ from cutover.engine.handlers import process_chat_replies, process_replies
 from cutover.engine.overdue_chat import process_overdue_chats
 from cutover.engine.plan_watch import check_plan_file
 from cutover.engine.summary import run_summaries
+from cutover.engine.runtime_config import fail_closed
 from cutover.engine.notifier import notify_ready
 from cutover.engine.test_lab import HANDLERS as CONTROL_HANDLERS
 from cutover.logging_setup import setup_logging
@@ -67,7 +68,9 @@ def tick(
     llm: LLMClient | None = None, plan_source: PlanSource | None = None, chat: ChatProvider | None = None,
 ) -> Heartbeat:
     """One loop iteration. Kept separate from run() so tests can call it directly."""
+    base_plan_path = settings.plan_path
     settings = _tick_settings(engine, settings)
+    plan_source = _tick_plan_source(plan_source, base_plan_path, settings)
     sim_now = clock.now()
     hb = Heartbeat(
         real_utc=utcnow_naive(),
@@ -130,7 +133,15 @@ def _tick_settings(engine: Engine, base: Settings) -> Settings:
     except Exception:  # noqa: BLE001 - DB busy: the next tick retries
         log.error("allow-list unreadable: nothing sent this tick", exc_info=True,
                   extra={"fields": {"event": "allowlist_unreadable"}})
-        return base.model_copy(update={"allowlist_emails": []})
+        return fail_closed(base)
+
+
+def _tick_plan_source(plan_source: PlanSource | None, base_plan_path: str, settings: Settings) -> PlanSource | None:
+    """v0.24: the Excel plan source of the file IN FORCE this tick (engine/plan_location). Unchanged object when
+    the plan path is the one the agent started with (nothing set in the Admin tab: exactly as before)."""
+    if isinstance(plan_source, ExcelPlanSource) and settings.plan_path != base_plan_path:
+        return make_plan_source(settings)
+    return plan_source
 
 
 def run_step(engine: Engine, clock: Clock, name: str, step: Callable[[], None]) -> bool:

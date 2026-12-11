@@ -1,6 +1,6 @@
 """CLI: import (or just validate) the cutover plan.
 
-    python -m cutover.agent.import_plan              # import PLAN_PATH into the DB
+    python -m cutover.agent.import_plan              # import the plan in force (Admin file, else PLAN_PATH)
     python -m cutover.agent.import_plan --validate   # rules only, DB untouched
     python -m cutover.agent.import_plan --path other.xlsx --strict
 
@@ -17,18 +17,19 @@ from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.db import init_db, make_engine
+from cutover.engine.runtime_config import resolve_offline
 from cutover.engine.plan_import import ImportReport
 from cutover.engine.plan_store import run_import, validate_plan
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Import the cutover plan (FR-01)")
-    ap.add_argument("--path", help="plan file (default: PLAN_PATH)")
+    ap.add_argument("--path", help="plan file (default: the plan in force: Admin plan file, else PLAN_PATH)")
     ap.add_argument("--validate", action="store_true", help="validate only; do not write the DB")
     ap.add_argument("--strict", action="store_true", help="force IMPORT_STRICT=true for this run")
     args = ap.parse_args(argv)
 
-    settings = get_settings()
+    settings = get_settings() if args.path else resolve_offline(get_settings())  # v0.24: the file in force
     if args.strict:
         settings = settings.model_copy(update={"import_strict": True})
     source = make_plan_source(settings, args.path)
