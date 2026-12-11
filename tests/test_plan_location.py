@@ -82,9 +82,11 @@ def test_location_validator_accepts(ok):
     assert cs.validate_plan_location(ok) == ok
 
 
-def test_source_type_only_local():
+def test_source_type_local_or_sharepoint():
+    """v0.24: local only; v0.26 (1c): sharepoint too. Test fakes are never valid."""
     assert cs.validate_plan_source_type("local") == "local"
-    for bad in ("sharepoint", "fake_remote", "", "LOCAL"):
+    assert cs.validate_plan_source_type("sharepoint") == "sharepoint"
+    for bad in ("fake_remote", "", "LOCAL", "smartsheet"):
         with pytest.raises(cs.SettingError):
             cs.validate_plan_source_type(bad)
 

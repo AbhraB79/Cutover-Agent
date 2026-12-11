@@ -272,6 +272,7 @@ def test_check_connection_ok_and_failure_are_safe(env, monkeypatch, caplog):
         ok, words = mc.check_connection(engine, admin, settings, FILE_URL)
         assert ok and words == "sign-in ok, site reachable"
         fake.token_status = 400
+        mc._CLIENTS.clear()
         bad = mc.make_graph_client(engine, settings, file_url=FILE_URL)  # fresh credential, no cached token
         monkeypatch.setattr(mc, "make_graph_client", lambda *a, **k: bad)
         ok, words = mc.check_connection(engine, admin, settings, FILE_URL)

@@ -11,6 +11,7 @@ reachable from the chat (tests/test_ui_admin.py banned imports).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -48,6 +49,7 @@ EXPIRY_WARN_DAYS = 30
 
 # Tests replace this with a scripted transport; production uses requests (never imported in tests' paths).
 TRANSPORT_FACTORY: type[Transport] | None = None
+_CLIENTS: dict[tuple, GraphClient] = {}
 
 
 def _transport() -> Transport:
@@ -135,8 +137,18 @@ def make_graph_client(engine: Engine, settings: Settings, *, file_url: str | Non
         from urllib.parse import urlsplit
 
         host = (urlsplit(file_url).hostname or "").lower() or None
-    http = GraphHttp(transport or _transport(), HostGuard(download_host=host))
-    return HttpGraphClient(http, ClientSecretCredential(http, tenant, client, secret))
+    if transport is not None:  # an explicit transport (tests): never cached
+        http = GraphHttp(transport, HostGuard(download_host=host))
+        return HttpGraphClient(http, ClientSecretCredential(http, tenant, client, secret))
+    # one client per process and connection, so the access token and the resolved file are reused between
+    # polls (in memory only; the key holds a hash of the secret, never the secret)
+    key = (tenant, client, hashlib.sha256(secret.encode()).hexdigest(), host, id(TRANSPORT_FACTORY))
+    cached = _CLIENTS.get(key)
+    if cached is None:
+        _CLIENTS.clear()
+        http = GraphHttp(_transport(), HostGuard(download_host=host))
+        cached = _CLIENTS[key] = HttpGraphClient(http, ClientSecretCredential(http, tenant, client, secret))
+    return cached
 
 
 # --- status (Admin section, Status line) -------------------------------------------------------------

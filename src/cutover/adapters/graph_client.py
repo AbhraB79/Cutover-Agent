@@ -358,6 +358,11 @@ def split_sharepoint_url(url: str) -> tuple[str, str, list[str]]:
 class HttpGraphClient(GraphClient):
     def __init__(self, http: GraphHttp, credential: TokenProvider) -> None:
         self._http, self._cred = http, credential
+        self._refs: dict[str, ItemRef] = {}  # file URL -> resolved item (3 calls saved on every poll)
+
+    def forget(self, file_url: str) -> None:
+        """Resolve again next time (the file moved, was renamed or access changed)."""
+        self._refs.pop(file_url, None)
 
     # -- plumbing
     def _call(self, method: str, path_or_url: str, *, body: dict | bytes | None = None,
@@ -381,7 +386,9 @@ class HttpGraphClient(GraphClient):
         return SiteRef(str(d.get("id", "")), str(d.get("webUrl", "")))
 
     def resolve(self, file_url: str) -> ItemRef:
-        """site -> the document library whose webUrl prefixes the file URL -> the item by its path."""
+        """site -> the document library whose webUrl prefixes the file URL -> the item by its path (cached)."""
+        if file_url in self._refs:
+            return self._refs[file_url]
         site = self.site(file_url)
         drives = self._call("GET", f"/sites/{urllib.parse.quote(site.site_id, safe='')}/drives?$select=id,webUrl")
         target = urllib.parse.unquote(file_url).rstrip("/")
@@ -395,7 +402,8 @@ class HttpGraphClient(GraphClient):
         rel = target[len(best[1]) + 1:]
         item = self._call("GET", f"/drives/{urllib.parse.quote(best[0], safe='')}/root:/"
                                  f"{urllib.parse.quote(rel)}?$select=id").json()
-        return ItemRef(best[0], str(item.get("id", "")))
+        ref = self._refs[file_url] = ItemRef(best[0], str(item.get("id", "")))
+        return ref
 
     def _item(self, ref: ItemRef) -> str:
         return f"/drives/{urllib.parse.quote(ref.drive_id, safe='')}/items/{urllib.parse.quote(ref.item_id, safe='')}"

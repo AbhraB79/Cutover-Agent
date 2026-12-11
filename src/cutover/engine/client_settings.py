@@ -33,7 +33,12 @@ BRANDING_LOGO = "branding.logo"
 # PROTECTED; plan.location only picks a file NAME inside the folder of PLAN_PATH (engine/plan_location.py).
 PLAN_SOURCE_TYPE = "plan.source_type"
 PLAN_LOCATION = "plan.location"
-PLAN_SOURCE_TYPES = ("local",)  # 1c adds "sharepoint"
+PLAN_SOURCE_TYPES = ("local", "sharepoint")  # v0.26 (1c): SharePoint through Microsoft Graph
+PLAN_SHAREPOINT_URL = "plan.sharepoint_url"
+PLAN_POLL_SECONDS = "plan.poll_seconds"
+POLL_DEFAULT, POLL_MIN, POLL_MAX = 60, 30, 3600
+SHAREPOINT_URL_MAX = 400
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 # v0.26 (1c): the Microsoft connection, shared by the SharePoint plan source and (1e) Graph mail. The client
 # secret itself lives in the secret store (adapters/secret_store, name ms.client_secret), never here.
 MS_TENANT_ID = "ms.tenant_id"
@@ -85,8 +90,54 @@ def validate_logo_key(value: str) -> str:
 
 def validate_plan_source_type(value: str) -> str:
     if value not in PLAN_SOURCE_TYPES:
-        raise SettingError("only a local plan file is available in this phase")
+        raise SettingError("the plan source type must be local or sharepoint")
     return value
+
+
+def validate_sharepoint_url(value: str) -> str:
+    """The plan file's SharePoint URL, untrusted input: https, a *.sharepoint.com host, no credentials, no port,
+    no query or fragment, /sites/<site>/<library>/.../<file>.xlsx, no '.' or '..' segment, at most 400 chars."""
+    from urllib.parse import unquote, urlsplit
+
+    if not isinstance(value, str):
+        raise SettingError("the SharePoint location must be text")
+    v = value.strip()
+    if not v or len(v) > SHAREPOINT_URL_MAX or _CONTROL.search(v) or "\\" in v:
+        raise SettingError(f"the SharePoint location must be a URL of at most {SHAREPOINT_URL_MAX} characters")
+    try:
+        parts = urlsplit(v)
+        host, port = (parts.hostname or ""), parts.port
+    except ValueError:
+        raise SettingError("the SharePoint location is not a valid URL") from None
+    if parts.scheme != "https":
+        raise SettingError("the SharePoint location must start with https://")
+    if parts.username or parts.password or "@" in parts.netloc:
+        raise SettingError("the SharePoint location must not contain a user name or password")
+    if port is not None or not host.endswith(".sharepoint.com") or host != parts.netloc.lower() \
+            or not all(_HOST_LABEL_RE.match(label) for label in host.split(".")):
+        raise SettingError("the SharePoint location must be on a <tenant>.sharepoint.com host")
+    if parts.query or parts.fragment:
+        raise SettingError("use the file's direct URL (no '?' or '#' part; not a sharing link)")
+    segs = [unquote(s) for s in parts.path.split("/")]
+    if segs[:1] != [""] or any(s in (".", "..") or "/" in s or "\\" in s or _CONTROL.search(s) for s in segs[1:]):
+        raise SettingError("the SharePoint location must not contain '.', '..' or encoded separators")
+    segs = [s for s in segs if s]
+    if len(segs) < 4 or segs[0].lower() not in ("sites", "teams"):
+        raise SettingError("the SharePoint location must look like https://<tenant>.sharepoint.com/sites/<site>/"
+                           "<library>/<file>.xlsx")
+    if not segs[-1].lower().endswith(".xlsx"):
+        raise SettingError("the SharePoint location must point to an .xlsx file")
+    return v
+
+
+def validate_poll_seconds(value: str) -> str:
+    try:
+        n = int(str(value).strip())
+    except ValueError:
+        raise SettingError("the poll interval must be a whole number of seconds") from None
+    if not POLL_MIN <= n <= POLL_MAX:
+        raise SettingError(f"the poll interval must be between {POLL_MIN} and {POLL_MAX} seconds")
+    return str(n)
 
 
 def validate_plan_location(value: str) -> str:
@@ -144,6 +195,9 @@ EDITABLE: dict[str, SettingSpec] = {
     BRANDING_LOGO: SettingSpec(BRANDING_LOGO, "Client logo", validate_logo_key),
     PLAN_SOURCE_TYPE: SettingSpec(PLAN_SOURCE_TYPE, "Plan source type", validate_plan_source_type, default="local"),
     PLAN_LOCATION: SettingSpec(PLAN_LOCATION, "Plan file (in the plan folder)", validate_plan_location),
+    PLAN_SHAREPOINT_URL: SettingSpec(PLAN_SHAREPOINT_URL, "SharePoint plan file URL", validate_sharepoint_url),
+    PLAN_POLL_SECONDS: SettingSpec(PLAN_POLL_SECONDS, "SharePoint poll interval (seconds)", validate_poll_seconds,
+                                   default=str(POLL_DEFAULT)),
     MS_TENANT_ID: SettingSpec(MS_TENANT_ID, "Microsoft tenant ID", validate_tenant_id),
     MS_CLIENT_ID: SettingSpec(MS_CLIENT_ID, "Microsoft client (application) ID", validate_client_id),
     MS_SECRET_EXPIRES: SettingSpec(MS_SECRET_EXPIRES, "Client secret expires on", validate_date),

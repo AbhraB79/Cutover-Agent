@@ -79,7 +79,7 @@ class FakeSharePoint(Transport):
     # -- transport
     def send(self, method, url, headers, body, *, timeout, max_bytes):  # noqa: ANN001, ANN201
         self.log.append(Sent(method, url, dict(headers), body))
-        if self.fail_next:
+        if self.fail_next and urllib.parse.urlsplit(url).hostname == "graph.microsoft.com":
             f = self.fail_next.pop(0)
             if f[0] == "timeout":
                 raise TransportTimeout()
