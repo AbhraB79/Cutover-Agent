@@ -202,6 +202,17 @@ def test_admin_sets_name_and_logo_shown_on_every_page_then_removes_them(ui):
     assert read_branding() == (None, None)
 
 
+def test_logo_is_drawn_at_48_px(monkeypatch):
+    """v0.26.1: the logo is one step above st.logo's largest preset; the name caption is unchanged."""
+    from cutover.ui import branding as ui_branding
+    calls = []
+    monkeypatch.setattr(ui_branding, "read_branding", lambda: (None, b"png-bytes"))
+    monkeypatch.setattr(ui_branding.st, "logo", lambda image, **kw: calls.append((image, kw)))
+    ui_branding.render_branding()
+    assert ui_branding.LOGO_HEIGHT_PX == 48
+    assert calls == [(b"png-bytes", {"size": 48})]
+
+
 def test_svg_logo_is_refused_in_the_ui(ui):
     at = admin().run()
     at.file_uploader(key="adm_logo_file").set_value(("logo.png", b"<svg xmlns='http://www.w3.org/2000/svg'/>",
