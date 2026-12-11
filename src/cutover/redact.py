@@ -19,9 +19,23 @@ def mask_email(match: re.Match) -> str:
     return f"{local[:2]}{MASK}@{domain}"
 
 
+# v0.26: secrets that only exist at run time (the Graph client secret from the secret store, access tokens).
+# The adapter registers each value the moment it holds it; every redact() call then masks it as well, so logs,
+# stored reasons and UI errors can never show it. Process-local, never persisted, never listed.
+_RUNTIME_SECRETS: set[str] = set()
+_MAX_RUNTIME_SECRETS = 64  # tokens rotate; keep the newest few
+
+
+def register_secret(value: str | None) -> None:
+    if value and len(value) >= 8:
+        if len(_RUNTIME_SECRETS) >= _MAX_RUNTIME_SECRETS:
+            _RUNTIME_SECRETS.pop()
+        _RUNTIME_SECRETS.add(value)
+
+
 def redact(text: str, secrets: Iterable[str] = ()) -> str:
     """Hide secret values (exact) and the local part of every email address."""
-    for secret in secrets:
+    for secret in (*secrets, *_RUNTIME_SECRETS):
         if secret and len(secret) >= 4:
             text = text.replace(secret, MASK)
     return EMAIL_RE.sub(mask_email, text)

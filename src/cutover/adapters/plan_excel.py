@@ -264,6 +264,43 @@ def make_plan_source(settings, path: str | Path | None = None) -> ExcelPlanSourc
                                                         "category": settings.plan_category_column})
 
 
+
+@dataclass(frozen=True)
+class TaskCells:
+    """Where the agent-owned cells of each task are (v0.26 SharePoint write-back; read-only helper).
+
+    sheet: the task sheet's title; cols: WRITABLE key -> 1-based column (only the columns the plan has);
+    rows: Task ID -> 1-based row; values: Task ID -> {key: current cell value}."""
+
+    sheet: str
+    cols: dict[str, int]
+    rows: dict[str, int]
+    values: dict[str, dict[str, Any]]
+
+
+def locate_task_cells(path: str | Path) -> TaskCells:
+    """Find the Status / % Complete / Comments cells of every Task-ID row, exactly as update_tasks() finds them
+    (same sheet, header and Task ID rules). Reads only; the same workbook caps apply first."""
+    check_workbook_limits(path)
+    wb = openpyxl.load_workbook(path)  # not data_only: the stored cell values, as update_tasks sees them
+    try:
+        located = _locate_task_sheet(wb)
+        if located is None:
+            raise KeyError("no task sheet in the plan")
+        ws, header_row, cols = located
+        writable = {k: c for k, c in cols.items() if k in WRITABLE_KEYS}
+        rows: dict[str, int] = {}
+        values: dict[str, dict[str, Any]] = {}
+        for r in range(header_row + 1, ws.max_row + 1):
+            tid = _str(ws.cell(row=r, column=cols["task_id"]).value)
+            if tid is None or tid in rows:
+                continue
+            rows[tid] = r
+            values[tid] = {k: ws.cell(row=r, column=c).value for k, c in writable.items()}
+        return TaskCells(ws.title, writable, rows, values)
+    finally:
+        wb.close()
+
 # --- helpers --------------------------------------------------------------------
 
 _DATE_PAIRS = (("start_date", "start_time"), ("end_date", "end_time"))

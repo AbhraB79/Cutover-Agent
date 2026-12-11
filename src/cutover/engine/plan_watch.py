@@ -25,11 +25,12 @@ from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
 from cutover.adapters.plan_excel import make_plan_source
-from cutover.adapters.plan_fetch import LocalFileSource, PlanFetcher, PlanLocationError, PlanStat
+from cutover.adapters.plan_fetch import LocalFileSource, PlanFetcher, PlanLocationError, PlanSourceError, PlanStat
 from cutover.clock import Clock
 from cutover.config import Settings
 from cutover.db import Task, get_state, record_event, set_state, to_naive_utc
-from cutover.engine.plan_location import UNRESOLVED_NAME, last_read, record_read
+from cutover.engine.plan_location import UNRESOLVED_NAME, last_read, make_plan_fetcher, poll_seconds, record_read
+from cutover.engine.plan_writeback import is_own_write, record_external_change
 from cutover.redact import safe_error
 
 log = logging.getLogger("cutover.plan_watch")
@@ -70,27 +71,46 @@ def check_plan_file(engine: Engine, settings: Settings, clock: Clock, path: Path
         return None  # the plan location could not be read this tick (fail closed): try again next tick
     try:
         st = fetcher.stat()
-    except PlanLocationError as exc:
+    except (PlanLocationError, PlanSourceError) as exc:  # refused location / remote source not reachable
         _record(engine, fetcher, None, ok=False, error=str(exc))
         return None
     if st is None:
         _record(engine, fetcher, None, ok=False, error=NOT_FOUND)
         return None  # the Status / Plan pages show a missing file; nothing to reload
-    if st.modified_utc is not None and (now_real or time.time()) - _epoch(st.modified_utc) < STABLE_SECONDS:
-        return None  # still being written
+    if not fetcher.version_reliable and st.modified_utc is not None \
+            and (now_real or time.time()) - _epoch(st.modified_utc) < STABLE_SECONDS:
+        return None  # a local file still being written (a versioned remote file is never half-saved)
     with Session(engine) as s:
         seen = json.loads(get_state(s, STATE_KEY) or "{}")
     if fetcher.version_reliable and seen.get("version") == st.version:
         return None  # an etag source (1c): unchanged, not even downloaded
+    if fetcher.version_reliable and seen.get("version") and _own_write(engine, st):
+        with Session(engine) as s, s.begin():  # v0.26: the agent's own write-back: never re-imported
+            set_state(s, STATE_KEY, json.dumps({**seen, "version": st.version, "result": "own_write",
+                                                **({"etag": st.etag} if st.etag is not None else {})}))
+        return None
     try:
         fetched = fetcher.fetch()
         digest = fetched.sha256()
     except FileNotFoundError:
         return None  # removed between stat and read: next tick
+    except PlanSourceError as exc:  # v0.26: a remote read failed (safe words); the plan in force stays
+        _record(engine, fetcher, st, ok=False, error=str(exc))
+        return None
     except OSError as exc:  # locked / unreadable: show it, keep the plan in force, the step reports it
         _record(engine, fetcher, st, ok=False, error=safe_error(exc))
         raise
     if seen.get("sha256") == digest:
+        source = getattr(fetcher, "file_url", None)
+        if fetcher.version_reliable and (seen.get("version") != fetched.stat.version
+                                         or (source and seen.get("source") != source)):
+            new = {**seen, "version": fetched.stat.version}  # same bytes, new tag / location: remember them,
+            if fetched.stat.etag is not None:  # never download again, and later changes compare against them
+                new["etag"] = fetched.stat.etag
+            if source:
+                new["source"] = source
+            with Session(engine) as s, s.begin():
+                set_state(s, STATE_KEY, json.dumps(new))
         _refresh_unchanged(engine, fetcher, st, ok=seen.get("result") != "failed")
         return None
     sim = to_naive_utc(clock.now())
@@ -103,21 +123,57 @@ def check_plan_file(engine: Engine, settings: Settings, clock: Clock, path: Path
     except Exception as exc:  # noqa: BLE001 - unreadable file: keep the old plan, report once
         ok, why = False, safe_error(exc)
     state = {"sha256": digest, "result": "imported" if ok else "failed"}
+    # v0.26: a new version of the SAME remote location that is neither imported nor our own clean write
+    external = bool(fetcher.version_reliable and seen.get("version")
+                    and seen.get("source") == getattr(fetcher, "file_url", None))
     if fetcher.version_reliable:
-        state["version"] = st.version
+        state["version"] = fetched.stat.version
+        if fetched.stat.etag is not None:
+            state["etag"] = fetched.stat.etag
+        if getattr(fetcher, "file_url", None):
+            state["source"] = fetcher.file_url  # v0.26: the first read of a new location is a normal import
     with Session(engine) as s, s.begin():
         set_state(s, STATE_KEY, json.dumps(state))
         record_event(s, actor=ACTOR, event_type="plan_reloaded" if ok else "plan_reload_failed", sim_utc=sim,
-                     entity_type="plan", entity_id=fetched.label, after={"sha256": digest[:12]},
+                     entity_type="plan", entity_id=fetched.label,
+                     after={"sha256": digest[:12], **fetched.stat.audit_fields()},  # v0.26: + file version
                      reason="plan file changed" if ok else f"plan file changed but not imported: {why}")
         record_read(s, source_type=fetcher.source_type, stat=st, label=fetched.label, ok=ok,
                     error=None if ok else why, tasks=tasks)
+        if external:
+            record_external_change(s, settings, clock, label=fetched.label, old=seen, stat=fetched.stat, imported=ok)
     log.log(logging.INFO if ok else logging.WARNING, "plan reload", extra={"fields": {
         "event": "plan_reloaded" if ok else "plan_reload_failed", "file": fetched.label, "sha256": digest[:12]}})
     return "imported" if ok else "failed"
 
 
 NOT_FOUND = "file not found"
+
+
+def _own_write(engine: Engine, st: PlanStat) -> bool:
+    with Session(engine) as s:
+        return is_own_write(s, st)
+POLL_KEY = "plan_source_last_poll"
+
+
+def check_plan_source(engine: Engine, settings: Settings, clock: Clock, *, now_real: float | None = None,
+                      fetcher: PlanFetcher | None = None) -> str | None:
+    """v0.26: the agent's plan_reload step for a SharePoint source. At most one metadata call per
+    plan.poll_seconds (real time, app_state POLL_KEY); then exactly check_plan_file() with the SharePoint fetcher
+    (an unchanged cTag is never downloaded). Returns like check_plan_file, None when not due."""
+    now = now_real if now_real is not None else time.time()
+    with Session(engine) as s:
+        last = get_state(s, POLL_KEY)
+        interval = poll_seconds(s, settings)
+        fetcher = fetcher or make_plan_fetcher(settings, s)
+    try:
+        if last is not None and now - float(last) < interval:
+            return None
+    except ValueError:
+        pass
+    with Session(engine) as s, s.begin():
+        set_state(s, POLL_KEY, repr(now))
+    return check_plan_file(engine, settings, clock, fetcher=fetcher, now_real=now)
 
 
 def _epoch(naive_utc) -> float:  # noqa: ANN001 - datetime
@@ -139,8 +195,9 @@ def _refresh_unchanged(engine: Engine, fetcher: PlanFetcher, st: PlanStat, *, ok
     try:
         with Session(engine) as s:
             lr = last_read(s)
-        if lr is not None and lr.get("error") != NOT_FOUND and lr.get("label") == fetcher.label:
-            return
+        if lr is not None and lr.get("error") != NOT_FOUND and lr.get("label") == fetcher.label \
+                and lr.get("type") == fetcher.source_type and lr.get("etag") == st.etag:
+            return  # (v0.26: also refreshed when the source type or the eTag changed; local: both unchanged)
         with Session(engine) as s, s.begin():
             tasks = s.scalar(select(func.count()).select_from(Task).where(Task.removed.is_(False)))
             record_read(s, source_type=fetcher.source_type, stat=st, label=fetcher.label, ok=ok,

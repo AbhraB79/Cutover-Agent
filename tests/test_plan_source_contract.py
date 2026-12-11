@@ -128,7 +128,8 @@ def test_remote_missing_keeps_the_plan(tmp_path):
 
 
 def test_production_registry_is_local_only_and_has_no_fakes():
-    assert set(FETCHERS) == {SOURCE_LOCAL} and FETCHERS[SOURCE_LOCAL] is LocalFileSource
+    # v0.26 (1c) registers the SharePoint fetcher as approved; test fakes stay unregistered
+    assert set(FETCHERS) == {SOURCE_LOCAL, "sharepoint"} and FETCHERS[SOURCE_LOCAL] is LocalFileSource
     src = Path(cutover.__file__).parent
     for py in src.rglob("*.py"):
         assert "FakeRemote" not in py.read_text(encoding="utf-8"), py

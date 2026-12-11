@@ -21,6 +21,7 @@ import streamlit as st
 from sqlalchemy.orm import Session
 
 from cutover.clock import SimulatedClock
+from cutover.engine.plan_writeback import external_change
 from cutover.engine.access import Role
 from cutover.engine.categories import DESCRIPTION as CATEGORY_DESCRIPTION
 from cutover.engine.categories import LABEL as CATEGORY_LABEL
@@ -56,6 +57,13 @@ principal = viewer_sidebar()
 if principal is None:
     st.info("Pick a valid viewer in the sidebar.")
     st.stop()
+if principal.role == Role.CUTOVER_MANAGER:  # v0.26: never hidden from the Cutover Manager until acknowledged
+    with Session(get_readonly_engine()) as _s:
+        _ext = external_change(_s)
+    if _ext is not None and not _ext.acknowledged:
+        (st.error if _ext.in_progress else st.warning)(
+            "The SharePoint plan was changed outside the agent" + (" DURING the cutover" if _ext.in_progress else "")
+            + f" (last modified by {md_escape(_ext.modified_by or 'unknown')}). Acknowledge it on the Status page.")
 
 
 def _fmt(dt: datetime | None) -> str:

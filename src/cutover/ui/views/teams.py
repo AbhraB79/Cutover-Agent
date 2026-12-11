@@ -33,9 +33,9 @@ from cutover.adapters.chat_factory import make_chat_provider
 from cutover.adapters.chat_mock import simulate_chat_reply
 from cutover.adapters.llm import make_llm_client
 from cutover.adapters.mail_factory import make_mail_provider
-from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.db import Interpretation, Task
+from cutover.engine.plan_location import plan_writer  # v0.26: None under SharePoint
 from cutover.engine import handlers
 from cutover.engine.access import Role
 from cutover.engine.overdue_chat import process_overdue_chats
@@ -197,7 +197,7 @@ def _process_replies_button() -> None:
     try:
         rr = handlers.run_chat_now(engine, make_chat_provider(settings, engine, clock),
                                    make_mail_provider(settings, engine, clock), make_llm_client(settings), settings,
-                                   clock, make_plan_source(settings), actor=actor(principal))
+                                   clock, plan_writer(settings), actor=actor(principal))
     except ValueError as exc:
         _flash("warning", f"Teams replies not processed: {exc}")
     if rr.paused:

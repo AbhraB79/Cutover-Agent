@@ -207,6 +207,32 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
   - it uses the simulated now and the effective cutover start (Test lab or `CUTOVER_START`).
 - **"Cannot forecast"** means the task or something upstream has no duration or start. Fix the plan, or set the cutover start.
 
+### SharePoint plan source (v0.26)
+
+- **Where to look:** Status shows `Plan source: SharePoint · <file> · last read … · eTag … · ok · N tasks`; the
+  Admin tab shows the details, the write-back state and any error in safe words.
+- **"changed OUTSIDE the agent"** (Status, Admin; Dashboard for the Cutover Manager): someone saved the SharePoint
+  plan. It was imported with the normal rules (`plan_changed_externally` in the Audit log, old and new eTag, who
+  last modified it). Check the change, then press **Acknowledge** on Status (audited). Red = during the cutover.
+- **Sign-in failed / 403 / 404:** check the Microsoft connection (Admin → Test connection), the secret's expiry, the
+  site grant and the URL. The last good plan stays in force meanwhile.
+- **Write-back problem** (Status caption): "locked" = someone has the file open for editing; "conflict" = the file
+  changed while writing (`plan_writeback_conflict`). The database keeps every status and the agent tries again on
+  its next run. To stop writing: Admin → Turn write-back off.
+- **Test lab, Plan page Import, `import_plan`:** refused under SharePoint by design. Switch the source to Local file
+  (Admin, `CHANGE PLAN`) for rehearsals.
+
+### SharePoint (mock) hand test (dev copy only)
+
+1. In the dev copy's own `.env` set `MS_GRAPH_MODE=mock` (keep `MAIL_PROVIDER=mock`, `CHAT_PROVIDER=mock`,
+   `DRY_RUN=true`; otherwise the mock refuses to run), then copy a plan to
+   `data-dev/mock-sharepoint/cutover_plan.xlsx` and restart (`docker compose up -d --build`).
+2. Admin → Microsoft connection: any GUIDs, any secret → Test connection says "MOCK sign-in ok".
+3. Admin → Plan source → SharePoint (MOCK), URL
+   `https://contoso.sharepoint.com/sites/Cutover/Shared Documents/cutover_plan.xlsx` → Test source → Save.
+4. Edit `data-dev/mock-sharepoint/cutover_plan.xlsx` by hand = an external change; `cutover_plan.xlsx.locked` next to
+   it = file locked. The mock's own writes show "Cutover agent (MOCK app)" as last modifier.
+
 ## 6. Messages that failed or were interrupted
 
 Simulated Inbox → **In-progress test notifications** → Notification states. (Old tests are read-only and cannot be resent.) To read what was sent about one task, use the search box in that section and open the task's group: its emails are listed oldest first by kind (First notification, Reminder n, escalations, replies).

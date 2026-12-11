@@ -50,6 +50,7 @@ from cutover.db import (
     to_naive_utc,
     utcnow_naive,
 )
+from cutover.engine.plan_location import refuse_if_sharepoint
 from cutover.engine.control_requests import (
     DELETE_OLD_CYCLES,
     MAX_PAYLOAD_BYTES,
@@ -155,7 +156,11 @@ class ResetReport:
 
 def reset_refusal(settings: Settings) -> str | None:
     """The reset safety rules, for the Test lab and the CLI alike, with NO override: mock mail AND
-    mock chat AND DRY_RUN=true, a SQLite file database and an existing plan file. None = allowed."""
+    mock chat AND DRY_RUN=true, a SQLite file database and an existing plan file. None = allowed.
+    v0.26: never under a SharePoint source (a controlled plan is never reset, replaced or shifted)."""
+    sharepoint = refuse_if_sharepoint(settings)
+    if sharepoint:
+        return sharepoint
     real = [f"{n}={v}" for n, v in (("MAIL_PROVIDER", settings.mail_provider),
                                      ("CHAT_PROVIDER", settings.chat_provider)) if v != "mock"]
     if real:
@@ -281,6 +286,9 @@ def reload_plan(engine: Engine, settings: Settings, clock: Clock, *, actor: str,
     """
     if statuses not in (KEEP, RESET):
         raise Refused(f"statuses must be '{KEEP}' or '{RESET}'")
+    sharepoint = refuse_if_sharepoint(settings)  # v0.26: also the plain re-import of the current file
+    if sharepoint:
+        raise Refused(sharepoint)
     if upload is not None or statuses == RESET:
         refused = reset_refusal(settings)
         if refused:
@@ -391,6 +399,9 @@ def _handle_cutover_start(engine: Engine, settings: Settings, clock: Clock, req:
     actor = f"agent (requested by {req.requested_by})"
     shift = None
     if params.get("shift_dates") is True:  # default off: only an explicit true shifts the plan
+        sharepoint = refuse_if_sharepoint(settings)  # v0.26: setting the start alone stays allowed
+        if sharepoint:
+            raise Refused(sharepoint)
         target = value if value is not None else settings.cutover_start_at
         shift = _shift_planned_dates(engine, settings, clock, target, params.get("preview"), actor=actor)
     with Session(engine) as s, s.begin():

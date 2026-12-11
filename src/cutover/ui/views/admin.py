@@ -1,5 +1,7 @@
 """Admin tab (v0.23, Client Configurability 1a): client branding, client settings, secret store status,
 allow-list upload. v0.24 (1b): the plan source (which plan file the agent reads; Test source is read-only).
+v0.26 (1c): the Microsoft connection (IDs, write-only client secret, Test connection) and the SharePoint source
+(URL, poll interval, Test source, write-back switch with a typed confirmation).
 Admin viewer only: separate ADMIN_PASSWORD; the Cutover Manager cannot open it.
 
 Access: viewer.require_admin_page() before anything is read; every engine write calls require_admin()
@@ -21,8 +23,11 @@ from cutover.adapters.file_store import make_file_store
 from cutover.engine import allowlist as al
 from cutover.engine import branding
 from cutover.engine import client_settings as cs
+from cutover.engine import ms_connection as mc
 from cutover.engine import plan_location as pl
+from cutover.engine import plan_writeback as wbk
 from cutover.engine.client_settings import SettingError
+from cutover.db import utcnow_naive
 from cutover.redact import safe_error
 from cutover.ui.common import get_engine, local, md_escape, runtime_settings
 from cutover.ui.layout import section, tile_row
@@ -96,18 +101,105 @@ with section("Branding", "Optional client name and logo, shown on every page for
         branding.remove_logo(engine, admin, settings, store)
         _flash("success", "Logo removed.")
 
-# --- plan source (v0.24) ---------------------------------------------------------------------------------
+# --- Microsoft connection (v0.26; shared with 1e Graph mail) -------------------------------------------------
+msst = mc.ms_status(engine, settings, utcnow_naive().date())
 with Session(engine) as s:
     psrc = pl.source_status(s, settings)
+with section("Microsoft connection", "The app registration the agent signs in with (SharePoint plan source; later "
+             "Graph mail). The client secret is write-only", key="adm_ms", icon=":material/cloud:"):
+    if msst.mock:
+        st.warning("MOCK Microsoft Graph (MS_GRAPH_MODE=mock, test only): no Microsoft service is contacted; plan "
+                   "files are served from MS_MOCK_DIR." + (f" Refused now: {msst.mock_refused}." if msst.mock_refused
+                                                          else ""))
+    tenant = st.text_input("Tenant ID", value=msst.tenant_id or "", key="adm_ms_tenant",
+                           help="Directory (tenant) ID GUID, or the tenant's domain such as contoso.onmicrosoft.com.")
+    client_id = st.text_input("Client (application) ID", value=msst.client_id or "", key="adm_ms_client",
+                              help="Application (client) ID GUID of the app registration client IT created.")
+    if st.button("Save IDs", key="adm_ms_save_ids"):
+        try:
+            with Session(engine) as s, s.begin():
+                for key, value, old in ((cs.MS_TENANT_ID, tenant, msst.tenant_id),
+                                        (cs.MS_CLIENT_ID, client_id, msst.client_id)):
+                    if value.strip() and value.strip().lower() != (old or ""):
+                        mc.set_setting(s, admin, settings, key, value)
+            _flash("success", "Microsoft connection IDs saved.")
+        except Exception as exc:  # noqa: BLE001
+            _fail(exc)
+    changed = f" (changed {local(msst.secret_changed_utc)})" if msst.secret_changed_utc else ""
+    st.markdown(f"Client secret: **{'set' if msst.secret_set else 'not set'}**{changed}")
+    if not msst.secret_store_ok:
+        st.warning(msst.secret_store_reason)
+    secret = st.text_input("New client secret", type="password", key="adm_ms_secret",
+                           help="Write-only: stored encrypted, never shown again, never logged or audited.")
+    b1, b2 = st.columns(2)
+    if b1.button("Save secret", key="adm_ms_save_secret", disabled=not secret or not msst.secret_store_ok):
+        try:
+            mc.set_secret(engine, admin, settings, secret)
+            del st.session_state["adm_ms_secret"]
+            _flash("success", "Client secret saved (encrypted).")
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Not saved: {safe_error(exc, secrets=(secret,))}")
+    if b2.button("Remove secret", key="adm_ms_clear_secret", disabled=not msst.secret_set):
+        mc.clear_secret(engine, admin, settings)
+        _flash("success", "Client secret removed.")
+    exp = st.date_input("Client secret expires on (optional)", value=msst.expires, key="adm_ms_expires",
+                        format="YYYY-MM-DD", help="From the app registration. Status and Admin warn 30 days ahead.")
+    e1, e2 = st.columns(2)
+    if e1.button("Save expiry date", key="adm_ms_save_exp", disabled=exp is None or exp == msst.expires):
+        try:
+            with Session(engine) as s, s.begin():
+                mc.set_setting(s, admin, settings, cs.MS_SECRET_EXPIRES, exp.isoformat())
+            _flash("success", "Expiry date saved.")
+        except Exception as exc:  # noqa: BLE001
+            _fail(exc)
+    if e2.button("Clear expiry date", key="adm_ms_clear_exp", disabled=msst.expires is None):
+        with Session(engine) as s, s.begin():
+            mc.clear_setting(s, admin, settings, cs.MS_SECRET_EXPIRES)
+        _flash("success", "Expiry date cleared.")
+    if msst.expiry_warning:
+        st.warning(msst.expiry_warning)
+    if st.button("Test connection", key="adm_ms_test",
+                 help="Signs in and makes one harmless read (the SharePoint site, when a location is set)."):
+        ok_, words = mc.check_connection(engine, admin, settings, file_url=psrc.url)
+        (st.success if ok_ else st.error)(md_escape(words))
+
+
+def _render_probe(probe: pl.SourceTest) -> None:
+    st.markdown(f"**Test of {md_escape(probe.name)}** (nothing has changed)")
+    if probe.ok:
+        st.success("Readable, expected headers found.")
+        with tile_row("adm_plan_test_tiles"):
+            st.metric("Tasks found", probe.tasks)
+            st.metric("Would be added", probe.would_add)
+            st.metric("Would be marked removed", probe.would_remove)
+    else:
+        st.error(f"Not usable: {md_escape(probe.error or 'unknown error')}")
+        if probe.missing_headers:
+            st.caption("Missing headers: " + ", ".join(probe.missing_headers))
+
+
+# --- plan source (v0.24; v0.26 SharePoint) ---------------------------------------------------------------
+with Session(engine) as s:
     plan_has_tasks = pl.has_active_tasks(s)
+    poll_now = pl.poll_seconds(s, settings)
+    wbst = wbk.writeback_status(s, settings)
+    ext = wbk.external_change(s)
 plan_files = pl.candidate_files(settings)
+SP_LABEL = "SharePoint (MOCK)" if settings.ms_graph_mode == "mock" else "SharePoint"
+TYPE_LABELS = {"local": pl.SOURCE_LABELS["local"], "sharepoint": SP_LABEL}
 with section("Plan source", "Where the agent reads the cutover plan: source type, file in force, last read",
              key="adm_plan", icon=":material/description:"):
-    st.radio("Source type", [pl.SOURCE_LABELS["local"], "SharePoint (available in a later phase)"], index=0,
-             disabled=True, horizontal=True, key="adm_plan_type",
-             help="Only a local plan file is available in this phase.")
-    st.markdown(f"In force: **{md_escape(psrc.name)}** from **{pl.ORIGIN_LABELS[psrc.origin]}** "
-                f"(plan folder `{pl.plan_folder(settings)}`).")
+    choice = st.radio("Source type", list(TYPE_LABELS.values()), horizontal=True, key="adm_plan_type",
+                      index=list(TYPE_LABELS).index(psrc.source_type),
+                      help="Local file: an .xlsx in the plan folder. SharePoint: the client's controlled plan, "
+                           "read through Microsoft Graph.")
+    chosen = next(k for k, v in TYPE_LABELS.items() if v == choice)
+    if psrc.source_type == "sharepoint":
+        st.markdown(f"In force: **{SP_LABEL}** file **{md_escape(psrc.name)}**"
+                    + (f" (`{md_escape(psrc.url)}`)" if psrc.url else "") + ".")
+    else:
+        st.markdown(f"In force: **{md_escape(psrc.name)}** from **{pl.ORIGIN_LABELS[psrc.origin]}** "
+                    f"(plan folder `{pl.plan_folder(settings)}`).")
     if psrc.last_at is None:
         st.caption("The agent has not read the plan yet.")
     else:
@@ -118,62 +210,129 @@ with section("Plan source", "Where the agent reads the cutover plan: source type
             st.metric("Size", "-" if psrc.size is None else f"{psrc.size:,} bytes")
         if not psrc.ok:
             st.error(f"Last read failed: {md_escape(psrc.error or 'unknown error')}. The previous plan stays in force.")
-        if psrc.version:
+        if psrc.etag:
+            st.caption(f"eTag: {md_escape(psrc.etag)} · version marker: {md_escape(psrc.version or '')}")
+        elif psrc.version:
             st.caption(f"Version marker: {psrc.version}")
+    if ext is not None and not ext.acknowledged:
+        (st.error if ext.in_progress else st.warning)(
+            f"The SharePoint plan was changed outside the agent ({local(ext.at)}, last modified by "
+            f"{md_escape(ext.modified_by or 'unknown')}"
+            + (", DURING the cutover" if ext.in_progress else "") + "). It was imported; the Cutover Manager "
+            "acknowledges this on the Status page.")
 
-    if not plan_files:
-        st.warning("No .xlsx file found in the plan folder.")
-    else:
-        pick = st.selectbox("Plan file (in the plan folder)", plan_files, key="adm_plan_pick",
-                            index=plan_files.index(psrc.name) if psrc.name in plan_files else 0,
-                            help="Only .xlsx files directly in the plan folder can be chosen.")
-        if st.button("Test source", key="adm_plan_test",
-                     help="Reads the file and runs every import rule. Nothing is imported or changed."):
+    if chosen == "local":
+        if psrc.source_type == "sharepoint":
+            st.info("Switching back to a local plan file: pick the file, test it, then press Switch to local file.")
+        if not plan_files:
+            st.warning("No .xlsx file found in the plan folder.")
+        else:
+            pick = st.selectbox("Plan file (in the plan folder)", plan_files, key="adm_plan_pick",
+                                index=plan_files.index(psrc.name) if psrc.name in plan_files else 0,
+                                help="Only .xlsx files directly in the plan folder can be chosen.")
+            if st.button("Test source", key="adm_plan_test",
+                         help="Reads the file and runs every import rule. Nothing is imported or changed."):
+                with Session(engine) as s:
+                    st.session_state[PLAN_TEST_KEY] = pl.probe_location(s, admin, settings, pick)
+            probe: pl.SourceTest | None = st.session_state.get(PLAN_TEST_KEY)
+            if probe is not None and probe.name == pick:
+                _render_probe(probe)
             with Session(engine) as s:
-                st.session_state[PLAN_TEST_KEY] = pl.probe_location(s, admin, settings, pick)
-        probe: pl.SourceTest | None = st.session_state.get(PLAN_TEST_KEY)
-        if probe is not None and probe.name == pick:
-            st.markdown(f"**Test of {md_escape(probe.name)}** (nothing has changed)")
-            if probe.ok:
-                st.success("Readable, expected headers found.")
-                with tile_row("adm_plan_test_tiles"):
-                    st.metric("Tasks found", probe.tasks)
-                    st.metric("Would be added", probe.would_add)
-                    st.metric("Would be marked removed", probe.would_remove)
+                change_needs_word = pl.needs_confirmation(s, settings, pl.plan_folder(settings) / pick)
+            word = ""
+            if change_needs_word or (plan_has_tasks and psrc.origin == pl.ORIGIN_ADMIN):
+                st.warning("Tasks exist. Changing the plan file re-imports from the new file on the next agent run: "
+                           "tasks that are not in it are marked removed (kept for audit). Use Test source first.")
+                word = st.text_input(f"Type {pl.CONFIRM_WORD} to confirm a change of plan file", key="adm_plan_word")
+            c1, c2 = st.columns(2)
+            if psrc.source_type == "sharepoint":
+                if c1.button("Switch to local file", key="adm_plan_to_local", type="primary"):
+                    try:
+                        with Session(engine) as s, s.begin():
+                            pl.set_location(s, admin, settings, pick, confirm=word)
+                            pl.set_source(s, admin, settings, "local", confirm=word)
+                        st.session_state.pop(PLAN_TEST_KEY, None)
+                        _flash("success", f"Plan source set to the local file {pick}.")
+                    except Exception as exc:  # noqa: BLE001
+                        _fail(exc)
             else:
-                st.error(f"Not usable: {md_escape(probe.error or 'unknown error')}")
-                if probe.missing_headers:
-                    st.caption("Missing headers: " + ", ".join(probe.missing_headers))
-        with Session(engine) as s:
-            change_needs_word = pl.needs_confirmation(s, settings, pl.plan_folder(settings) / pick)
+                if c1.button("Save plan file", key="adm_plan_save", type="primary", disabled=pick == psrc.name
+                             and psrc.origin == pl.ORIGIN_ADMIN):
+                    try:
+                        with Session(engine) as s, s.begin():
+                            pl.set_location(s, admin, settings, pick, confirm=word)
+                        st.session_state.pop(PLAN_TEST_KEY, None)
+                        _flash("success", f"Plan file set to {pick}. The agent reads it on its next run.")
+                    except Exception as exc:  # noqa: BLE001
+                        _fail(exc)
+                if c2.button("Use .env PLAN_PATH again", key="adm_plan_clear",
+                             disabled=psrc.origin != pl.ORIGIN_ADMIN):
+                    try:
+                        with Session(engine) as s, s.begin():
+                            pl.clear_location(s, admin, settings, confirm=word)
+                        st.session_state.pop(PLAN_TEST_KEY, None)
+                        _flash("success", "PLAN_PATH from .env is in force again. The agent reads it on its next run.")
+                    except Exception as exc:  # noqa: BLE001
+                        _fail(exc)
+    else:
+        url = st.text_input("SharePoint file URL", value=psrc.url or "", key="adm_sp_url", max_chars=400,
+                            help="The file's direct URL: https://<tenant>.sharepoint.com/sites/<site>/<library>/"
+                                 "<folder>/<file>.xlsx (not a sharing link).")
+        poll = st.number_input("Poll interval (seconds)", min_value=cs.POLL_MIN, max_value=cs.POLL_MAX,
+                               value=poll_now, step=10, key="adm_sp_poll",
+                               help="How often the agent checks the file's version. Unchanged files are not "
+                                    "downloaded.")
+        if st.button("Test source", key="adm_sp_test", disabled=not url.strip(),
+                     help="Downloads the file once and runs every import rule. Nothing is imported or changed."):
+            with Session(engine) as s:
+                st.session_state[PLAN_TEST_KEY] = ("sp", url.strip(), pl.probe_sharepoint(s, admin, settings, url))
+        held = st.session_state.get(PLAN_TEST_KEY)
+        if isinstance(held, tuple) and held[0] == "sp" and held[1] == url.strip():
+            _render_probe(held[2])
+        source_changes = psrc.source_type != "sharepoint" or url.strip() != (psrc.url or "")
         word = ""
-        if change_needs_word or (plan_has_tasks and psrc.origin == pl.ORIGIN_ADMIN):
-            st.warning("Tasks exist. Changing the plan file re-imports from the new file on the next agent run: "
+        if plan_has_tasks and source_changes:
+            st.warning("Tasks exist. Changing the plan source re-imports from the new source on the next agent run: "
                        "tasks that are not in it are marked removed (kept for audit). Use Test source first.")
-            word = st.text_input(f"Type {pl.CONFIRM_WORD} to confirm a change of plan file", key="adm_plan_word")
-        c1, c2 = st.columns(2)
-        if c1.button("Save plan file", key="adm_plan_save", type="primary", disabled=pick == psrc.name
-                     and psrc.origin == pl.ORIGIN_ADMIN):
+            word = st.text_input(f"Type {pl.CONFIRM_WORD} to confirm a change of plan source", key="adm_sp_word")
+        if st.button("Save SharePoint source", key="adm_sp_save", type="primary",
+                     disabled=not url.strip() or (not source_changes and int(poll) == poll_now)):
             try:
                 with Session(engine) as s, s.begin():
-                    pl.set_location(s, admin, settings, pick, confirm=word)
+                    if source_changes:
+                        pl.set_source(s, admin, settings, "sharepoint", url=url, confirm=word)
+                    if int(poll) != poll_now:
+                        pl.set_poll_seconds(s, admin, settings, str(int(poll)))
                 st.session_state.pop(PLAN_TEST_KEY, None)
-                _flash("success", f"Plan file set to {pick}. The agent reads it on its next run.")
+                _flash("success", "SharePoint plan source saved. The agent reads it on its next poll.")
             except Exception as exc:  # noqa: BLE001
                 _fail(exc)
-        if c2.button("Use .env PLAN_PATH again", key="adm_plan_clear", disabled=psrc.origin != pl.ORIGIN_ADMIN):
-            try:
-                with Session(engine) as s, s.begin():
-                    pl.clear_location(s, admin, settings, confirm=word)
-                st.session_state.pop(PLAN_TEST_KEY, None)
-                _flash("success", "PLAN_PATH from .env is in force again. The agent reads it on its next run.")
-            except Exception as exc:  # noqa: BLE001
-                _fail(exc)
+        if psrc.source_type == "sharepoint":
+            st.markdown("**Write-back to SharePoint** (Status, % Complete and Comments only)")
+            st.caption(f"Now: **{'on' if wbst['enabled'] else 'off'}** · mechanism {wbst['mode']} "
+                       "(PLAN_WRITEBACK_MODE) · when off, status changes stay in the database and the audit log.")
+            if wbst["error"]:
+                st.warning(f"Last write-back problem: {md_escape(wbst['error'])}. The database keeps every status.")
+            if wbst["enabled"]:
+                if st.button("Turn write-back off", key="adm_wb_off"):
+                    with Session(engine) as s, s.begin():
+                        wbk.set_writeback(s, admin, settings, False)
+                    _flash("success", "Write-back turned off.")
+            else:
+                wb_word = st.text_input(f"Type {wbk.ENABLE_WORD} to let the agent write to the SharePoint plan",
+                                        key="adm_wb_word")
+                if st.button("Turn write-back on", key="adm_wb_on", disabled=not wb_word):
+                    try:
+                        with Session(engine) as s, s.begin():
+                            wbk.set_writeback(s, admin, settings, True, confirm=wb_word)
+                        _flash("success", "Write-back turned on: the agent writes on its next run.")
+                    except Exception as exc:  # noqa: BLE001
+                        _fail(exc)
 
 # --- client settings -------------------------------------------------------------------------------------
 with Session(engine) as s:
     rows = cs.rows(s, settings)
-with section("Client settings", "What the Admin may change in this phase (branding, plan source); the database "
+with section("Client settings", "What the Admin may change (branding, plan source, Microsoft connection); the database "
              "value wins over .env, which wins over the safe default", key="adm_settings", count=len(rows),
              icon=":material/tune:"):
     st.dataframe(pd.DataFrame({

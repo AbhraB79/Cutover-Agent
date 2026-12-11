@@ -147,7 +147,9 @@ def test_chat_has_no_admin_tool_and_imports_no_admin_module():
                                                "queries.py")] + [VIEWS / "chat.py", SRC / "ui" / "chat_progress.py"]
     banned = {"cutover.engine.admin_access", "cutover.engine.client_settings", "cutover.engine.allowlist",
               "cutover.engine.branding", "cutover.adapters.secret_store", "cutover.adapters.file_store",
-              "cutover.engine.plan_location", "cutover.adapters.plan_fetch", "cutover.engine.runtime_config"}
+              "cutover.engine.plan_location", "cutover.adapters.plan_fetch", "cutover.engine.runtime_config",
+              "cutover.engine.ms_connection", "cutover.adapters.graph_client", "cutover.adapters.graph_mock",
+              "cutover.engine.plan_writeback"}
     for path in chat_files:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom):
@@ -222,7 +224,9 @@ def _upload(at: AppTest, rows) -> AppTest:
 def test_template_download_and_secrets_status_are_shown(ui):
     at = admin().run()
     assert not at.exception
-    assert any("No secrets are used yet" in c.value for c in at.caption)
+    # v0.26: the first registered secret (Microsoft client secret) is listed by status only
+    frames = [df.value for df in at.dataframe if "Secret" in df.value.columns]
+    assert frames and list(frames[0]["Secret"]) == ["ms.client_secret"] and list(frames[0]["Status"]) == ["not set"]
     assert any("SECRETS_ENCRYPTION_KEY is not set" in w.value for w in at.warning)
 
 

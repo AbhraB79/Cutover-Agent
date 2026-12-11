@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.db import Event, Person, PlanImport, SupportTeam, Task, TaskDep
+from cutover.engine.plan_location import refuse_if_sharepoint
 from cutover.engine.plan_import import ImportReport
 from cutover.engine.plan_store import latest_import, report_of, run_import, validate_plan
 from cutover.ui.common import get_engine, local, runtime_settings
@@ -46,7 +47,11 @@ WRITE = can_write(principal)
 # --- source and actions -------------------------------------------------------
 
 plan_path = Path(settings.plan_path)
-if plan_path.exists():
+SHAREPOINT = refuse_if_sharepoint(settings)  # v0.26: the agent imports a SharePoint plan; nothing local here
+if SHAREPOINT:
+    st.info(f"{SHAREPOINT} Validate / Import are not available here: the agent imports the SharePoint plan on "
+            "every change. Use Admin → Plan source → Test source to check a file without importing it.")
+elif plan_path.exists():
     mtime = datetime.fromtimestamp(plan_path.stat().st_mtime, UTC).replace(tzinfo=None)
     st.caption(f"Plan file: `{plan_path}` · modified {local(mtime)} · {plan_path.stat().st_size:,} bytes")
 else:
@@ -63,9 +68,9 @@ run_settings = settings.model_copy(update={"import_strict": strict})
 do_validate = do_import = False
 if WRITE:
     c1, c2, _ = st.columns([1, 1, 4])
-    do_validate = c1.button("Validate only", disabled=not plan_path.exists(),
+    do_validate = c1.button("Validate only", disabled=bool(SHAREPOINT) or not plan_path.exists(),
                             help="Apply all rules and show the report. The database is not changed.")
-    do_import = c2.button("Import plan", type="primary", disabled=not plan_path.exists(),
+    do_import = c2.button("Import plan", type="primary", disabled=bool(SHAREPOINT) or not plan_path.exists(),
                           help="Validate and save tasks, dependencies and people. Agent-owned status is kept.")
 else:
     locked_note("Validate / Import plan")

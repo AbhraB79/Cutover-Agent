@@ -14,3 +14,5 @@ pytest
 pytest-cov
 cryptography==51.0.1
 pillow==13.0.0
+# v0.26 Microsoft Graph (SharePoint plan source): plain HTTPS; already installed with streamlit, pinned here
+requests==2.34.2

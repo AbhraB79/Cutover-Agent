@@ -32,8 +32,9 @@ def env(tmp_path, monkeypatch):
     engine.dispose()
 
 
-def test_no_secret_name_is_registered_in_1a():
-    assert ss.SECRET_NAMES == frozenset()
+def test_only_the_microsoft_client_secret_is_registered():
+    """1a: none; v0.26 (1c): the Microsoft Graph client secret, shared with 1e Graph mail."""
+    assert ss.SECRET_NAMES == frozenset({ss.MS_CLIENT_SECRET}) == frozenset({"ms.client_secret"})
 
 
 def test_names_cannot_be_registered_outside_tests():

@@ -23,9 +23,12 @@ def env(tmp_path):
     engine.dispose()
 
 
-def test_only_branding_and_plan_source_keys_are_editable():
-    """1a: branding; v0.24 (1b): the plan source keys (written only through engine/plan_location.py)."""
-    assert set(cs.EDITABLE) == {cs.BRANDING_NAME, cs.BRANDING_LOGO, cs.PLAN_SOURCE_TYPE, cs.PLAN_LOCATION}
+def test_only_branding_plan_source_and_microsoft_keys_are_editable():
+    """1a: branding; v0.24 (1b): the plan source keys (written only through engine/plan_location.py);
+    v0.26 (1c): the non-secret Microsoft connection keys (engine/ms_connection.py)."""
+    assert set(cs.EDITABLE) == {cs.BRANDING_NAME, cs.BRANDING_LOGO, cs.PLAN_SOURCE_TYPE, cs.PLAN_LOCATION,
+                                cs.MS_TENANT_ID, cs.MS_CLIENT_ID, cs.MS_SECRET_EXPIRES,
+                                cs.PLAN_SHAREPOINT_URL, cs.PLAN_POLL_SECONDS, cs.PLAN_WRITEBACK_ENABLED}
 
 
 def test_no_editable_key_maps_onto_a_protected_setting():

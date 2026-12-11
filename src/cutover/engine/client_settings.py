@@ -33,7 +33,21 @@ BRANDING_LOGO = "branding.logo"
 # PROTECTED; plan.location only picks a file NAME inside the folder of PLAN_PATH (engine/plan_location.py).
 PLAN_SOURCE_TYPE = "plan.source_type"
 PLAN_LOCATION = "plan.location"
-PLAN_SOURCE_TYPES = ("local",)  # 1c adds "sharepoint"
+PLAN_SOURCE_TYPES = ("local", "sharepoint")  # v0.26 (1c): SharePoint through Microsoft Graph
+PLAN_SHAREPOINT_URL = "plan.sharepoint_url"
+PLAN_POLL_SECONDS = "plan.poll_seconds"
+PLAN_WRITEBACK_ENABLED = "plan.writeback_enabled"  # "true" / "false" (default); engine/plan_writeback.set_writeback
+POLL_DEFAULT, POLL_MIN, POLL_MAX = 60, 30, 3600
+SHAREPOINT_URL_MAX = 400
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+# v0.26 (1c): the Microsoft connection, shared by the SharePoint plan source and (1e) Graph mail. The client
+# secret itself lives in the secret store (adapters/secret_store, name ms.client_secret), never here.
+MS_TENANT_ID = "ms.tenant_id"
+MS_CLIENT_ID = "ms.client_id"
+MS_SECRET_EXPIRES = "ms.client_secret_expires"
+_GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+_DOMAIN_RE = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 PLAN_LOCATION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,99}\.xlsx$", re.IGNORECASE)
 NAME_MAX = 60
 LOGO_KEY_RE = re.compile(r"^branding/logo-[0-9a-f]{64}\.png$")
@@ -47,6 +61,7 @@ PROTECTED: frozenset[str] = frozenset({
     "mail_user", "smtp_host", "smtp_port", "imap_host", "imap_folder", "imap_authserv_id",
     "ui_admin_password", "admin_password", "secrets_encryption_key", "anthropic_api_key", "mail_password",
     "allowlist_emails", "timezone", "cutover_start",
+    "ms_graph_mode", "ms_mock_dir", "plan_writeback_mode",  # v0.26
 })
 
 
@@ -76,8 +91,60 @@ def validate_logo_key(value: str) -> str:
 
 def validate_plan_source_type(value: str) -> str:
     if value not in PLAN_SOURCE_TYPES:
-        raise SettingError("only a local plan file is available in this phase")
+        raise SettingError("the plan source type must be local or sharepoint")
     return value
+
+
+def validate_sharepoint_url(value: str) -> str:
+    """The plan file's SharePoint URL, untrusted input: https, a *.sharepoint.com host, no credentials, no port,
+    no query or fragment, /sites/<site>/<library>/.../<file>.xlsx, no '.' or '..' segment, at most 400 chars."""
+    from urllib.parse import unquote, urlsplit
+
+    if not isinstance(value, str):
+        raise SettingError("the SharePoint location must be text")
+    v = value.strip()
+    if not v or len(v) > SHAREPOINT_URL_MAX or _CONTROL.search(v) or "\\" in v:
+        raise SettingError(f"the SharePoint location must be a URL of at most {SHAREPOINT_URL_MAX} characters")
+    try:
+        parts = urlsplit(v)
+        host, port = (parts.hostname or ""), parts.port
+    except ValueError:
+        raise SettingError("the SharePoint location is not a valid URL") from None
+    if parts.scheme != "https":
+        raise SettingError("the SharePoint location must start with https://")
+    if parts.username or parts.password or "@" in parts.netloc:
+        raise SettingError("the SharePoint location must not contain a user name or password")
+    if port is not None or not host.endswith(".sharepoint.com") or host != parts.netloc.lower() \
+            or not all(_HOST_LABEL_RE.match(label) for label in host.split(".")):
+        raise SettingError("the SharePoint location must be on a <tenant>.sharepoint.com host")
+    if parts.query or parts.fragment:
+        raise SettingError("use the file's direct URL (no '?' or '#' part; not a sharing link)")
+    segs = [unquote(s) for s in parts.path.split("/")]
+    if segs[:1] != [""] or any(s in (".", "..") or "/" in s or "\\" in s or _CONTROL.search(s) for s in segs[1:]):
+        raise SettingError("the SharePoint location must not contain '.', '..' or encoded separators")
+    segs = [s for s in segs if s]
+    if len(segs) < 4 or segs[0].lower() not in ("sites", "teams"):
+        raise SettingError("the SharePoint location must look like https://<tenant>.sharepoint.com/sites/<site>/"
+                           "<library>/<file>.xlsx")
+    if not segs[-1].lower().endswith(".xlsx"):
+        raise SettingError("the SharePoint location must point to an .xlsx file")
+    return v
+
+
+def validate_bool_text(value: str) -> str:
+    if value not in ("true", "false"):
+        raise SettingError("the value must be true or false")
+    return value
+
+
+def validate_poll_seconds(value: str) -> str:
+    try:
+        n = int(str(value).strip())
+    except ValueError:
+        raise SettingError("the poll interval must be a whole number of seconds") from None
+    if not POLL_MIN <= n <= POLL_MAX:
+        raise SettingError(f"the poll interval must be between {POLL_MIN} and {POLL_MAX} seconds")
+    return str(n)
 
 
 def validate_plan_location(value: str) -> str:
@@ -89,6 +156,36 @@ def validate_plan_location(value: str) -> str:
     if not PLAN_LOCATION_RE.match(value):
         raise SettingError("the plan file name must be letters, digits, space, '_', '-' or '.', ending .xlsx")
     return value
+
+
+def validate_tenant_id(value: str) -> str:
+    """A directory (tenant) ID GUID, or a verified domain such as contoso.onmicrosoft.com (lower-cased)."""
+    if not isinstance(value, str):
+        raise SettingError("the tenant ID must be text")
+    v = value.strip()
+    if _GUID_RE.match(v):
+        return v.lower()
+    if _DOMAIN_RE.match(v.lower()):
+        return v.lower()
+    raise SettingError("the tenant ID must be a GUID or a domain such as contoso.onmicrosoft.com")
+
+
+def validate_client_id(value: str) -> str:
+    if not isinstance(value, str) or not _GUID_RE.match(value.strip()):
+        raise SettingError("the client (application) ID must be a GUID")
+    return value.strip().lower()
+
+
+def validate_date(value: str) -> str:
+    from datetime import date
+
+    if not isinstance(value, str) or not _DATE_RE.match(value.strip()):
+        raise SettingError("the date must be YYYY-MM-DD")
+    try:
+        date.fromisoformat(value.strip())
+    except ValueError:
+        raise SettingError("the date must be YYYY-MM-DD") from None
+    return value.strip()
 
 
 @dataclass(frozen=True)
@@ -105,6 +202,14 @@ EDITABLE: dict[str, SettingSpec] = {
     BRANDING_LOGO: SettingSpec(BRANDING_LOGO, "Client logo", validate_logo_key),
     PLAN_SOURCE_TYPE: SettingSpec(PLAN_SOURCE_TYPE, "Plan source type", validate_plan_source_type, default="local"),
     PLAN_LOCATION: SettingSpec(PLAN_LOCATION, "Plan file (in the plan folder)", validate_plan_location),
+    PLAN_SHAREPOINT_URL: SettingSpec(PLAN_SHAREPOINT_URL, "SharePoint plan file URL", validate_sharepoint_url),
+    PLAN_POLL_SECONDS: SettingSpec(PLAN_POLL_SECONDS, "SharePoint poll interval (seconds)", validate_poll_seconds,
+                                   default=str(POLL_DEFAULT)),
+    PLAN_WRITEBACK_ENABLED: SettingSpec(PLAN_WRITEBACK_ENABLED, "SharePoint write-back", validate_bool_text,
+                                        default="false"),
+    MS_TENANT_ID: SettingSpec(MS_TENANT_ID, "Microsoft tenant ID", validate_tenant_id),
+    MS_CLIENT_ID: SettingSpec(MS_CLIENT_ID, "Microsoft client (application) ID", validate_client_id),
+    MS_SECRET_EXPIRES: SettingSpec(MS_SECRET_EXPIRES, "Client secret expires on", validate_date),
 }
 
 
