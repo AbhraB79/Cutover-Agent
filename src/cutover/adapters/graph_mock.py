@@ -43,6 +43,7 @@ def mock_refusal(settings: Settings) -> str | None:
 
 class FolderGraphClient(GraphClient):
     is_mock = True
+    app_id = MOCK_APP_ID
 
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root)
@@ -124,9 +125,12 @@ class FolderGraphClient(GraphClient):
             for c in cells:
                 ws = wb[c.sheet]
                 cell = ws[c.address]
-                cell.value = c.value
-                if isinstance(c.value, str):
-                    cell.data_type = "s"  # literal text, as the real writer sends it
+                value = c.value
+                if isinstance(value, str) and value.startswith("'"):
+                    value = value[1:]  # Excel: a leading apostrophe = literal text (not stored)
+                cell.value = value
+                if isinstance(value, str):
+                    cell.data_type = "s"  # literal text, never a formula
             with tempfile.TemporaryDirectory() as d:
                 out = Path(d) / "x.xlsx"
                 wb.save(out)

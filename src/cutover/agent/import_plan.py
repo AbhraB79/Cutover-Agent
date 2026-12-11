@@ -17,6 +17,7 @@ from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.config import get_settings
 from cutover.db import init_db, make_engine
+from cutover.engine.plan_location import SHAREPOINT_REFUSAL, is_sharepoint
 from cutover.engine.runtime_config import resolve_offline
 from cutover.engine.plan_import import ImportReport
 from cutover.engine.plan_store import run_import, validate_plan
@@ -30,6 +31,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     settings = get_settings() if args.path else resolve_offline(get_settings())  # v0.24: the file in force
+    if not args.path and is_sharepoint(settings):  # v0.26: the agent imports a SharePoint plan
+        print(f"REFUSED: {SHAREPOINT_REFUSAL} The agent imports it; use Admin -> Plan source -> Test source.")
+        return 2
     if args.strict:
         settings = settings.model_copy(update={"import_strict": True})
     source = make_plan_source(settings, args.path)

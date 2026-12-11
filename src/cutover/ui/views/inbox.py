@@ -36,9 +36,9 @@ from sqlalchemy.orm import Session
 from cutover.adapters.llm import make_llm_client
 from cutover.adapters.mail_factory import make_mail_provider
 from cutover.adapters.mail_mock import simulate_reply
-from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.db import Followup, Interpretation, Message, Notification, Person, Task
+from cutover.engine.plan_location import plan_writer  # v0.26: None under SharePoint
 from cutover.engine import handlers
 from cutover.engine.access import Role
 from cutover.engine.allowlist import effective_allowlist
@@ -163,7 +163,7 @@ def _process_replies_button() -> None:
     if WRITE and st.button("Process replies now", key="run_replies"):
         try:
             rr = handlers.run_now(engine, make_mail_provider(settings, engine, clock), make_llm_client(settings),
-                                  settings, clock, make_plan_source(settings), actor=ACTOR)
+                                  settings, clock, plan_writer(settings), actor=ACTOR)
         except ValueError as exc:
             _flash("warning", f"Replies not processed: {exc}")
         if rr.paused:

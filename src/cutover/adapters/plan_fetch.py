@@ -224,6 +224,13 @@ class SharePointFetcher(PlanFetcher):
                         modified_utc=meta.last_modified, etag=meta.etag, modified_by=meta.modified_by,
                         modified_by_app_id=meta.modified_by_app_id)
 
+    def write(self, fn):  # noqa: ANN001, ANN201
+        """Run fn(client, item) for the write-back (engine/plan_writeback). GraphError is NOT wrapped here: the
+        caller needs its kind (412 conflict, 423 locked) to decide."""
+        if self._ref is None:
+            self._ref = self.client.resolve(self.file_url)
+        return fn(self.client, self._ref)
+
     def fetch(self) -> FetchedPlan:
         from cutover.adapters.plan_excel import MAX_PLAN_BYTES
 

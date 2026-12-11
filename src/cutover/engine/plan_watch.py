@@ -30,6 +30,7 @@ from cutover.clock import Clock
 from cutover.config import Settings
 from cutover.db import Task, get_state, record_event, set_state, to_naive_utc
 from cutover.engine.plan_location import UNRESOLVED_NAME, last_read, make_plan_fetcher, poll_seconds, record_read
+from cutover.engine.plan_writeback import is_own_write, record_external_change
 from cutover.redact import safe_error
 
 log = logging.getLogger("cutover.plan_watch")
@@ -83,6 +84,11 @@ def check_plan_file(engine: Engine, settings: Settings, clock: Clock, path: Path
         seen = json.loads(get_state(s, STATE_KEY) or "{}")
     if fetcher.version_reliable and seen.get("version") == st.version:
         return None  # an etag source (1c): unchanged, not even downloaded
+    if fetcher.version_reliable and seen.get("version") and _own_write(engine, st):
+        with Session(engine) as s, s.begin():  # v0.26: the agent's own write-back: never re-imported
+            set_state(s, STATE_KEY, json.dumps({**seen, "version": st.version, "result": "own_write",
+                                                **({"etag": st.etag} if st.etag is not None else {})}))
+        return None
     try:
         fetched = fetcher.fetch()
         digest = fetched.sha256()
@@ -110,8 +116,13 @@ def check_plan_file(engine: Engine, settings: Settings, clock: Clock, path: Path
     except Exception as exc:  # noqa: BLE001 - unreadable file: keep the old plan, report once
         ok, why = False, safe_error(exc)
     state = {"sha256": digest, "result": "imported" if ok else "failed"}
+    # v0.26: a new version of the SAME remote location that is neither imported nor our own clean write
+    external = bool(fetcher.version_reliable and seen.get("version")
+                    and seen.get("source") == getattr(fetcher, "file_url", None))
     if fetcher.version_reliable:
         state["version"] = fetched.stat.version
+        if fetched.stat.etag is not None:
+            state["etag"] = fetched.stat.etag
         if getattr(fetcher, "file_url", None):
             state["source"] = fetcher.file_url  # v0.26: the first read of a new location is a normal import
     with Session(engine) as s, s.begin():
@@ -122,12 +133,19 @@ def check_plan_file(engine: Engine, settings: Settings, clock: Clock, path: Path
                      reason="plan file changed" if ok else f"plan file changed but not imported: {why}")
         record_read(s, source_type=fetcher.source_type, stat=st, label=fetched.label, ok=ok,
                     error=None if ok else why, tasks=tasks)
+        if external:
+            record_external_change(s, settings, clock, label=fetched.label, old=seen, stat=fetched.stat, imported=ok)
     log.log(logging.INFO if ok else logging.WARNING, "plan reload", extra={"fields": {
         "event": "plan_reloaded" if ok else "plan_reload_failed", "file": fetched.label, "sha256": digest[:12]}})
     return "imported" if ok else "failed"
 
 
 NOT_FOUND = "file not found"
+
+
+def _own_write(engine: Engine, st: PlanStat) -> bool:
+    with Session(engine) as s:
+        return is_own_write(s, st)
 POLL_KEY = "plan_source_last_poll"
 
 

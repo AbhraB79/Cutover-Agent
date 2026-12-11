@@ -54,6 +54,7 @@ from cutover.engine.forecast_alert import check_forecast
 from cutover.engine.handlers import process_chat_replies, process_replies
 from cutover.engine.overdue_chat import process_overdue_chats
 from cutover.engine.plan_location import is_sharepoint
+from cutover.engine.plan_writeback import run_writeback
 from cutover.engine.plan_watch import check_plan_file, check_plan_source
 from cutover.engine.summary import run_summaries
 from cutover.engine.runtime_config import fail_closed
@@ -113,6 +114,8 @@ def tick(
     # Phase 12: Auto summary tasks complete (or go on hold) before follow-ups and ready emails,
     # so a released successor is emailed in this same tick and a done group is never chased.
     steps.append(("summaries", lambda: _log_summaries(run_summaries(engine, clock, plan_source))))
+    if is_sharepoint(settings):  # v0.26: the ONE SharePoint writer (does nothing unless write-back is on)
+        steps.append(("plan_writeback", lambda: _log_writeback(run_writeback(engine, settings, clock))))
     if mailer is not None:
         steps.append(("followups", lambda: _log_followups(process_followups(engine, mailer, settings, clock))))
     if chat is not None:
@@ -137,6 +140,12 @@ def _tick_settings(engine: Engine, base: Settings) -> Settings:
         log.error("allow-list unreadable: nothing sent this tick", exc_info=True,
                   extra={"fields": {"event": "allowlist_unreadable"}})
         return fail_closed(base)
+
+
+def _log_writeback(result) -> None:  # noqa: ANN001 - WritebackResult | None
+    if result is not None and result.state in ("written", "conflict", "failed"):
+        log.info("plan write-back", extra={"fields": {"event": "plan_writeback", "state": result.state,
+                                                      "cells": result.cells, "tasks": len(result.tasks)}})
 
 
 def _tick_plan_source(plan_source: PlanSource | None, base_plan_path: str, settings: Settings) -> PlanSource | None:

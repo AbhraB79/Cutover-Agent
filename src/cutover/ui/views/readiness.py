@@ -24,9 +24,9 @@ import streamlit as st
 from sqlalchemy.orm import Session
 
 from cutover.adapters.mail_factory import make_mail_provider
-from cutover.adapters.plan_excel import make_plan_source
 from cutover.clock import SimulatedClock
 from cutover.db import is_paused, record_event, set_paused, to_naive_utc
+from cutover.engine.plan_location import plan_writer  # v0.26: None under SharePoint
 from cutover.engine import followups
 from cutover.engine.categories import DESCRIPTION as CATEGORY_DESCRIPTION
 from cutover.engine.categories import LABEL as CATEGORY_LABEL
@@ -164,7 +164,7 @@ if WRITE:
                 reason = st.text_input("Reason (required)")
                 if st.form_submit_button("Save status"):
                     try:
-                        rel, plan_err = override_status(engine, make_plan_source(settings), pick, new_status,
+                        rel, plan_err = override_status(engine, plan_writer(settings), pick, new_status,
                                                         reason, actor=ACTOR, clock=clock, settings=settings)
                         released = [t.task_id for t in rel.ready + rel.unassigned_ready]
                         msg = f"{pick} set to {new_status}. Follow-ups restart from reminder 1 if it is still overdue."

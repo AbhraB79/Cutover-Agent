@@ -251,6 +251,10 @@ class ClientSecretCredential(TokenProvider):
     def __repr__(self) -> str:  # never the secret
         return "ClientSecretCredential(***)"
 
+    @property
+    def client_id(self) -> str:
+        return self._client
+
     def invalidate(self) -> None:
         self._token, self._expires = None, 0.0
 
@@ -322,6 +326,7 @@ class GraphClient(ABC):
     mode only), tests' scripted fakes."""
 
     is_mock: bool = False
+    app_id: str | None = None  # our application (client) ID: lastModifiedBy.application.id of our own writes
 
     @abstractmethod
     def resolve(self, file_url: str) -> ItemRef: ...
@@ -358,6 +363,7 @@ def split_sharepoint_url(url: str) -> tuple[str, str, list[str]]:
 class HttpGraphClient(GraphClient):
     def __init__(self, http: GraphHttp, credential: TokenProvider) -> None:
         self._http, self._cred = http, credential
+        self.app_id = getattr(credential, "client_id", None)
         self._refs: dict[str, ItemRef] = {}  # file URL -> resolved item (3 calls saved on every poll)
 
     def forget(self, file_url: str) -> None:

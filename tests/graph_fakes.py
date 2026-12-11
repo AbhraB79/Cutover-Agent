@@ -156,6 +156,8 @@ class FakeSharePoint(Transport):
     def _set_cell(self, sheet: str, address: str, value) -> None:  # noqa: ANN001
         wb = openpyxl.load_workbook(io.BytesIO(self.content))
         cell = wb[sheet][address]
+        if isinstance(value, str) and value.startswith("'"):
+            value = value[1:]  # Excel: a leading apostrophe = literal text (the apostrophe is not stored)
         cell.value = value
         if isinstance(value, str):
             cell.data_type = "s"

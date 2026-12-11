@@ -148,7 +148,8 @@ def test_chat_has_no_admin_tool_and_imports_no_admin_module():
     banned = {"cutover.engine.admin_access", "cutover.engine.client_settings", "cutover.engine.allowlist",
               "cutover.engine.branding", "cutover.adapters.secret_store", "cutover.adapters.file_store",
               "cutover.engine.plan_location", "cutover.adapters.plan_fetch", "cutover.engine.runtime_config",
-              "cutover.engine.ms_connection", "cutover.adapters.graph_client", "cutover.adapters.graph_mock"}
+              "cutover.engine.ms_connection", "cutover.adapters.graph_client", "cutover.adapters.graph_mock",
+              "cutover.engine.plan_writeback"}
     for path in chat_files:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom):

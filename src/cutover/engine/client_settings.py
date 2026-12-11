@@ -36,6 +36,7 @@ PLAN_LOCATION = "plan.location"
 PLAN_SOURCE_TYPES = ("local", "sharepoint")  # v0.26 (1c): SharePoint through Microsoft Graph
 PLAN_SHAREPOINT_URL = "plan.sharepoint_url"
 PLAN_POLL_SECONDS = "plan.poll_seconds"
+PLAN_WRITEBACK_ENABLED = "plan.writeback_enabled"  # "true" / "false" (default); engine/plan_writeback.set_writeback
 POLL_DEFAULT, POLL_MIN, POLL_MAX = 60, 30, 3600
 SHAREPOINT_URL_MAX = 400
 _HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -130,6 +131,12 @@ def validate_sharepoint_url(value: str) -> str:
     return v
 
 
+def validate_bool_text(value: str) -> str:
+    if value not in ("true", "false"):
+        raise SettingError("the value must be true or false")
+    return value
+
+
 def validate_poll_seconds(value: str) -> str:
     try:
         n = int(str(value).strip())
@@ -198,6 +205,8 @@ EDITABLE: dict[str, SettingSpec] = {
     PLAN_SHAREPOINT_URL: SettingSpec(PLAN_SHAREPOINT_URL, "SharePoint plan file URL", validate_sharepoint_url),
     PLAN_POLL_SECONDS: SettingSpec(PLAN_POLL_SECONDS, "SharePoint poll interval (seconds)", validate_poll_seconds,
                                    default=str(POLL_DEFAULT)),
+    PLAN_WRITEBACK_ENABLED: SettingSpec(PLAN_WRITEBACK_ENABLED, "SharePoint write-back", validate_bool_text,
+                                        default="false"),
     MS_TENANT_ID: SettingSpec(MS_TENANT_ID, "Microsoft tenant ID", validate_tenant_id),
     MS_CLIENT_ID: SettingSpec(MS_CLIENT_ID, "Microsoft client (application) ID", validate_client_id),
     MS_SECRET_EXPIRES: SettingSpec(MS_SECRET_EXPIRES, "Client secret expires on", validate_date),

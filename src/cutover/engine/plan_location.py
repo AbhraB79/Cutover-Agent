@@ -185,6 +185,17 @@ class Unavailable(PlanFetcher):
         raise PlanSourceError(self.reason, self.kind)
 
 
+def plan_writer(settings: Settings):  # noqa: ANN201 - ExcelPlanSource | None
+    """The plan source handed to every per-event writer (reply handlers, overrides, simulated Inbox / Teams):
+    the local Excel plan exactly as before, or None under SharePoint (then only the agent's batched
+    plan_writeback step writes, and only when the Admin turned write-back on)."""
+    if is_sharepoint(settings):
+        return None
+    from cutover.adapters.plan_excel import make_plan_source
+
+    return make_plan_source(settings)
+
+
 def poll_seconds(s: Session, settings: Settings) -> int:
     return int(get_value(s, settings, PLAN_POLL_SECONDS) or POLL_DEFAULT)
 
