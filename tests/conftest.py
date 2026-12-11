@@ -81,3 +81,17 @@ ADMIN_PW = "test-admin-password"
 def _ui_admin_password(monkeypatch):
     """Phase 9: UI write actions need UI_ADMIN_PASSWORD; every test runs with a known one."""
     monkeypatch.setenv("UI_ADMIN_PASSWORD", ADMIN_PW)
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    """v0.26: any attempt to open a socket fails the test (Graph tests run on scripted transports only)."""
+    import socket
+
+    def refuse(*a, **k):  # noqa: ANN002, ANN003, ANN202
+        raise AssertionError("a test tried to use the network")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)

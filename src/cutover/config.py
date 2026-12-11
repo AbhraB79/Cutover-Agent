@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from functools import lru_cache
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator
@@ -68,6 +68,17 @@ class Settings(BaseSettings):
     plan_path: str = "/data/plan/cutover_plan.xlsx"
     # v0.23 FileStore root (client logo). Local folder now; Azure Blob / Files later (adapters/file_store.py).
     file_store_dir: str = Field("/data/files", min_length=1)
+
+    # --- v0.26 Microsoft Graph (SharePoint plan source; shared with 1e Graph mail) ---
+    # real: HTTPS to login.microsoftonline.com / graph.microsoft.com, only once the Admin configured a connection.
+    # mock: TEST-ONLY FolderGraphClient serving files from MS_MOCK_DIR; refused unless mail and chat are mock
+    # and DRY_RUN is true (adapters/graph_mock.mock_refusal). Never Admin-editable (PROTECTED).
+    ms_graph_mode: Literal["real", "mock"] = "real"
+    ms_mock_dir: str = Field("/data/mock-sharepoint", min_length=1)
+    # SharePoint write-back mechanism (only used when the Admin turned write-back on; default off):
+    # range = Excel range update through Graph (keeps the workbook untouched); upload = download, edit the three
+    # cells with openpyxl, conditional upload (fallback; re-saves the workbook). PROTECTED.
+    plan_writeback_mode: Literal["range", "upload"] = "range"
 
     # --- behaviour ---
     timezone: str = "Asia/Kolkata"

@@ -70,6 +70,8 @@ ADMIN_WRITERS = {
     "engine/allowlist.py": {"apply_upload", "revert_to_env"},
     "engine/branding.py": {"set_logo", "remove_logo", "set_name", "remove_name"},
     "engine/plan_location.py": {"set_location", "clear_location", "probe_location"},  # v0.24 (probe: read-only)
+    "engine/ms_connection.py": {"set_setting", "clear_setting", "set_secret", "clear_secret",
+                                "check_connection"},  # v0.26 (check: read-only)
 }
 
 

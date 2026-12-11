@@ -34,6 +34,14 @@ BRANDING_LOGO = "branding.logo"
 PLAN_SOURCE_TYPE = "plan.source_type"
 PLAN_LOCATION = "plan.location"
 PLAN_SOURCE_TYPES = ("local",)  # 1c adds "sharepoint"
+# v0.26 (1c): the Microsoft connection, shared by the SharePoint plan source and (1e) Graph mail. The client
+# secret itself lives in the secret store (adapters/secret_store, name ms.client_secret), never here.
+MS_TENANT_ID = "ms.tenant_id"
+MS_CLIENT_ID = "ms.client_id"
+MS_SECRET_EXPIRES = "ms.client_secret_expires"
+_GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+_DOMAIN_RE = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 PLAN_LOCATION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,99}\.xlsx$", re.IGNORECASE)
 NAME_MAX = 60
 LOGO_KEY_RE = re.compile(r"^branding/logo-[0-9a-f]{64}\.png$")
@@ -47,6 +55,7 @@ PROTECTED: frozenset[str] = frozenset({
     "mail_user", "smtp_host", "smtp_port", "imap_host", "imap_folder", "imap_authserv_id",
     "ui_admin_password", "admin_password", "secrets_encryption_key", "anthropic_api_key", "mail_password",
     "allowlist_emails", "timezone", "cutover_start",
+    "ms_graph_mode", "ms_mock_dir", "plan_writeback_mode",  # v0.26
 })
 
 
@@ -91,6 +100,36 @@ def validate_plan_location(value: str) -> str:
     return value
 
 
+def validate_tenant_id(value: str) -> str:
+    """A directory (tenant) ID GUID, or a verified domain such as contoso.onmicrosoft.com (lower-cased)."""
+    if not isinstance(value, str):
+        raise SettingError("the tenant ID must be text")
+    v = value.strip()
+    if _GUID_RE.match(v):
+        return v.lower()
+    if _DOMAIN_RE.match(v.lower()):
+        return v.lower()
+    raise SettingError("the tenant ID must be a GUID or a domain such as contoso.onmicrosoft.com")
+
+
+def validate_client_id(value: str) -> str:
+    if not isinstance(value, str) or not _GUID_RE.match(value.strip()):
+        raise SettingError("the client (application) ID must be a GUID")
+    return value.strip().lower()
+
+
+def validate_date(value: str) -> str:
+    from datetime import date
+
+    if not isinstance(value, str) or not _DATE_RE.match(value.strip()):
+        raise SettingError("the date must be YYYY-MM-DD")
+    try:
+        date.fromisoformat(value.strip())
+    except ValueError:
+        raise SettingError("the date must be YYYY-MM-DD") from None
+    return value.strip()
+
+
 @dataclass(frozen=True)
 class SettingSpec:
     key: str
@@ -105,6 +144,9 @@ EDITABLE: dict[str, SettingSpec] = {
     BRANDING_LOGO: SettingSpec(BRANDING_LOGO, "Client logo", validate_logo_key),
     PLAN_SOURCE_TYPE: SettingSpec(PLAN_SOURCE_TYPE, "Plan source type", validate_plan_source_type, default="local"),
     PLAN_LOCATION: SettingSpec(PLAN_LOCATION, "Plan file (in the plan folder)", validate_plan_location),
+    MS_TENANT_ID: SettingSpec(MS_TENANT_ID, "Microsoft tenant ID", validate_tenant_id),
+    MS_CLIENT_ID: SettingSpec(MS_CLIENT_ID, "Microsoft client (application) ID", validate_client_id),
+    MS_SECRET_EXPIRES: SettingSpec(MS_SECRET_EXPIRES, "Client secret expires on", validate_date),
 }
 
 

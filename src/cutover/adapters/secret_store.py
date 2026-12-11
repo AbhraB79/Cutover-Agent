@@ -1,8 +1,8 @@
 """SecretStore: client secrets (later: SharePoint / Graph credentials), never stored in plain text.
 
-v0.23 (Client Configurability 1a) builds the store; no secret is in use yet, so SECRET_NAMES is EMPTY
-and the store is exercised only by tests (which monkeypatch SECRET_NAMES; production code has no way
-to register a name: there is no register function and no constructor argument for it).
+v0.23 (Client Configurability 1a) built the store; v0.26 (1c) registers its first name, the Microsoft
+Graph client secret (MS_CLIENT_SECRET). Names are fixed in code: there is no register function and no
+constructor argument for them (tests may still monkeypatch SECRET_NAMES).
 
 Local implementation DbSecretStore: Fernet (cryptography; AES-128-CBC + HMAC-SHA256, authenticated)
 with the key in SECRETS_ENCRYPTION_KEY. Fail closed: no key or a bad key -> SecretStoreUnavailable, and
@@ -28,8 +28,10 @@ from cutover.config import Settings
 from cutover.db import ClientSecret, record_event, utcnow_naive
 from cutover.engine.admin_access import AdminActor, require_admin
 
-# The ONLY secret names the store accepts. Empty in 1a (1c SharePoint / 1e Graph add theirs here).
-SECRET_NAMES: frozenset[str] = frozenset()
+# The ONLY secret names the store accepts. Empty in 1a; v0.26 (1c): the Microsoft Graph client secret,
+# shared by the SharePoint plan source and (1e) Graph mail.
+MS_CLIENT_SECRET = "ms.client_secret"
+SECRET_NAMES: frozenset[str] = frozenset({MS_CLIENT_SECRET})
 MAX_SECRET_CHARS = 4096
 KEY_VAR = "SECRETS_ENCRYPTION_KEY"
 
