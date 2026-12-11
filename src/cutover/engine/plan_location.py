@@ -12,7 +12,8 @@ make_plan_fetcher() is THE factory for the read-only fetch layer (adapters/plan_
 
 Admin writes (set_location / clear_location) call require_admin() first (tests/test_admin_access.py
 ADMIN_WRITERS) and need the typed confirmation CONFIRM_WORD while tasks exist: switching plan files marks
-every task that is not in the new file removed on the next import. probe_location() (the Admin's "Test source") is read-only.
+every task that is not in the new file removed on the next import. probe_location() (the Admin's
+"Test source") is read-only.
 """
 
 from __future__ import annotations
@@ -124,6 +125,11 @@ def candidate_files(settings: Settings) -> list[str]:
 
 def _active_tasks(s: Session) -> set[str]:
     return set(s.scalars(select(Task.task_id).where(Task.removed.is_(False))))
+
+
+def has_active_tasks(s: Session) -> bool:
+    """True when changing the plan file needs the typed confirmation (UI hint; the writers check again)."""
+    return bool(_active_tasks(s))
 
 
 def _target_path(settings: Settings, name: str) -> Path:

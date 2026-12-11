@@ -2,8 +2,9 @@
 
 THE registry is EDITABLE: a key not listed there is never read from or written to the DB. 1a: the branding
 keys; v0.24 (1b): plan.source_type and plan.location (written through engine/plan_location.py).
-Precedence for a registered key: a VALID DB value, else the .env value (spec.env_field, if the key has one), else the safe default. A DB value that fails validation is
-ignored (logged with the key only), so a bad row can never switch anything on.
+Precedence for a registered key: a VALID DB value, else the .env value (spec.env_field, if the key has
+one), else the safe default. A DB value that fails validation is ignored (logged with the key only), so
+a bad row can never switch anything on.
 
 PROTECTED lists Settings that must never become Admin-editable (safety switches, providers, paths,
 secrets, gates, thresholds); tests/test_client_settings.py proves no registry entry maps onto one.
