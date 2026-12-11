@@ -29,7 +29,8 @@ from cutover.redact import safe_error
 
 RESET_TEST, RELOAD_PLAN, SET_CUTOVER_START, DELETE_OLD_CYCLES = (
     "reset_test", "reload_plan", "set_cutover_start", "delete_old_cycles")
-KINDS = (RESET_TEST, RELOAD_PLAN, SET_CUTOVER_START, DELETE_OLD_CYCLES)
+SHIFT_SCHEDULE = "shift_schedule"  # v0.28 Production Cutover (engine/schedule_shift.py)
+KINDS = (RESET_TEST, RELOAD_PLAN, SET_CUTOVER_START, DELETE_OLD_CYCLES, SHIFT_SCHEDULE)
 PENDING, RUNNING, DONE, FAILED, REFUSED = "pending", "running", "done", "failed", "refused"
 MAX_PAYLOAD_BYTES = 10 * 1024 * 1024  # an uploaded plan; the sample is ~30 KB
 INTERRUPTED = "the agent stopped while running this request; it is not re-run automatically"

@@ -198,45 +198,20 @@ class ExcelPlanSource(PlanSource):
         """Move the Start/End date+time cells of every Task-ID row by delta, in ONE atomic save.
 
         WHY a separate method: update_tasks may write only agent-owned fields (WRITABLE_KEYS);
-        planned dates are plan-owned. This is their only write path, used solely by the Test lab's
-        "shift all planned dates" (test mode only, after a backup). Nothing else in the row changes.
+        planned dates are plan-owned. This is their only write path for a LOCAL file: the Test lab's
+        "shift all planned dates" (test mode only, after a backup) and, v0.28, the Cutover Manager's
+        production schedule shift. Nothing else in the row changes.
         Cells are read exactly as the import reads them (combine_datetime), and the arithmetic is done
         in UTC, so a shift across a daylight-saving change keeps every task at the same real distance
         from the cutover start. A date the import cannot read either is left alone and reported.
         """
-        from cutover.engine.plan_import import combine_datetime  # the import's own reading of these cells
-
         check_workbook_limits(self.path)
         wb = openpyxl.load_workbook(self.path)  # not data_only: keep formulas intact
         try:
-            located = _locate_task_sheet(wb)
-            if located is None:
-                raise KeyError("no task sheet in the plan")
-            ws, header_row, cols = located
-            shifted, skipped = 0, set()
-            for r in range(header_row + 1, ws.max_row + 1):
-                task_id = _str(ws.cell(row=r, column=cols["task_id"]).value)
-                if task_id is None:
-                    continue  # section headers and the row without an ID are never touched
-                changed = False
-                for date_key, time_key in _DATE_PAIRS:
-                    if date_key not in cols:
-                        continue
-                    dcell = ws.cell(row=r, column=cols[date_key])
-                    tcell = ws.cell(row=r, column=cols[time_key]) if time_key in cols else None
-                    try:
-                        old = combine_datetime(dcell.value, tcell.value if tcell is not None else None, tz)
-                    except ValueError:
-                        skipped.add(task_id)
-                        continue
-                    if old is None:
-                        continue  # no date: nothing planned to move
-                    _write_pair(dcell, tcell, (old.astimezone(UTC) + delta).astimezone(tz).replace(tzinfo=None))
-                    changed = True
-                shifted += changed
-            if shifted:
+            outcome = _shift_workbook(wb, delta, tz)
+            if outcome.result.rows_shifted:
                 self._atomic_save(wb)
-            return ShiftResult(rows_shifted=shifted, skipped=sorted(skipped))
+            return outcome.result
         finally:
             wb.close()
 
@@ -310,6 +285,115 @@ _DATE_PAIRS = (("start_date", "start_time"), ("end_date", "end_time"))
 class ShiftResult:
     rows_shifted: int
     skipped: list[str] = field(default_factory=list)  # Task IDs with a date the import cannot read either
+
+
+@dataclass(frozen=True)
+class DateMove:
+    """One planned moment that moves (v0.28 preview: first start / last end, daylight-saving crossings)."""
+
+    task_id: str
+    which: str  # "start_date" | "end_date"
+    old: datetime  # aware, in the plan's TIMEZONE
+    new: datetime
+
+
+@dataclass(frozen=True)
+class ShiftOutcome:
+    result: ShiftResult
+    moves: list[DateMove]
+    undated: list[str]  # Task IDs with no date cell at all (nothing to move)
+
+
+def _shift_workbook(wb: Workbook, delta: timedelta, tz: ZoneInfo) -> ShiftOutcome:
+    """THE shift of the four date/time columns of every Task-ID row of an open workbook (caller saves).
+    Shared by ExcelPlanSource.shift_dates (Test lab, local production shift) and shift_workbook_bytes
+    (v0.28 SharePoint upload); the golden test pins its output (tests/test_schedule_shift_golden.py)."""
+    from cutover.engine.plan_import import combine_datetime  # the import's own reading of these cells
+
+    located = _locate_task_sheet(wb)
+    if located is None:
+        raise KeyError("no task sheet in the plan")
+    ws, header_row, cols = located
+    shifted, skipped, moves, undated = 0, set(), [], []
+    for r in range(header_row + 1, ws.max_row + 1):
+        task_id = _str(ws.cell(row=r, column=cols["task_id"]).value)
+        if task_id is None:
+            continue  # section headers and the row without an ID are never touched
+        changed, any_date = False, False
+        for date_key, time_key in _DATE_PAIRS:
+            if date_key not in cols:
+                continue
+            dcell = ws.cell(row=r, column=cols[date_key])
+            tcell = ws.cell(row=r, column=cols[time_key]) if time_key in cols else None
+            try:
+                old = combine_datetime(dcell.value, tcell.value if tcell is not None else None, tz)
+            except ValueError:
+                skipped.add(task_id)
+                any_date = True
+                continue
+            if old is None:
+                continue  # no date: nothing planned to move
+            any_date = True
+            new = (old.astimezone(UTC) + delta).astimezone(tz)
+            _write_pair(dcell, tcell, new.replace(tzinfo=None))
+            moves.append(DateMove(task_id, date_key, old, new))
+            changed = True
+        shifted += changed
+        if not any_date:
+            undated.append(task_id)
+    return ShiftOutcome(ShiftResult(rows_shifted=shifted, skipped=sorted(skipped)), moves, undated)
+
+
+def shift_workbook_bytes(data: bytes, delta: timedelta, tz: ZoneInfo) -> tuple[bytes, ShiftOutcome]:
+    """v0.28: the same shift on an in-memory copy (preview, and the SharePoint upload). Returns the new bytes
+    (the input unchanged when nothing moves) and the outcome. Size caps first, as for every workbook read."""
+    import io
+
+    check_workbook_bytes(data)
+    wb = openpyxl.load_workbook(io.BytesIO(data))  # not data_only: keep formulas intact
+    try:
+        outcome = _shift_workbook(wb, delta, tz)
+        if not outcome.result.rows_shifted:
+            return data, outcome
+        out = io.BytesIO()
+        wb.save(out)
+        return out.getvalue(), outcome
+    finally:
+        wb.close()
+
+
+# v0.28: parts openpyxl does not keep when it re-saves a workbook (charts, drawings, images, pivot tables). A plan
+# with any of them is never re-saved by the agent's SharePoint upload (the schedule shift refuses instead).
+UPLOAD_UNSAFE_PARTS = {"xl/charts/": "charts", "xl/drawings/": "drawings", "xl/media/": "images",
+                       "xl/pivotTables/": "pivot tables", "xl/pivotCache/": "pivot tables"}
+
+
+def upload_unsafe_parts(data: bytes) -> list[str]:
+    """Names of the workbook features (by zip part) an openpyxl re-save would drop; [] when none (v0.28)."""
+    import io
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = zf.namelist()
+    except zipfile.BadZipFile:
+        return []
+    return sorted({label for prefix, label in UPLOAD_UNSAFE_PARTS.items() if any(n.startswith(prefix) for n in names)})
+
+
+def check_workbook_bytes(data: bytes) -> None:
+    """check_workbook_limits for bytes held in memory (v0.28)."""
+    import io
+
+    if len(data) > MAX_PLAN_BYTES:
+        raise PlanTooLarge(f"plan file too large ({len(data):,} bytes; max {MAX_PLAN_BYTES:,})")
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            unzipped = sum(i.file_size for i in zf.infolist())
+    except zipfile.BadZipFile:
+        return
+    if unzipped > MAX_PLAN_UNZIPPED_BYTES:
+        raise PlanTooLarge(f"plan workbook too large when unzipped ({unzipped:,} bytes; "
+                           f"max {MAX_PLAN_UNZIPPED_BYTES:,})")
 
 
 def _write_pair(dcell, tcell, new: datetime) -> None:  # noqa: ANN001 - openpyxl cells
