@@ -101,9 +101,16 @@ def check_plan_file(engine: Engine, settings: Settings, clock: Clock, path: Path
         _record(engine, fetcher, st, ok=False, error=safe_error(exc))
         raise
     if seen.get("sha256") == digest:
-        if fetcher.version_reliable and seen.get("version") != fetched.stat.version:
-            with Session(engine) as s, s.begin():  # same bytes, new tag: remember it, never download again
-                set_state(s, STATE_KEY, json.dumps({**seen, "version": fetched.stat.version}))
+        source = getattr(fetcher, "file_url", None)
+        if fetcher.version_reliable and (seen.get("version") != fetched.stat.version
+                                         or (source and seen.get("source") != source)):
+            new = {**seen, "version": fetched.stat.version}  # same bytes, new tag / location: remember them,
+            if fetched.stat.etag is not None:  # never download again, and later changes compare against them
+                new["etag"] = fetched.stat.etag
+            if source:
+                new["source"] = source
+            with Session(engine) as s, s.begin():
+                set_state(s, STATE_KEY, json.dumps(new))
         _refresh_unchanged(engine, fetcher, st, ok=seen.get("result") != "failed")
         return None
     sim = to_naive_utc(clock.now())
@@ -188,8 +195,9 @@ def _refresh_unchanged(engine: Engine, fetcher: PlanFetcher, st: PlanStat, *, ok
     try:
         with Session(engine) as s:
             lr = last_read(s)
-        if lr is not None and lr.get("error") != NOT_FOUND and lr.get("label") == fetcher.label:
-            return
+        if lr is not None and lr.get("error") != NOT_FOUND and lr.get("label") == fetcher.label \
+                and lr.get("type") == fetcher.source_type and lr.get("etag") == st.etag:
+            return  # (v0.26: also refreshed when the source type or the eTag changed; local: both unchanged)
         with Session(engine) as s, s.begin():
             tasks = s.scalar(select(func.count()).select_from(Task).where(Task.removed.is_(False)))
             record_read(s, source_type=fetcher.source_type, stat=st, label=fetcher.label, ok=ok,

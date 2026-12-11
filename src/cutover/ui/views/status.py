@@ -21,7 +21,9 @@ from cutover.db import latest_heartbeat, utcnow_naive
 from cutover.engine.access import Role
 from cutover.engine.allowlist import SOURCE_ADMIN, effective_allowlist
 from cutover.engine.dashboard_email import last_and_next, send_digest
+from cutover.engine.ms_connection import ms_status
 from cutover.engine.plan_location import source_status, status_line
+from cutover.engine.plan_writeback import acknowledge_external_change, external_change, writeback_status
 from cutover.ui.common import get_engine, local, md_escape, runtime_settings
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.layout import section, tile_row
@@ -67,6 +69,28 @@ if offset.total_seconds():
 with Session(engine) as s:
     plan_src = source_status(s, settings)
 (st.caption if plan_src.ok is not False else st.warning)(md_escape(status_line(plan_src, local)))
+# v0.26: external change of the SharePoint plan (kept until acknowledged), write-back, Microsoft secret expiry
+with Session(engine) as s:
+    ext = external_change(s)
+    wb_state = writeback_status(s, settings) if plan_src.source_type == "sharepoint" else None
+if ext is not None and not ext.acknowledged:
+    (st.error if ext.in_progress else st.warning)(
+        f"The SharePoint plan was changed OUTSIDE the agent ({local(ext.at)}; last modified by "
+        f"{md_escape(ext.modified_by or 'unknown')}; eTag {md_escape(ext.old_etag or '-')} → "
+        f"{md_escape(ext.new_etag or '-')})" + (" DURING the cutover" if ext.in_progress else "")
+        + ". It was imported with the normal rules; check the Audit log (plan_changed_externally).")
+    if WRITE:
+        if st.button("Acknowledge", key="status_ack_external", help="Recorded in the audit log."):
+            acknowledge_external_change(engine, actor=actor(principal), clock=clock)
+            st.rerun()
+    else:
+        locked_note("Acknowledge")
+if wb_state is not None:
+    st.caption(md_escape(f"SharePoint write-back: {'on' if wb_state['enabled'] else 'off'} ({wb_state['mode']})"
+                         + (f" · last problem: {wb_state['error']}" if wb_state["error"] else "")))
+ms_warn = ms_status(engine, settings, utcnow_naive().date()).expiry_warning
+if ms_warn:
+    st.warning(f"Microsoft connection: {ms_warn}.")
 
 # --- details --------------------------------------------------------------------------------
 with section("Heartbeat details", "Last agent loop: real and simulated time, loop number, host",

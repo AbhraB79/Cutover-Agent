@@ -85,13 +85,13 @@ def texts(at: AppTest) -> str:
                     for x in kind)
 
 
-def test_section_shows_env_source_and_sharepoint_disabled(ui):
+def test_section_shows_env_source_and_the_source_type_choice(ui):
     engine, _ = ui
     check_plan_file(engine, get_settings(), CLOCK)
     at = admin().run()
     assert not at.exception
-    radio = next(r for r in at.radio if r.key == "adm_plan_type")
-    assert radio.disabled and any("SharePoint" in o and "later phase" in o for o in radio.options)
+    radio = next(r for r in at.radio if r.key == "adm_plan_type")  # v0.26: SharePoint is selectable
+    assert not radio.disabled and radio.options == ["Local file", "SharePoint"] and radio.value == "Local file"
     assert "cutover_plan.xlsx" in texts(at) and ".env PLAN_PATH" in texts(at)
     tiles = {m.label: m.value for m in at.metric}
     assert tiles["Result"] == "ok" and tiles["Tasks found"] == "65"

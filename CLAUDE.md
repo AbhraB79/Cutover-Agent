@@ -61,6 +61,14 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   reads through it. Write-back (plan_sync, Test lab) still writes the file in force. Contract: tests/plan_contract.py
   + tests/fixtures/plan_import_golden.json (taken on v0.23 code; never regenerate it to make a test pass).
   Workbook caps before openpyxl: 10 MiB file, 100 MiB unzipped (adapters/plan_excel.check_workbook_limits).
+- SharePoint (v0.26, 1c, MOCKS ONLY): plan.source_type "sharepoint" + plan.sharepoint_url + plan.poll_seconds; then
+  settings.plan_path = plan_location.SHAREPOINT_NAME (never exists) and every local plan writer/importer refuses
+  (refuse_if_sharepoint); per-event writers get plan_writer(settings) = None. Graph only via adapters/graph_client
+  (HostGuard: login.microsoftonline.com, graph.microsoft.com, + the plan URL host for the download redirect only) and
+  engine/ms_connection.make_graph_client; tests never use the network (no_network fixture, tests/graph_fakes.py).
+  Write-back = engine/plan_writeback (off by default, ENABLE WRITEBACK, 3 cells, literal text, If-Match, one retry
+  on 412, own clean writes not re-imported, plan_changed_externally + Acknowledge on Status). MS_GRAPH_MODE=mock is
+  test-mode only. Client IT steps + unverified assumptions: docs/CLIENT_IT_SETUP.md.
 
 ## Admin tab (v0.23, Client Configurability 1a)
 - Admin is a "Viewing as" choice but NOT an engine.access.Role (Role also validates the People sheet): no
@@ -150,7 +158,7 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   (keys dash_phase / dash_dist), rendered once in this section and read by Progress by stream. CM + Leadership only.
 - Simulated Inbox, Simulated Teams and Test lab are Cutover Manager only (nav.pages_for AND
   viewer.require_role on each page); the delete / reset actions keep their own engine checks.
-- Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md.
+- Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md, docs/CLIENT_IT_SETUP.md (v0.26).
 - The Admin tab (v0.23) is Admin only (nav.pages_for AND viewer.require_admin_page on the page); the Cutover
   Manager, even unlocked, is refused; the engine writes check require_admin() again.
 
@@ -233,7 +241,10 @@ src/cutover/
     access.py        # roles + visible_task_ids(): THE access gate for dashboard and chat
     admin_access.py  # v0.23: Admin (not a plan Role), ADMIN_PASSWORD token, require_admin() = THE Admin check
     client_settings.py # v0.23: EDITABLE registry, precedence DB > .env > default, PROTECTED, audited writes
-    plan_location.py # v0.24: THE plan file in force, make_plan_fetcher(), probe/set/clear (Admin), last read
+    plan_location.py # v0.24: THE plan file in force, make_plan_fetcher(), probe/set/clear (Admin), last read;
+                     #   v0.26 SharePoint source (set_source, probe_sharepoint, plan_writer, refuse_if_sharepoint)
+    plan_writeback.py # v0.26: SharePoint write-back step, own writes, external changes + acknowledgement
+    ms_connection.py # v0.26: Microsoft connection settings, write-only secret, check_connection, make_graph_client
     runtime_config.py # v0.24: THE resolve_settings (allow-list + plan path), fail_closed(), resolve_offline()
     allowlist.py     # v0.23: effective_allowlist() = THE allow-list; resolve_settings() (alias); upload parse/preview/
                      #   apply/revert/history/template
@@ -262,7 +273,9 @@ src/cutover/
   adapters/          # PlanSource, MailProvider, ChatProvider (chat_base/chat_mock), Directory, LLMClient
     file_store.py    # v0.23 FileStore + LocalFileStore (FILE_STORE_DIR); Azure Blob/Files later
     secret_store.py  # v0.23 SecretStore + DbSecretStore (Fernet, SECRETS_ENCRYPTION_KEY); Key Vault later
-    plan_fetch.py    # v0.24 read-only PlanFetcher + LocalFileSource (SharePoint in 1c)
+    plan_fetch.py    # v0.24 read-only PlanFetcher + LocalFileSource; v0.26 SharePointFetcher
+    graph_client.py  # v0.26 Graph: HostGuard, retries, ClientSecretCredential, HttpGraphClient (requests)
+    graph_mock.py    # v0.26 TEST-ONLY FolderGraphClient (MS_GRAPH_MODE=mock, test mode only)
     plan_excel.py    # Excel PlanSource: writes back only WRITABLE_KEYS; shift_dates() (Start/End
                      #   cells of Task-ID rows) is the one other write, used only by the Test lab
     mail_imap_smtp.py # real mailbox (MAIL_PROVIDER=imap_smtp): SMTP send, read-only IMAP_FOLDER, cursor

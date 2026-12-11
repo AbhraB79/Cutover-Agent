@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from cutover.clock import SimulatedClock
 from cutover.db import TestCycle, current_cycle_id
+from cutover.engine.plan_location import refuse_if_sharepoint
 from cutover.engine import control_requests as cr
 from cutover.engine.access import Role
 from cutover.engine.cutover_start import effective_cutover_start
@@ -187,7 +188,10 @@ else:
     if TEST_MODE_REFUSAL:
         st.caption(f"Uploading a plan and resetting statuses are test-mode only: {TEST_MODE_REFUSAL}")
     ok = _confirm(RELOAD_CONFIRM, "lab_reload_confirm")
-    if st.button("Request reload", key="lab_reload", disabled=not (ok and ready)):
+    sp_refusal = refuse_if_sharepoint(settings)  # v0.26: a controlled SharePoint plan is never reloaded here
+    if sp_refusal:
+        st.caption(sp_refusal)
+    if st.button("Request reload", key="lab_reload", disabled=not (ok and ready) or bool(sp_refusal)):
         _submit(cr.RELOAD_PLAN, {"confirm": RELOAD_CONFIRM, "source": "upload" if upload else "current",
                                  "statuses": RESET if statuses == RESET_LABEL else KEEP},
                 payload=upload[1] if upload else None, name=upload[0] if upload else None)

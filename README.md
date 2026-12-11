@@ -322,6 +322,39 @@ factory `engine/plan_location.make_plan_fetcher()` without changing the importer
 - **Write-back:** the plan file is still written by the agent (Status, % Complete, Comments; the Test lab
   reset, upload and date shift), always to the file in force. `PLAN_PROVIDER` is not used by the code.
 
+## SharePoint plan source (v0.26, Client Configurability 1c)
+
+Built and tested **against mocks only**: no Microsoft tenant has been used yet. Client IT steps and the list of
+assumptions to verify: `docs/CLIENT_IT_SETUP.md`.
+
+- **Microsoft connection (Admin tab):** tenant ID, client ID, client secret (write-only, encrypted in the secret
+  store, shown as set / not set), optional secret expiry date (warning 30 days ahead and after expiry on Admin and
+  Status), **Test connection** (signs in, one harmless read; safe words only). Shared with 1e Graph mail.
+- **Plan source (Admin tab):** Local file or SharePoint. SharePoint takes the file's direct URL (https,
+  `*.sharepoint.com`, `/sites/<site>/<library>/.../<file>.xlsx`, no credentials, no `?` part) and a poll interval
+  (default 60 s, 30–3600). **Test source** downloads once and imports nothing. Changing the source while tasks
+  exist needs `CHANGE PLAN`.
+- **Reading:** the agent checks the file's version every poll; an unchanged cTag is never downloaded. A new version
+  goes through the same importer and size caps as a local file; the audit event records its eTag, cTag,
+  lastModified and modified-by. Any failure (sign-in, 401/403/404, throttling, network, bad file) keeps the last
+  good plan and shows the reason in safe words on Admin and Status.
+- **Write-back (off by default):** Admin + `ENABLE WRITEBACK`. One batched agent step writes only Status,
+  % Complete and Comments cells that differ from the database, as literal text, conditional on the eTag
+  (`PLAN_WRITEBACK_MODE=range` default, `upload` fallback). Conflicts: one re-read and retry, else
+  `plan_writeback_conflict`. The database status is never lost. With write-back off, statuses stay in the database
+  and the audit log.
+- **External changes:** a version that is neither imported nor the agent's own write is imported as usual and
+  audited as `plan_changed_externally`; a warning stays on Admin, Status and (Cutover Manager) Dashboard until the
+  Cutover Manager presses **Acknowledge** on Status (audited). Stronger warning when the cutover is in progress.
+- **Controlled plan:** under SharePoint the Test lab never resets, reloads or shifts the plan, the Plan page does
+  not validate / import locally, and `import_plan` without `--path` refuses.
+- **Dev copy without Microsoft:** `MS_GRAPH_MODE=mock` (PROTECTED; only with mock mail, mock chat and DRY_RUN=true)
+  serves the file named in the URL from `MS_MOCK_DIR` (`/data/mock-sharepoint/`); every screen says MOCK. See
+  docs/RUNBOOK.md "SharePoint (mock) hand test".
+- **Safety:** only `login.microsoftonline.com`, `graph.microsoft.com` and, for the download redirect only, the
+  plan URL's own host are ever contacted (https). The client secret and tokens never appear in logs, events,
+  settings, errors or chat; tests scan for them.
+
 ## Quick start
 
 ```bash
@@ -367,6 +400,8 @@ v0.23: client settings that the Admin may change at run time are stored in the d
 (precedence: a valid database value, then `.env`, then the safe default; see "Admin tab").
 The effective allow-list is the Admin upload once one is applied, else `ALLOWLIST_EMAILS`.
 v0.24: the plan file in force is the Admin's choice in the plan folder, else `PLAN_PATH` (see "Plan source").
+v0.26: `MS_GRAPH_MODE`, `MS_MOCK_DIR` and `PLAN_WRITEBACK_MODE` are protected env settings; the Microsoft connection
+and the SharePoint source are Admin settings (see "SharePoint plan source").
 
 ## Dashboard: Cutover readiness by category and stream (Phase 19)
 
@@ -444,7 +479,7 @@ timers, DRY_RUN, mock providers) and passes the same way under
 `docker run` and `docker compose run`. A test that needs a setting sets
 it with `monkeypatch.setenv`. Guarded by `tests/test_env_isolation.py`.
 
-The suite has about 1,580 tests (v0.24: 1583 passed + 1 expected failure). Notable ones:
+The suite has about 1,690 tests (v0.26: 1690 passed + 1 expected failure). Notable ones:
 
 - **End-to-end:** `tests/test_e2e_scenario.py` runs a whole cutover on a generated plan through the real agent loop with time travel.
 - **Coverage:** about 93% of `src/cutover`, measured with branch coverage. The Streamlit view scripts are tested with AppTest and are not counted in that figure.
