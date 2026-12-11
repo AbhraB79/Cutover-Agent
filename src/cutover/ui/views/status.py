@@ -25,7 +25,7 @@ from cutover.engine.ms_connection import ms_status
 from cutover.engine.plan_location import source_status, status_line
 from cutover.engine.plan_writeback import acknowledge_external_change, external_change, writeback_status
 from cutover.ui.common import get_engine, local, md_escape, runtime_settings
-from cutover.ui.guard import actor, can_write, locked_note
+from cutover.ui.guard import actor, can_write, cutover_manager_actor, locked_note
 from cutover.ui.layout import section, tile_row
 from cutover.ui.viewer import require_role, viewer_sidebar
 
@@ -81,7 +81,7 @@ if ext is not None and not ext.acknowledged:
         + ". It was imported with the normal rules; check the Audit log (plan_changed_externally).")
     if WRITE:
         if st.button("Acknowledge", key="status_ack_external", help="Recorded in the audit log."):
-            acknowledge_external_change(engine, actor=actor(principal), clock=clock)
+            acknowledge_external_change(engine, cutover_manager_actor(), settings, clock=clock)
             st.rerun()
     else:
         locked_note("Acknowledge")

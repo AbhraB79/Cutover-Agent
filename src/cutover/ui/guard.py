@@ -17,7 +17,6 @@ comparison is constant-time (hmac.compare_digest).
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import time
 
@@ -26,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from cutover.config import get_settings
 from cutover.db import record_event, utcnow_naive
+from cutover.engine import cm_access
 from cutover.engine.access import Principal, Role
 from cutover.engine.admin_access import ADMIN_VIEWER, AdminActor, admin_configured, check_password, verify_token
 from cutover.ui.common import get_engine
@@ -34,7 +34,8 @@ SESSION_KEY = "ui_admin"
 
 
 def unlock_token(password: str) -> str:
-    return hmac.new(password.encode(), b"cutover-ui-admin", hashlib.sha256).hexdigest()
+    """v0.27: the same HMAC as engine.cm_access.cm_token (the engine re-checks it on every CM write)."""
+    return cm_access.cm_token(password)
 
 
 def actor(principal: Principal | None) -> str:
@@ -82,6 +83,14 @@ def lock_button() -> None:
 def can_write(principal: Principal | None) -> bool:
     """True if this session may run write actions (token checked again: defence in depth)."""
     return principal is not None and principal.role == Role.CUTOVER_MANAGER and is_unlocked()
+
+
+def cutover_manager_actor() -> cm_access.CutoverManagerActor | None:
+    """v0.27: the verified Cutover Manager of this session (viewer Cutover Manager AND UI_ADMIN_PASSWORD
+    entered), for the engine writers that call require_cutover_manager(). Never for the Admin viewer."""
+    if st.session_state.get("viewer_role") != Role.CUTOVER_MANAGER.value:
+        return None
+    return cm_access.verify_token(st.session_state.get(SESSION_KEY), get_settings())
 
 
 def locked_note(what: str) -> None:
