@@ -26,6 +26,9 @@ PAGES = (
     PageSpec("views/dashboard.py", "Dashboard", ":material/dashboard:", default=True),
     PageSpec("views/chat.py", "Chat", ":material/chat:"),
     PageSpec("views/status.py", "Status", ":material/monitor_heart:", roles=frozenset({Role.CUTOVER_MANAGER})),
+    # v0.27 separation of duties: the plan source + write-back (moved from Admin); the page calls require_role
+    PageSpec("views/production_cutover.py", "Production Cutover", ":material/rocket_launch:",
+             roles=frozenset({Role.CUTOVER_MANAGER})),
     PageSpec("views/plan.py", "Plan & Validation", ":material/fact_check:"),
     PageSpec("views/readiness.py", "Readiness", ":material/play_circle:"),
     # simulation testing is done by the cutover management team only (each page also calls require_role)

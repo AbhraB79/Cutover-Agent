@@ -68,11 +68,15 @@ BEFORE_V023 = {  # page lists per plan role before v0.23 (unchanged)
     "Cutover Manager": ["Dashboard", "Chat", "Status", "Plan & Validation", "Readiness", "Simulated Inbox",
                         "Simulated Teams", "Audit log", "Test lab"],
 }
+# v0.27 (deliberate change): the Cutover Manager also gets "Production Cutover", right after Status. No other role.
+AFTER_V027 = {**BEFORE_V023, "Cutover Manager": ["Dashboard", "Chat", "Status", "Production Cutover",
+                                                 "Plan & Validation", "Readiness", "Simulated Inbox",
+                                                 "Simulated Teams", "Audit log", "Test lab"]}
 
 
 def test_nav_admin_gets_only_the_admin_page_and_plan_roles_are_unchanged():
     assert [p.title for p in pages_for(ADMIN_VIEWER)] == ["Admin"]
-    for role, titles in BEFORE_V023.items():
+    for role, titles in AFTER_V027.items():
         assert [p.title for p in pages_for(role)] == titles
     assert [p.title for p in pages_for("admin")] == BEFORE_V023["Assignee"]  # unknown -> least privilege
     assert [p.path for p in PAGES if p.admin_only] == ["views/admin.py"]
@@ -149,7 +153,7 @@ def test_chat_has_no_admin_tool_and_imports_no_admin_module():
               "cutover.engine.branding", "cutover.adapters.secret_store", "cutover.adapters.file_store",
               "cutover.engine.plan_location", "cutover.adapters.plan_fetch", "cutover.engine.runtime_config",
               "cutover.engine.ms_connection", "cutover.adapters.graph_client", "cutover.adapters.graph_mock",
-              "cutover.engine.plan_writeback"}
+              "cutover.engine.plan_writeback", "cutover.engine.cm_access"}  # v0.27
     for path in chat_files:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom):

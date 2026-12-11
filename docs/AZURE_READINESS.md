@@ -10,7 +10,7 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
   - Remove `UI_ADMIN_PASSWORD` once SSO is in place. Until then (Phase 10b) it gates choosing the Cutover Manager viewer; Leadership is still unprotected.
 - ☑ Role-based access is enforced in code (`engine/access.py`, `ui/guard.py`). Tools take the user from the session, never from LLM arguments.
 - ☐ Put the UI behind a private endpoint or VNet integration. Never expose it publicly without SSO.
-- ☐ Map an Entra group to the **Admin** viewer (v0.23 Admin tab) and remove `ADMIN_PASSWORD`. Keep Admin separate from the plan roles: it sees no task data and no chat (`engine/admin_access.py`).
+- ☐ Map an Entra group to the **Admin** viewer (v0.23 Admin tab) and remove `ADMIN_PASSWORD`. Keep it a DIFFERENT group from the Cutover Manager's (v0.27 separation of duties: `engine/cm_access.py` vs `engine/admin_access.py`). Keep Admin separate from the plan roles: it sees no task data and no chat (`engine/admin_access.py`).
 
 ## Secrets
 - ☐ Move `ANTHROPIC_API_KEY`, the mail credentials and the database password to **Azure Key Vault**. Load them through managed identity into environment variables; the code reads only the environment.
@@ -72,8 +72,9 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
   - The agent stays the only writer.
   - It re-checks every rule.
   - It never re-runs a request that was interrupted.
-  - Exception (v0.23): Admin **configuration** (branding, allow-list; v0.24 the plan file; v0.26 the Microsoft connection and SharePoint source) is written by the UI directly, in one
-    audited transaction checked by `require_admin()`. It is configuration, not runtime state: the agent reads it
+  - Exception (v0.23): Admin **configuration** (branding, allow-list; v0.26 the Microsoft connection) is written by the UI directly, in one
+    audited transaction checked by `require_admin()`. Likewise (v0.27) the Cutover Manager's plan source (plan file,
+    SharePoint source, write-back switch, external-change acknowledgement), checked by `require_cutover_manager()`. It is configuration, not runtime state: the agent reads it
     at the start of every run, and the guard reads the allow-list live at send time.
 
 ## Observability

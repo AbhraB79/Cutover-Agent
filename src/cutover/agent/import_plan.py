@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = get_settings() if args.path else resolve_offline(get_settings())  # v0.24: the file in force
     if not args.path and is_sharepoint(settings):  # v0.26: the agent imports a SharePoint plan
-        print(f"REFUSED: {SHAREPOINT_REFUSAL} The agent imports it; use Admin -> Plan source -> Test source.")
+        print(f"REFUSED: {SHAREPOINT_REFUSAL} The agent imports it; use Production Cutover -> Plan source -> Test source.")
         return 2
     if args.strict:
         settings = settings.model_copy(update={"import_strict": True})

@@ -111,10 +111,10 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
   - Plan fields (names, dates, durations, assignees, predecessors) are refreshed.
 - **A broken file** is reported once (`plan_reload_failed`) and the previous plan stays in force. Fix the file and save again.
 - **Manual import:** Plan & Validation page (Validate, then Import), or `docker compose exec agent python -m cutover.agent.import_plan`.
-- **Which file (v0.24):** the Admin tab, "Plan source", shows the file in force (Admin choice in the plan folder, else `PLAN_PATH`) and the agent's last read. Status shows the same in one line.
-- **Switch to another plan file (Admin):**
+- **Which file (v0.24):** the Production Cutover page (Cutover Manager, v0.27), "Plan source", shows the file in force (the choice in the plan folder, else `PLAN_PATH`) and the agent's last read. Status shows the same in one line; the Admin tab shows it read-only.
+- **Switch to another plan file (Cutover Manager; v0.27, the Admin before):**
   1. Copy the new `.xlsx` into the plan folder (the folder of `PLAN_PATH`, `data/plan` on the host).
-  2. Admin tab → Plan source: pick it, press **Test source**. Check "Tasks found", "Would be added" and "Would be marked removed". Nothing changes yet.
+  2. Production Cutover → Plan source: pick it, press **Test source**. Check "Tasks found", "Would be added" and "Would be marked removed". Nothing changes yet.
   3. If tasks exist, type `CHANGE PLAN`, then **Save plan file**. The agent imports it on its next run; tasks that are not in the new file are marked removed (kept for audit).
   4. To go back: **Use .env PLAN_PATH again** (same typed word while tasks exist).
   
@@ -210,17 +210,19 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
 ### SharePoint plan source (v0.26)
 
 - **Where to look:** Status shows `Plan source: SharePoint · <file> · last read … · eTag … · ok · N tasks`; the
-  Admin tab shows the details, the write-back state and any error in safe words.
-- **"changed OUTSIDE the agent"** (Status, Admin; Dashboard for the Cutover Manager): someone saved the SharePoint
-  plan. It was imported with the normal rules (`plan_changed_externally` in the Audit log, old and new eTag, who
-  last modified it). Check the change, then press **Acknowledge** on Status (audited). Red = during the cutover.
+  Production Cutover page (v0.27) shows the details, the write-back state and any error in safe words; the Admin
+  tab shows the same status line read-only (no controls).
+- **"changed OUTSIDE the agent"** (Production Cutover, Status; Dashboard for the Cutover Manager; a yes/no flag on
+  Admin): someone saved the SharePoint plan. It was imported with the normal rules (`plan_changed_externally` in the
+  Audit log, old and new eTag, who last modified it). Check the change, then press **Acknowledge** on the Production
+  Cutover page (v0.27; Status before; audited). Red = during the cutover.
 - **Sign-in failed / 403 / 404:** check the Microsoft connection (Admin → Test connection), the secret's expiry, the
   site grant and the URL. The last good plan stays in force meanwhile.
 - **Write-back problem** (Status caption): "locked" = someone has the file open for editing; "conflict" = the file
   changed while writing (`plan_writeback_conflict`). The database keeps every status and the agent tries again on
-  its next run. To stop writing: Admin → Turn write-back off.
+  its next run. To stop writing: Production Cutover → Turn write-back off.
 - **Test lab, Plan page Import, `import_plan`:** refused under SharePoint by design. Switch the source to Local file
-  (Admin, `CHANGE PLAN`) for rehearsals.
+  (Production Cutover, `CHANGE PLAN`) for rehearsals.
 
 ### SharePoint (mock) hand test (dev copy only)
 
@@ -228,7 +230,7 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
    `DRY_RUN=true`; otherwise the mock refuses to run), then copy a plan to
    `data-dev/mock-sharepoint/cutover_plan.xlsx` and restart (`docker compose up -d --build`).
 2. Admin → Microsoft connection: any GUIDs, any secret → Test connection says "MOCK sign-in ok".
-3. Admin → Plan source → SharePoint (MOCK), URL
+3. As the Cutover Manager: Production Cutover → Plan source → SharePoint (MOCK), URL
    `https://contoso.sharepoint.com/sites/Cutover/Shared Documents/cutover_plan.xlsx` → Test source → Save.
 4. Edit `data-dev/mock-sharepoint/cutover_plan.xlsx` by hand = an external change; `cutover_plan.xlsx.locked` next to
    it = file locked. The mock's own writes show "Cutover agent (MOCK app)" as last modifier.
