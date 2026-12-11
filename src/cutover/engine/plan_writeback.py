@@ -157,11 +157,36 @@ def literal(value):  # noqa: ANN001, ANN201
 # --- the write mechanism (switchable: PLAN_WRITEBACK_MODE) ---------------------------------------------------
 
 
+class ScheduleGuardError(ValueError):
+    """v0.28: a write would touch the workbook beyond what the operation may change; nothing was sent."""
+
+
+def only_status_cells(changes: list[Change]) -> None:
+    """The status write-back writes Status, % Complete and Comments ONLY (never a date): checked before any call."""
+    bad = sorted({c.key for c in changes if c.key not in KEYS})
+    if bad:
+        raise ScheduleGuardError(f"the status write-back may not write {', '.join(bad)}")
+
+
 class PlanCellWriter:
     mode = "?"
 
     def write(self, fetcher: SharePointFetcher, data: bytes, changes: list[Change], if_match: str) -> ItemMeta:
         raise NotImplementedError
+
+    def write_schedule(self, fetcher: SharePointFetcher, original: bytes, shifted: bytes, if_match: str) -> ItemMeta:
+        """v0.28 schedule shift: ONE conditional upload (all or nothing), whatever PLAN_WRITEBACK_MODE says (the range
+        API writes cell by cell and could stop half-way). May change ONLY the four date/time columns of Task-ID rows
+        and no workbook feature (plan_excel.schedule_guard), checked before anything is sent."""
+        from cutover.adapters.plan_excel import schedule_guard, upload_unsafe_parts
+
+        parts = upload_unsafe_parts(original)
+        if parts:
+            raise ScheduleGuardError("the plan contains " + ", ".join(parts) + ", which an upload would drop")
+        problems = schedule_guard(original, shifted)
+        if problems:
+            raise ScheduleGuardError("; ".join(problems))
+        return fetcher.write(lambda client, ref: client.upload(ref, shifted, if_match))
 
 
 class RangeWriter(PlanCellWriter):
@@ -171,6 +196,7 @@ class RangeWriter(PlanCellWriter):
     mode = "range"
 
     def write(self, fetcher, data, changes, if_match):  # noqa: ANN001, ANN201
+        only_status_cells(changes)  # v0.28: never a date, whatever the caller passes
         cells = [CellWrite(c.sheet, c.address, literal(c.value)) for c in changes]
         return fetcher.write(lambda client, ref: client.update_cells(ref, cells, if_match))
 
@@ -183,6 +209,7 @@ class UploadWriter(PlanCellWriter):
     mode = "upload"
 
     def write(self, fetcher, data, changes, if_match):  # noqa: ANN001, ANN201
+        only_status_cells(changes)  # v0.28: never a date, whatever the caller passes
         wb = openpyxl.load_workbook(io.BytesIO(data))  # not data_only: formulas elsewhere stay formulas
         try:
             for c in changes:

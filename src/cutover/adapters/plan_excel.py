@@ -380,6 +380,86 @@ def upload_unsafe_parts(data: bytes) -> list[str]:
     return sorted({label for prefix, label in UPLOAD_UNSAFE_PARTS.items() if any(n.startswith(prefix) for n in names)})
 
 
+# v0.28: workbook features counted in the RAW XML of the file (namespace prefixes tolerated), so a feature that
+# openpyxl silently drops on load (for example an x14 data validation) still shows up as a difference.
+_FEATURE_PATTERNS = {
+    "data validations": r"<(?:\w+:)?dataValidation\b",
+    "conditional formats": r"<(?:\w+:)?conditionalFormatting\b",
+    "merged ranges": r"<(?:\w+:)?mergeCell\b",
+    "defined names": r"<(?:\w+:)?definedName\b",
+    "sheet protection": r"<(?:\w+:)?sheetProtection\b",
+    "hidden sheets": r"\bstate=\"(?:hidden|veryHidden)\"",
+}
+
+
+def workbook_features(data: bytes) -> dict[str, int]:
+    """Counts of the workbook features an openpyxl re-save can alter (sheet XML + workbook.xml)."""
+    import io
+    import re
+
+    counts = dict.fromkeys(_FEATURE_PATTERNS, 0)
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        for name in zf.namelist():
+            if not (name == "xl/workbook.xml" or (name.startswith("xl/worksheets/") and name.endswith(".xml"))):
+                continue
+            text = zf.read(name).decode("utf-8", errors="replace")
+            for label, pattern in _FEATURE_PATTERNS.items():
+                counts[label] += len(re.findall(pattern, text))
+    return counts
+
+
+def sheet_values(data: bytes) -> dict[str, dict[tuple[int, int], Any]]:
+    """Every non-empty stored cell value per sheet (not data_only: formulas stay formulas). For verification."""
+    import io
+
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    try:
+        return {ws.title: {(c.row, c.column): c.value for row in ws.iter_rows() for c in row
+                           if c.value is not None} for ws in wb.worksheets}
+    finally:
+        wb.close()
+
+
+def schedule_cells(data: bytes) -> set[tuple[str, int, int]]:
+    """(sheet, row, column) of the four date/time cells of every Task-ID row: the ONLY cells a schedule shift may
+    change (v0.28)."""
+    import io
+
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    try:
+        located = _locate_task_sheet(wb)
+        if located is None:
+            return set()
+        ws, header_row, cols = located
+        keys = [cols[k] for pair in _DATE_PAIRS for k in pair if k in cols]
+        out = set()
+        for r in range(header_row + 1, ws.max_row + 1):
+            if _str(ws.cell(row=r, column=cols["task_id"]).value) is not None:
+                out.update((ws.title, r, c) for c in keys)
+        return out
+    finally:
+        wb.close()
+
+
+def schedule_guard(original: bytes, shifted: bytes) -> list[str]:
+    """Why `shifted` is NOT a pure schedule shift of `original` ([] when it is): any changed cell outside the four
+    date/time columns of Task-ID rows, any added / removed sheet, any changed workbook feature count."""
+    problems = []
+    before, after = sheet_values(original), sheet_values(shifted)
+    if set(before) != set(after):
+        problems.append("the sheets differ")
+    allowed = schedule_cells(original)
+    for sheet in set(before) & set(after):
+        a, b = before[sheet], after[sheet]
+        changed = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
+        outside = {(sheet, r, c) for r, c in changed} - allowed
+        if outside:
+            problems.append(f"{len(outside)} cell(s) outside the four date/time columns would change")
+    fa, fb = workbook_features(original), workbook_features(shifted)
+    problems += [f"{label} would change ({fa[label]} -> {fb[label]})" for label in fa if fa[label] != fb[label]]
+    return problems
+
+
 def check_workbook_bytes(data: bytes) -> None:
     """check_workbook_limits for bytes held in memory (v0.28)."""
     import io

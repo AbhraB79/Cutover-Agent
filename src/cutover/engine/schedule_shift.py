@@ -23,10 +23,12 @@ imports this module (tests/test_ui_admin.py).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
@@ -188,6 +190,11 @@ def _read_plan(s: Session, settings: Settings, fetcher=None):  # noqa: ANN001, A
     return fetcher, fetched, data
 
 
+def _digest(data: bytes) -> str:
+    """sha256 of the bytes actually read (a local FetchedPlan.sha256() re-reads the file, which may have changed)."""
+    return hashlib.sha256(data).hexdigest()
+
+
 def _reference(s: Session, settings: Settings, current: ShiftOutcome) -> tuple[datetime | None, str]:
     """The start the delta is measured from: the effective cutover start, else the plan's first planned start."""
     eff, source = effective_cutover_start(s, settings)
@@ -228,32 +235,37 @@ def preview_schedule_shift(s: Session, cm: CutoverManagerActor, settings: Settin
     first, last, dst = _summary(outcome)
     target = ref + delta if ref is not None else None
     lock = schedule_lock(s, settings, clock, new_start=target)
-    refusals = list(_refusals(s, settings, fetcher.source_type, len(outcome.moves), data))
+    shifted_bytes, _ = shift_workbook_bytes(data, delta, settings.tz)
+    refusals = list(_refusals(s, settings, fetcher.source_type, len(outcome.moves), data, shifted_bytes))
     if ref is None:
         refusals.append("there is no cutover start to move (set CUTOVER_START or use a dated plan)")
     return SchedulePreview(
         possible=not lock.locked and not refusals, reasons=lock.reasons + tuple(refusals),
-        source_type=fetcher.source_type, label=fetched.label, sha256=fetched.sha256(), etag=fetched.stat.etag,
+        source_type=fetcher.source_type, label=fetched.label, sha256=_digest(data), etag=fetched.stat.etag,
         delta_minutes=int(delta.total_seconds() // 60), ref_start=ref, ref_source=ref_source, new_start=target,
         first_start=first, last_end=last, tasks_shifted=outcome.result.rows_shifted, date_cells=len(outcome.moves),
         undated=tuple(outcome.undated), unreadable=tuple(outcome.result.skipped), dst_tasks=tuple(dst),
         writeback_on=writeback_enabled(s, settings), refusals=tuple(refusals))
 
 
-def _refusals(s: Session, settings: Settings, source_type: str, date_cells: int, data: bytes) -> list[str]:
-    """Refusals that are not locks: the write path is not available for this plan (v0.28 decisions 2 and 3)."""
+def _refusals(s: Session, settings: Settings, source_type: str, date_cells: int, data: bytes,
+              shifted: bytes | None = None) -> list[str]:
+    """Refusals that are not locks: the write path is not available for this plan (v0.28 decisions 2 and 3).
+    The workbook guards apply to the local file too: both write paths re-save the workbook through openpyxl."""
+    from cutover.adapters.plan_excel import schedule_guard, upload_unsafe_parts
     from cutover.engine.plan_writeback import writeback_enabled
 
     out: list[str] = []
-    if source_type == SOURCE_SHAREPOINT and date_cells:
-        if not writeback_enabled(s, settings):
-            out.append("the SharePoint plan has dates and write-back is off: turn write-back on first")
-        from cutover.adapters.plan_excel import upload_unsafe_parts
-
-        parts = upload_unsafe_parts(data)
-        if parts:
-            out.append("the SharePoint plan contains " + ", ".join(parts) + ", which the upload would drop: "
-                       "the schedule cannot be shifted by the agent")
+    if not date_cells:
+        return out  # nothing is written: only the cutover start moves
+    if source_type == SOURCE_SHAREPOINT and not writeback_enabled(s, settings):
+        out.append("the SharePoint plan has dates and write-back is off: turn write-back on first")
+    parts = upload_unsafe_parts(data)
+    if parts:
+        out.append("the plan contains " + ", ".join(parts) + ", which re-saving the workbook would drop: "
+                   "the agent cannot shift its schedule")
+    if shifted is not None:
+        out += [f"the shifted workbook would differ: {p}" for p in schedule_guard(data, shifted)]
     return out
 
 
@@ -360,7 +372,7 @@ def _handle_shift(engine: Engine, settings: Settings, clock: Clock, req: Control
             fetcher, fetched, data = _read_plan(s, settings)
         except (PlanSourceError, PlanLocationError, FileNotFoundError) as exc:
             raise cr.Refused(f"nothing changed: the plan cannot be read ({exc})") from None
-        if fetched.sha256() != params["sha256"]:
+        if _digest(data) != params["sha256"]:
             raise cr.Refused("the plan changed since the preview; preview again")
         shifted, outcome = shift_workbook_bytes(data, delta, settings.tz)
         _, _, dst = _summary(outcome)
@@ -371,7 +383,7 @@ def _handle_shift(engine: Engine, settings: Settings, clock: Clock, req: Control
         lock = schedule_lock(s, settings, clock, new_start=new_start, ignore_request_id=req.id)
         if lock.locked:
             raise cr.Refused("locked: " + "; ".join(lock.reasons))
-        refusals = _refusals(s, settings, fetcher.source_type, len(outcome.moves), data)
+        refusals = _refusals(s, settings, fetcher.source_type, len(outcome.moves), data, shifted)
         if refusals:
             raise cr.Refused("; ".join(refusals))
         if len(outcome.moves) != params.get("date_cells"):
@@ -384,9 +396,179 @@ def _handle_shift(engine: Engine, settings: Settings, clock: Clock, req: Control
     return _finish(engine, settings, clock, ctx, written)
 
 
+class ShiftFailed(Exception):
+    """The shift did not happen; the message says what is (un)changed. Recorded as the request's failure."""
+
+
 def _write_plan(engine: Engine, settings: Settings, clock: Clock, ctx: dict) -> dict:
-    """Write the shifted dates to the plan in force (local file or SharePoint), verify, import. Commit (b)."""
-    raise cr.Refused("writing planned dates is not available in this agent version")
+    """Write the shifted dates to the plan in force, read them back, and only then import (the plan is the truth)."""
+    if ctx["fetcher"].source_type == SOURCE_SHAREPOINT:
+        return _write_sharepoint(engine, settings, clock, ctx)
+    return _write_local(engine, settings, clock, ctx)
+
+
+def _backup(settings: Settings, label: str, data: bytes) -> str:
+    from cutover.engine.test_lab import default_backup_dir
+
+    dest = default_backup_dir(settings)
+    name = f"schedule-{utcnow_naive().strftime('%Y%m%dT%H%M%SZ')}-{Path(label).name}"
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / name).write_bytes(data)
+    except OSError as exc:
+        raise ShiftFailed(f"nothing changed: the plan could not be backed up ({safe_error(exc)})") from None
+    return name
+
+
+def _verified(original: bytes, expected: bytes, actual: bytes) -> list[str]:
+    """[] when the plan read back holds exactly the shifted cells and nothing else changed."""
+    from cutover.adapters.plan_excel import schedule_guard, sheet_values
+
+    problems = schedule_guard(original, actual)
+    if sheet_values(actual) != sheet_values(expected):
+        problems.append("the dates read back differ from the dates written")
+    return problems
+
+
+def _agent(ctx: dict) -> str:
+    return f"agent (requested by {ctx['req'].requested_by})"
+
+
+def _write_local(engine: Engine, settings: Settings, clock: Clock, ctx: dict) -> dict:
+    """Local file: the existing shift_dates (atomic save), verify, import; restore the backup on any problem."""
+    from cutover.adapters.plan_excel import ExcelPlanSource, make_plan_source, schedule_guard
+    from cutover.engine.plan_store import run_import
+    from cutover.engine.plan_watch import file_digest, remember_own_write
+    from cutover.engine.test_lab import _atomic_write
+
+    plan = Path(ctx["fetched"].path)  # the file in force (plan.location or PLAN_PATH), as previewed
+    original = ctx["data"]
+    problems = schedule_guard(original, ctx["shifted"])
+    if problems:
+        raise ShiftFailed("nothing changed: " + "; ".join(problems))
+    backup = _backup(settings, plan.name, original)
+    try:
+        ExcelPlanSource(plan).shift_dates(ctx["delta"], settings.tz)
+    except Exception as exc:  # noqa: BLE001 - the save is atomic: the plan is unchanged
+        raise ShiftFailed(f"nothing changed: the dates could not be written ({safe_error(exc)})") from None
+
+    def restore(why: str) -> None:
+        try:
+            _atomic_write(plan, original)
+            remember_own_write(engine, plan)
+        except OSError as exc:
+            with Session(engine) as s, s.begin():
+                raise_alarm(s, clock, why=f"{why}; restoring the backup failed", actor=_agent(ctx),
+                            details={"label": plan.name, "backup": backup, "error": safe_error(exc)})
+            raise ShiftFailed(f"{why}; the backup {backup} could not be restored: ALARM") from None
+        raise ShiftFailed(f"{why}; the previous plan was restored, nothing changed")
+
+    problems = _verified(original, ctx["shifted"], plan.read_bytes())
+    if problems:
+        restore("the plan read back did not match (" + "; ".join(problems) + ")")
+    report = run_import(engine, make_plan_source(settings, plan), settings, clock, actor=_agent(ctx))
+    if not report.ok:
+        restore(f"the import failed after the shift ({report.fatal})")
+    remember_own_write(engine, plan)  # our own write: the plan watcher must not re-import it
+    return {"mode": "local file", "sha256_after": file_digest(plan), "backup": backup}
+
+
+def _write_sharepoint(engine: Engine, settings: Settings, clock: Clock, ctx: dict) -> dict:
+    """SharePoint: one conditional upload (eTag of the previewed file), one re-read + retry on 412 when the file is
+    still the previewed one, read-back verification, then the intentional import. Never a merge."""
+    from cutover.adapters.graph_client import GraphError
+    from cutover.engine.plan_writeback import PlanCellWriter, ScheduleGuardError
+
+    fetcher, original, shifted = ctx["fetcher"], ctx["data"], ctx["shifted"]
+    preview_sha = ctx["params"]["sha256"]
+    etag = ctx["fetched"].stat.etag or ""
+    backup = _backup(settings, fetcher.label, original)
+    writer = PlanCellWriter()
+    meta = None
+    for attempt in (1, 2):
+        try:
+            meta = writer.write_schedule(fetcher, original, shifted, etag)
+            break
+        except ScheduleGuardError as exc:
+            raise ShiftFailed(f"nothing changed: {exc}") from None
+        except GraphError as exc:
+            if exc.kind == "conflict" and attempt == 1:
+                try:
+                    again = fetcher.fetch()
+                except PlanSourceError as err:
+                    raise ShiftFailed(f"nothing changed: the plan changed while writing ({err})") from None
+                if again.sha256() != preview_sha:
+                    raise ShiftFailed("nothing changed: the plan was changed by someone else while writing; "
+                                      "preview again") from None
+                etag = again.stat.etag or ""
+                continue
+            if exc.kind == "conflict":
+                raise ShiftFailed("nothing changed: the plan changed again while writing (conflict)") from None
+            if exc.kind in ("timeout", "network"):
+                return _unknown_result(engine, settings, clock, ctx, backup, str(exc))
+            raise ShiftFailed(f"nothing changed: {exc}") from None
+    return _after_upload(engine, settings, clock, ctx, backup, meta)
+
+
+def _unknown_result(engine: Engine, settings: Settings, clock: Clock, ctx: dict, backup: str, why: str) -> dict:
+    """The upload's answer was lost: read the file. Unchanged -> a clean failure; anything else -> verify or alarm."""
+    try:
+        now = ctx["fetcher"].fetch()
+    except PlanSourceError as exc:
+        _alarm(engine, clock, ctx, backup, f"the upload's result is unknown ({why}) and the plan cannot be read "
+                                           f"({exc})")
+    if now.sha256() == ctx["params"]["sha256"]:
+        raise ShiftFailed(f"nothing changed: {why}")
+    return _after_upload(engine, settings, clock, ctx, backup, None, fetched=now)
+
+
+def _alarm(engine: Engine, clock: Clock, ctx: dict, backup: str, why: str, **extra: object) -> None:
+    with Session(engine) as s, s.begin():
+        raise_alarm(s, clock, why=why, actor=_agent(ctx),
+                    details={"label": ctx["fetcher"].label, "backup": backup, "request_id": ctx["req"].id,
+                             "etag_before": ctx["fetched"].stat.etag, **extra})
+    raise ShiftFailed(f"{why}: ALARM raised, further schedule shifts are refused until it is resolved")
+
+
+def _after_upload(engine: Engine, settings: Settings, clock: Clock, ctx: dict, backup: str, meta,  # noqa: ANN001
+                  *, fetched=None) -> dict:  # noqa: ANN001
+    """Read back, verify, then: own write + intentional import + watcher state (never an external change)."""
+    import json as _json_mod
+
+    from cutover.adapters.plan_excel import make_plan_source
+    from cutover.engine.plan_location import record_read
+    from cutover.engine.plan_store import run_import
+    from cutover.engine.plan_watch import STATE_KEY as SEEN_KEY
+    from cutover.engine.plan_writeback import OWN_KEY
+
+    fetcher = ctx["fetcher"]
+    try:
+        back = fetched or fetcher.fetch()
+    except PlanSourceError as exc:
+        _alarm(engine, clock, ctx, backup, f"the plan could not be read back after the upload ({exc})")
+    actual = back.content or b""
+    problems = _verified(ctx["data"], ctx["shifted"], actual)
+    if back.stat.etag == ctx["fetched"].stat.etag:
+        problems.append("the eTag did not change")
+    if problems:
+        _alarm(engine, clock, ctx, backup, "the plan read back did not match (" + "; ".join(problems) + ")",
+               etag_after=back.stat.etag)
+    with back.local_path() as local:
+        report = run_import(engine, make_plan_source(settings, local), settings, clock, actor=_agent(ctx))
+    if not report.ok:
+        _alarm(engine, clock, ctx, backup, f"the plan was shifted but the import failed ({report.fatal})",
+               etag_after=back.stat.etag)
+    version = back.stat.version
+    app_id = fetcher.client.app_id
+    with Session(engine) as s, s.begin():  # the same keys as a status write-back + a plan watcher import
+        set_state(s, OWN_KEY, _json_mod.dumps({"version": version, "etag": back.stat.etag, "app_id": app_id,
+                                               "clean": True, "at": utcnow_naive().isoformat()}))
+        set_state(s, SEEN_KEY, _json_mod.dumps({"sha256": back.sha256(), "result": "imported", "version": version,
+                                                "etag": back.stat.etag, "source": fetcher.file_url}))
+        record_read(s, source_type=fetcher.source_type, stat=back.stat, label=back.label, ok=True,
+                    tasks=report.counts.get("tasks"))
+    return {"mode": "sharepoint upload", "sha256_after": back.sha256(), "etag_after": back.stat.etag,
+            "backup": backup}
 
 
 def _finish(engine: Engine, settings: Settings, clock: Clock, ctx: dict, written: dict) -> dict:
@@ -402,7 +584,7 @@ def _finish(engine: Engine, settings: Settings, clock: Clock, ctx: dict, written
                    "tasks_shifted": outcome.result.rows_shifted, "date_cells": len(outcome.moves),
                    "skipped": outcome.result.skipped, "undated": len(outcome.undated),
                    "dst_tasks": params.get("dst_tasks", 0), "source_type": ctx["fetcher"].source_type,
-                   "sha256_before": fetched.sha256(), "sha256_after": written.get("sha256_after", fetched.sha256()),
+                   "sha256_before": _digest(ctx["data"]), "sha256_after": written.get("sha256_after", _digest(ctx["data"])),
                    "etag_before": fetched.stat.etag, "etag_after": written.get("etag_after"),
                    "write_mode": written.get("mode", "none (no date cells)"), "request_id": req.id,
                    "executed_by": "agent"}
