@@ -70,6 +70,15 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   on 412, own clean writes not re-imported, plan_changed_externally + Acknowledge on Status). MS_GRAPH_MODE=mock is
   test-mode only. Client IT steps + unverified assumptions: docs/CLIENT_IT_SETUP.md.
 
+- Schedule shift (v0.28, B1): engine/schedule_shift.py. schedule_lock() is THE "is the schedule locked and why"
+  rule (B2 hook: production_cutover_started()); preview_schedule_shift / request_schedule_shift / resolve_alarm are
+  CM_WRITERS; the agent runs it as control request shift_schedule and re-checks everything. Same delta for the
+  cutover start and every Start/End cell (absolute arithmetic, adapters/plan_excel._shift_workbook shared with the
+  Test lab). Only the four date/time columns of Task-ID rows (plan_excel.schedule_guard); SharePoint = ONE
+  conditional upload via PlanCellWriter.write_schedule (write-back on; refused for charts/drawings/images/pivots);
+  the status write-back refuses any key outside KEYS. Read-back verify, else blocking alarm (schedule_shift_alarm).
+  Golden: tests/fixtures/schedule_shift_golden.json (taken on v0.27 code; never regenerate it to make a test pass).
+
 ## Admin tab (v0.23, Client Configurability 1a)
 - Admin is a "Viewing as" choice but NOT an engine.access.Role (Role also validates the People sheet): no
   Principal, so no task data and no chat. Own password ADMIN_PASSWORD (empty = locked), own session key and
@@ -211,7 +220,8 @@ src/cutover/
   ui/views/admin.py  # v0.23 Admin tab (Admin only): branding, client settings, secrets status, allow-list upload;
                      #   v0.26 Microsoft connection; v0.27 plan source READ-ONLY line (no controls)
   ui/views/production_cutover.py # v0.27 Production Cutover (Cutover Manager only): plan source, Test source,
-                     #   CHANGE PLAN, write-back switch, external-change warning + Acknowledge
+                     #   CHANGE PLAN, write-back switch, external-change warning + Acknowledge;
+                     #   v0.28 "Cutover start and schedule" (preview, queue, lock reasons, alarm)
   ui/branding.py     # v0.23: client logo + name on every page (nothing set = nothing drawn)
   ui/charts.py       # Plotly builders; light colours from ui/theme.py
   ui/theme.py        # palette "Harbour": ONE source for charts + .streamlit/config.toml (tests/test_theme.py);
@@ -269,6 +279,8 @@ src/cutover/
     test_lab.py      # test cycles: start_new_cycle, reset_test, reload_plan, shift preview,
                      #   delete_old_cycles + the agent's request handlers (re-check every rule)
     cutover_start.py # effective cutover start: Test lab DB setting > CUTOVER_START > not set
+                     #   (v0.28: the same setting, labelled "Production Cutover (schedule shift)" after a shift)
+    schedule_shift.py # v0.28: production schedule shift (lock rule, preview, request, agent handler, alarm)
     queries.py       # read-only snapshot shared by dashboard and chatbot (FR-10/12/13)
     chat.py          # chatbot: ONE loop for all roles, whole history; tools_for(role) is THE tool gate;
                      #   on_step(key): code step keys (STEP_START, KNOWN_TOOLS names, STEP_OTHER, STEP_VERIFY);

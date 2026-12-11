@@ -126,6 +126,37 @@ def _json(raw: str | None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+@dataclass(frozen=True)
+class ScheduleOverview:
+    """What the Production Cutover page shows before any preview (database only: no plan download per page view)."""
+
+    start: datetime | None
+    start_source: str
+    first_start: datetime | None  # earliest planned start of a non-removed task (the database follows the plan)
+    last_end: datetime | None
+    dated_tasks: int
+
+    @property
+    def disagrees(self) -> bool:
+        """The plan's first planned start is not the cutover start (both known): worth a warning on the page."""
+        return self.start is not None and self.first_start is not None and self.first_start != self.start
+
+
+def schedule_overview(s: Session, settings: Settings) -> ScheduleOverview:
+    from datetime import UTC
+
+    start, source = effective_cutover_start(s, settings)
+    live = Task.removed.is_(False)
+    first = s.scalar(select(func.min(Task.planned_start_utc)).where(live))
+    last = s.scalar(select(func.max(Task.planned_end_utc)).where(live))
+    dated = s.scalar(select(func.count()).select_from(Task).where(live, Task.planned_start_utc.is_not(None))) or 0
+
+    def aware(v: datetime | None) -> datetime | None:
+        return None if v is None else v.replace(tzinfo=UTC).astimezone(settings.tz)
+
+    return ScheduleOverview(start, source, aware(first), aware(last), dated)
+
+
 # --- the preview -------------------------------------------------------------------------------------------
 
 
