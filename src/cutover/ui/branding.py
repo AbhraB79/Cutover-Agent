@@ -14,6 +14,10 @@ from cutover.adapters.file_store import FileStore, make_file_store
 from cutover.engine import client_settings as cs
 from cutover.ui.common import get_readonly_engine, md_escape, runtime_settings
 
+# v0.26.1: one step above st.logo's largest preset ("large" = 32 px). Pixel heights are capped by
+# Streamlit 1.68 at the header height minus padding (52 px); the stored PNG (<= 512 px) stays sharp.
+LOGO_HEIGHT_PX = 48
+
 
 @st.cache_data(max_entries=4, show_spinner=False)
 def _logo_bytes(key: str, root: str, _store: FileStore) -> bytes | None:
@@ -35,6 +39,6 @@ def read_branding() -> tuple[str | None, bytes | None]:
 def render_branding() -> None:
     name, logo = read_branding()
     if logo:
-        st.logo(logo, size="large")
+        st.logo(logo, size=LOGO_HEIGHT_PX)
     if name:
         st.sidebar.markdown(f"**{md_escape(name)}**")
