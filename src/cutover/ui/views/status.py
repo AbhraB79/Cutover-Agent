@@ -21,7 +21,8 @@ from cutover.db import latest_heartbeat, utcnow_naive
 from cutover.engine.access import Role
 from cutover.engine.allowlist import SOURCE_ADMIN, effective_allowlist
 from cutover.engine.dashboard_email import last_and_next, send_digest
-from cutover.ui.common import get_engine, local, runtime_settings
+from cutover.engine.plan_location import source_status, status_line
+from cutover.ui.common import get_engine, local, md_escape, runtime_settings
 from cutover.ui.guard import actor, can_write, locked_note
 from cutover.ui.layout import section, tile_row
 from cutover.ui.viewer import require_role, viewer_sidebar
@@ -62,6 +63,10 @@ if not alive:
     st.warning("No agent holds the lease: no agent instance is active.")
 if offset.total_seconds():
     st.info(f"Simulated clock offset: +{offset}  (real email sending is blocked while this is non-zero)")
+# v0.24: the plan source and its last read, in one line (detail: the Admin tab)
+with Session(engine) as s:
+    plan_src = source_status(s, settings)
+(st.caption if plan_src.ok is not False else st.warning)(md_escape(status_line(plan_src, local)))
 
 # --- details --------------------------------------------------------------------------------
 with section("Heartbeat details", "Last agent loop: real and simulated time, loop number, host",

@@ -54,6 +54,13 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   categories) reads it (tests/test_review_category.py).
 - A plan without the optional columns must import exactly as before (tests/test_plan_layout_snapshot.py).
   Plan sources are built with adapters.plan_excel.make_plan_source(settings) (header names).
+- Plan source (v0.24, 1b): the file in force = a valid Admin plan.location (a file NAME in the folder of PLAN_PATH)
+  else PLAN_PATH; engine/plan_location.py is THE lookup, applied via engine/runtime_config.resolve_settings (same
+  object when nothing is set; engine/allowlist.resolve_settings is its alias; fail_closed() on a DB error).
+  adapters/plan_fetch.PlanFetcher is read-only (FETCHERS = {"local"}; test fakes never registered); the plan watcher
+  reads through it. Write-back (plan_sync, Test lab) still writes the file in force. Contract: tests/plan_contract.py
+  + tests/fixtures/plan_import_golden.json (taken on v0.23 code; never regenerate it to make a test pass).
+  Workbook caps before openpyxl: 10 MiB file, 100 MiB unzipped (adapters/plan_excel.check_workbook_limits).
 
 ## Admin tab (v0.23, Client Configurability 1a)
 - Admin is a "Viewing as" choice but NOT an engine.access.Role (Role also validates the People sheet): no
@@ -61,7 +68,8 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   HMAC context (ui/guard admin_*; engine/admin_access.admin_token): a CM unlock never unlocks Admin and the
   reverse. nav.pages_for("Admin") = only the Admin page (admin_only); the page calls viewer.require_admin_page();
   every Admin write calls require_admin(admin, settings) FIRST (tests/test_admin_access.py ADMIN_WRITERS).
-- Client settings: engine/client_settings.EDITABLE is THE registry (1a: branding.name, branding.logo only);
+- Client settings: engine/client_settings.EDITABLE is THE registry (1a: branding.name, branding.logo; v0.24:
+  plan.source_type, plan.location, written only via plan_location.set_location/clear_location, typed CHANGE PLAN);
   precedence valid DB value > .env > default; PROTECTED settings (DRY_RUN, providers, caps, gates, secrets...)
   never editable. Secrets: adapters/secret_store (Fernet, SECRETS_ENCRYPTION_KEY, fail closed); SECRET_NAMES is
   empty in 1a and only tests may add names (monkeypatch); values never in events, logs, UI, chat.
@@ -180,7 +188,8 @@ src/cutover/
   ui/viewer.py       # "Viewing as" sidebar -> Principal (PoC stand-in for login)
   ui/guard.py        # UI_ADMIN_PASSWORD unlock: needed to BE the Cutover Manager viewer (10b) and to write;
                      #   v0.23: the separate ADMIN_PASSWORD unlock of the Admin viewer (admin_actor())
-  ui/views/admin.py  # v0.23 Admin tab (Admin only): branding, client settings, secrets status, allow-list upload
+  ui/views/admin.py  # v0.23 Admin tab (Admin only): branding, client settings, secrets status, allow-list upload;
+                     #   v0.24 Plan source section (Test source read-only)
   ui/branding.py     # v0.23: client logo + name on every page (nothing set = nothing drawn)
   ui/charts.py       # Plotly builders; light colours from ui/theme.py
   ui/theme.py        # palette "Harbour": ONE source for charts + .streamlit/config.toml (tests/test_theme.py);
@@ -224,7 +233,9 @@ src/cutover/
     access.py        # roles + visible_task_ids(): THE access gate for dashboard and chat
     admin_access.py  # v0.23: Admin (not a plan Role), ADMIN_PASSWORD token, require_admin() = THE Admin check
     client_settings.py # v0.23: EDITABLE registry, precedence DB > .env > default, PROTECTED, audited writes
-    allowlist.py     # v0.23: effective_allowlist() = THE allow-list; resolve_settings(); upload parse/preview/
+    plan_location.py # v0.24: THE plan file in force, make_plan_fetcher(), probe/set/clear (Admin), last read
+    runtime_config.py # v0.24: THE resolve_settings (allow-list + plan path), fail_closed(), resolve_offline()
+    allowlist.py     # v0.23: effective_allowlist() = THE allow-list; resolve_settings() (alias); upload parse/preview/
                      #   apply/revert/history/template
     branding.py      # v0.23: process_logo() (PNG/JPG by content, re-encoded), set/remove name + logo
     control_requests.py # UI -> agent request queue: UI enqueues, agent executes first in its tick
@@ -251,6 +262,7 @@ src/cutover/
   adapters/          # PlanSource, MailProvider, ChatProvider (chat_base/chat_mock), Directory, LLMClient
     file_store.py    # v0.23 FileStore + LocalFileStore (FILE_STORE_DIR); Azure Blob/Files later
     secret_store.py  # v0.23 SecretStore + DbSecretStore (Fernet, SECRETS_ENCRYPTION_KEY); Key Vault later
+    plan_fetch.py    # v0.24 read-only PlanFetcher + LocalFileSource (SharePoint in 1c)
     plan_excel.py    # Excel PlanSource: writes back only WRITABLE_KEYS; shift_dates() (Start/End
                      #   cells of Task-ID rows) is the one other write, used only by the Test lab
     mail_imap_smtp.py # real mailbox (MAIL_PROVIDER=imap_smtp): SMTP send, read-only IMAP_FOLDER, cursor

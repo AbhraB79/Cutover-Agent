@@ -111,6 +111,15 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
   - Plan fields (names, dates, durations, assignees, predecessors) are refreshed.
 - **A broken file** is reported once (`plan_reload_failed`) and the previous plan stays in force. Fix the file and save again.
 - **Manual import:** Plan & Validation page (Validate, then Import), or `docker compose exec agent python -m cutover.agent.import_plan`.
+- **Which file (v0.24):** the Admin tab, "Plan source", shows the file in force (Admin choice in the plan folder, else `PLAN_PATH`) and the agent's last read. Status shows the same in one line.
+- **Switch to another plan file (Admin):**
+  1. Copy the new `.xlsx` into the plan folder (the folder of `PLAN_PATH`, `data/plan` on the host).
+  2. Admin tab → Plan source: pick it, press **Test source**. Check "Tasks found", "Would be added" and "Would be marked removed". Nothing changes yet.
+  3. If tasks exist, type `CHANGE PLAN`, then **Save plan file**. The agent imports it on its next run; tasks that are not in the new file are marked removed (kept for audit).
+  4. To go back: **Use .env PLAN_PATH again** (same typed word while tasks exist).
+  
+  Runtime status is kept per Task ID. The agent writes status back to the file in force.
+- **Last read shows an error:** missing, locked, unreadable, wrong headers or too large (over 10 MiB, or 100 MiB unzipped). The previous plan stays in force; fix or replace the file and the next run picks it up.
 
 ### Plan layout: summary tasks (Phase 12)
 
@@ -364,7 +373,7 @@ the two mock providers. Nothing here can override that.
 
 **Reload plan data** (`RELOAD`):
 
-- Re-imports `PLAN_PATH` now. **Keep statuses** works in any mode, like the Plan page.
+- Re-imports the plan file in force now (`PLAN_PATH`, or the Admin's choice since v0.24); an upload overwrites that file. **Keep statuses** works in any mode, like the Plan page.
 - An uploaded `.xlsx` is validated read-only first, and you see the full validation report.
 - If the upload passes, the old plan is backed up (`reload-…`) and replaced, then imported.
 - **Reset statuses** also starts a new test cycle (as in step 2).

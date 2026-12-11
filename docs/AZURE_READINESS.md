@@ -35,7 +35,10 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
 - ☑ One effective allow-list (`engine/allowlist.effective_allowlist`): the Admin upload once applied, else `ALLOWLIST_EMAILS`; read from the database at run time by the guard, the adapter, the agent and the UI.
 
 ## Plan source
-- ☐ A `PlanSource` for SharePoint / Smartsheet (FR-01 names Smartsheet on SharePoint). The status write-back must use the API's concurrency control (eTag), not overwrite the file.
+- ☑ v0.24 (1b): a read-only fetch layer `adapters/plan_fetch.PlanFetcher` (`stat()` with a version marker, `fetch()`), the production registry `FETCHERS = {"local"}` and the factory `engine/plan_location.make_plan_fetcher(settings, session)`. The plan watcher already supports an etag source (`version_reliable`: an unchanged etag is not downloaded); a fake remote source proves the importer works unchanged with downloaded bytes (tests only).
+- ☑ The plan file in force is read from the database at run time (`plan.location`, Admin tab), else `PLAN_PATH`; no hard-coded path. Size caps (10 MiB, 100 MiB unzipped) before any workbook is opened.
+- ☐ 1c: a SharePoint fetcher through Microsoft Graph (built against mocks first), added to `FETCHERS` and `plan.source_type`; Graph credentials in the secret store.
+- ☐ **Open decision for 1c: write-back.** The agent writes to the plan file today: Status, % Complete and Comments after replies, overrides and summary completions (`engine/plan_sync.py`), plus the Test lab reset, upload and date shift. A remote SharePoint source needs a decision before 1c: (a) write back through Graph with the file's eTag (concurrency control, never a blind overwrite), (b) write a separate status file next to the plan, or (c) database only (the plan stays planner-owned and read-only). Nothing is implemented for this yet.
 - ☑ Plan reload on change, with own write-backs ignored (`engine/plan_watch.py`). With an API source, change detection becomes a version or eTag check.
 
 ## Database
@@ -66,7 +69,7 @@ Derived from `CLAUDE.md` (architecture and golden rules) and the Phase 9 hardeni
   - The agent stays the only writer.
   - It re-checks every rule.
   - It never re-runs a request that was interrupted.
-  - Exception (v0.23): Admin **configuration** (branding, allow-list) is written by the UI directly, in one
+  - Exception (v0.23): Admin **configuration** (branding, allow-list; v0.24 the plan file) is written by the UI directly, in one
     audited transaction checked by `require_admin()`. It is configuration, not runtime state: the agent reads it
     at the start of every run, and the guard reads the allow-list live at send time.
 

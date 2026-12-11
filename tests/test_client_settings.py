@@ -23,8 +23,9 @@ def env(tmp_path):
     engine.dispose()
 
 
-def test_only_branding_keys_are_editable_in_1a():
-    assert set(cs.EDITABLE) == {cs.BRANDING_NAME, cs.BRANDING_LOGO}
+def test_only_branding_and_plan_source_keys_are_editable():
+    """1a: branding; v0.24 (1b): the plan source keys (written only through engine/plan_location.py)."""
+    assert set(cs.EDITABLE) == {cs.BRANDING_NAME, cs.BRANDING_LOGO, cs.PLAN_SOURCE_TYPE, cs.PLAN_LOCATION}
 
 
 def test_no_editable_key_maps_onto_a_protected_setting():

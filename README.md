@@ -270,7 +270,7 @@ before.
   `adapters/file_store.FileStore` (local folder `FILE_STORE_DIR`; Azure Blob or Files later).
 - **Client settings:** a key/value store (`client_settings` table, `engine/client_settings.py`).
   Precedence: a valid database value, then `.env`, then the safe default. In 1a only the branding keys
-  are editable. Safety settings (DRY_RUN, providers, caps, gates, thresholds, paths, secrets) can never
+  are editable (v0.24 adds the plan source keys, see "Plan source"). Safety settings (DRY_RUN, providers, caps, gates, thresholds, paths, secrets) can never
   be edited there.
 - **Secrets:** `adapters/secret_store.py` encrypts with Fernet using `SECRETS_ENCRYPTION_KEY`. A missing
   key locks the store (fail closed). The tab shows only whether a secret is set, and when it changed.
@@ -292,6 +292,35 @@ before.
   `resolve_settings()`. Assignees who are not on the list are skipped as before, and their
   notifications are sent once their address is added. The history and the audit events hold counts
   and the uploader only, never addresses.
+
+## Plan source (v0.24, Client Configurability 1b)
+
+The agent reads the plan through a small read-only interface, `adapters/plan_fetch.PlanFetcher`
+(`stat()` = file there, version and size; `fetch()` = the content). Only a local file exists in 1b
+(`LocalFileSource`); SharePoint through Microsoft Graph is a later phase and plugs in through the
+factory `engine/plan_location.make_plan_fetcher()` without changing the importer.
+
+- **Which file is in force:** a valid Admin choice (`plan.location`, a file **name** in the plan folder,
+  that is the folder of `PLAN_PATH`), else `PLAN_PATH` from `.env`. With nothing set in the Admin tab
+  everything is exactly as before: `engine/runtime_config.resolve_settings()` returns the same Settings
+  object (`engine/allowlist.resolve_settings` is a thin alias of it). The agent tick, every UI page and the
+  CLIs read the file in force from there: the plan watcher, the Plan page, the Test lab (upload, reset,
+  shift) and the status write-back all use the same file.
+- **Admin tab, "Plan source":** source type (SharePoint shown disabled), the file in force and where it
+  comes from, the agent's last read (time, ok or error, version marker, size, tasks found). Pick another
+  `.xlsx` from the plan folder; **Test source** reads it and runs every import rule without writing
+  anything, and shows the task count, how many tasks would be added and how many existing tasks would be
+  marked removed. While tasks exist, Save (or "Use .env PLAN_PATH again") needs the typed word
+  `CHANGE PLAN`. Each change is one `client_setting_changed` audit event (file names only). The agent
+  imports the new file on its next run.
+- **Status page:** one line with the plan source and the last read result.
+- **Untrusted file:** file names are validated (no path, no `..`, `.xlsx` only, a symbolic link out of
+  the folder is refused). Every workbook read or write-back refuses a file over 10 MiB or over 100 MiB
+  unzipped before openpyxl opens it. Formulas are never evaluated.
+- **Failures** (missing, locked, unreadable, wrong headers, too large) keep the last good plan in force;
+  the error shows in the Admin tab and on the Status page.
+- **Write-back:** the plan file is still written by the agent (Status, % Complete, Comments; the Test lab
+  reset, upload and date shift), always to the file in force. `PLAN_PROVIDER` is not used by the code.
 
 ## Quick start
 
@@ -337,6 +366,7 @@ environment, are masked on the Status page and redacted in logs.
 v0.23: client settings that the Admin may change at run time are stored in the database
 (precedence: a valid database value, then `.env`, then the safe default; see "Admin tab").
 The effective allow-list is the Admin upload once one is applied, else `ALLOWLIST_EMAILS`.
+v0.24: the plan file in force is the Admin's choice in the plan folder, else `PLAN_PATH` (see "Plan source").
 
 ## Dashboard: Cutover readiness by category and stream (Phase 19)
 
@@ -414,7 +444,7 @@ timers, DRY_RUN, mock providers) and passes the same way under
 `docker run` and `docker compose run`. A test that needs a setting sets
 it with `monkeypatch.setenv`. Guarded by `tests/test_env_isolation.py`.
 
-The suite has about 1,510 tests (v0.23: 1511 passed + 1 expected failure). Notable ones:
+The suite has about 1,580 tests (v0.24: 1583 passed + 1 expected failure). Notable ones:
 
 - **End-to-end:** `tests/test_e2e_scenario.py` runs a whole cutover on a generated plan through the real agent loop with time travel.
 - **Coverage:** about 93% of `src/cutover`, measured with branch coverage. The Streamlit view scripts are tested with AppTest and are not counted in that figure.

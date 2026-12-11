@@ -28,9 +28,12 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
+from sqlalchemy.engine import make_url
+
 from cutover.config import Settings, get_settings
 from cutover.db import init_db, make_engine
 from cutover.engine.control_requests import Refused
+from cutover.engine.runtime_config import resolve_offline
 from cutover.engine.test_lab import (  # noqa: F401 - strip_agent_notes is re-exported for callers
     ResetFailed,
     ResetReport,
@@ -50,6 +53,8 @@ def main(argv: list[str] | None = None, *, settings: Settings | None = None) -> 
     ap.add_argument("--dest", default="/data/backups", help="backup directory (default /data/backups)")
     args = ap.parse_args(argv)
     settings = settings or get_settings()
+    if make_url(settings.database_url).get_backend_name() == "sqlite":  # others are refused below
+        settings = resolve_offline(settings)  # v0.24: reset the plan file in force (Admin file, else PLAN_PATH)
 
     refused = reset_refusal(settings)  # before any engine: a missing DB file must not be created
     if refused:

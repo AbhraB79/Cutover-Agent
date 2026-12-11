@@ -56,6 +56,11 @@ def validate_plan(source: PlanSource, settings: Settings) -> ImportReport:
     return _build(source, settings).report
 
 
+def preview_plan(source: PlanSource, settings: Settings) -> ImportResult:
+    """All rules, the parsed tasks too, without touching the database (v0.24 Admin "Test source")."""
+    return _build(source, settings)
+
+
 def run_import(engine: Engine, source: PlanSource, settings: Settings, clock: Clock, actor: str) -> ImportReport:
     """Read, validate and persist the plan. Returns the (possibly failed) report."""
     result = _build(source, settings)

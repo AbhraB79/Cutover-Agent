@@ -1,5 +1,6 @@
 """Admin tab (v0.23, Client Configurability 1a): client branding, client settings, secret store status,
-allow-list upload. Admin viewer only: separate ADMIN_PASSWORD; the Cutover Manager cannot open it.
+allow-list upload. v0.24 (1b): the plan source (which plan file the agent reads; Test source is read-only).
+Admin viewer only: separate ADMIN_PASSWORD; the Cutover Manager cannot open it.
 
 Access: viewer.require_admin_page() before anything is read; every engine write calls require_admin()
 again (server side). Nothing here talks to an outside service. Uploaded files are untrusted data: the
@@ -20,14 +21,16 @@ from cutover.adapters.file_store import make_file_store
 from cutover.engine import allowlist as al
 from cutover.engine import branding
 from cutover.engine import client_settings as cs
+from cutover.engine import plan_location as pl
 from cutover.engine.client_settings import SettingError
 from cutover.redact import safe_error
-from cutover.ui.common import get_engine, local, runtime_settings
+from cutover.ui.common import get_engine, local, md_escape, runtime_settings
 from cutover.ui.layout import section, tile_row
 from cutover.ui.viewer import require_admin_page, viewer_sidebar
 
 PREVIEW_KEY = "admin_allowlist_preview"
 FLASH_KEY = "admin_flash"
+PLAN_TEST_KEY = "admin_plan_test"
 
 st.title("Admin")
 viewer_sidebar()
@@ -93,11 +96,85 @@ with section("Branding", "Optional client name and logo, shown on every page for
         branding.remove_logo(engine, admin, settings, store)
         _flash("success", "Logo removed.")
 
+# --- plan source (v0.24) ---------------------------------------------------------------------------------
+with Session(engine) as s:
+    psrc = pl.source_status(s, settings)
+    plan_has_tasks = pl.has_active_tasks(s)
+plan_files = pl.candidate_files(settings)
+with section("Plan source", "Where the agent reads the cutover plan: source type, file in force, last read",
+             key="adm_plan", icon=":material/description:"):
+    st.radio("Source type", [pl.SOURCE_LABELS["local"], "SharePoint (available in a later phase)"], index=0,
+             disabled=True, horizontal=True, key="adm_plan_type",
+             help="Only a local plan file is available in this phase.")
+    st.markdown(f"In force: **{md_escape(psrc.name)}** from **{pl.ORIGIN_LABELS[psrc.origin]}** "
+                f"(plan folder `{pl.plan_folder(settings)}`).")
+    if psrc.last_at is None:
+        st.caption("The agent has not read the plan yet.")
+    else:
+        with tile_row("adm_plan_tiles", long_values=True):
+            st.metric("Last read by the agent", local(psrc.last_at))
+            st.metric("Result", "ok" if psrc.ok else "error")
+            st.metric("Tasks found", "-" if psrc.tasks is None else psrc.tasks)
+            st.metric("Size", "-" if psrc.size is None else f"{psrc.size:,} bytes")
+        if not psrc.ok:
+            st.error(f"Last read failed: {md_escape(psrc.error or 'unknown error')}. The previous plan stays in force.")
+        if psrc.version:
+            st.caption(f"Version marker: {psrc.version}")
+
+    if not plan_files:
+        st.warning("No .xlsx file found in the plan folder.")
+    else:
+        pick = st.selectbox("Plan file (in the plan folder)", plan_files, key="adm_plan_pick",
+                            index=plan_files.index(psrc.name) if psrc.name in plan_files else 0,
+                            help="Only .xlsx files directly in the plan folder can be chosen.")
+        if st.button("Test source", key="adm_plan_test",
+                     help="Reads the file and runs every import rule. Nothing is imported or changed."):
+            with Session(engine) as s:
+                st.session_state[PLAN_TEST_KEY] = pl.probe_location(s, admin, settings, pick)
+        probe: pl.SourceTest | None = st.session_state.get(PLAN_TEST_KEY)
+        if probe is not None and probe.name == pick:
+            st.markdown(f"**Test of {md_escape(probe.name)}** (nothing has changed)")
+            if probe.ok:
+                st.success("Readable, expected headers found.")
+                with tile_row("adm_plan_test_tiles"):
+                    st.metric("Tasks found", probe.tasks)
+                    st.metric("Would be added", probe.would_add)
+                    st.metric("Would be marked removed", probe.would_remove)
+            else:
+                st.error(f"Not usable: {md_escape(probe.error or 'unknown error')}")
+                if probe.missing_headers:
+                    st.caption("Missing headers: " + ", ".join(probe.missing_headers))
+        with Session(engine) as s:
+            change_needs_word = pl.needs_confirmation(s, settings, pl.plan_folder(settings) / pick)
+        word = ""
+        if change_needs_word or (plan_has_tasks and psrc.origin == pl.ORIGIN_ADMIN):
+            st.warning("Tasks exist. Changing the plan file re-imports from the new file on the next agent run: "
+                       "tasks that are not in it are marked removed (kept for audit). Use Test source first.")
+            word = st.text_input(f"Type {pl.CONFIRM_WORD} to confirm a change of plan file", key="adm_plan_word")
+        c1, c2 = st.columns(2)
+        if c1.button("Save plan file", key="adm_plan_save", type="primary", disabled=pick == psrc.name
+                     and psrc.origin == pl.ORIGIN_ADMIN):
+            try:
+                with Session(engine) as s, s.begin():
+                    pl.set_location(s, admin, settings, pick, confirm=word)
+                st.session_state.pop(PLAN_TEST_KEY, None)
+                _flash("success", f"Plan file set to {pick}. The agent reads it on its next run.")
+            except Exception as exc:  # noqa: BLE001
+                _fail(exc)
+        if c2.button("Use .env PLAN_PATH again", key="adm_plan_clear", disabled=psrc.origin != pl.ORIGIN_ADMIN):
+            try:
+                with Session(engine) as s, s.begin():
+                    pl.clear_location(s, admin, settings, confirm=word)
+                st.session_state.pop(PLAN_TEST_KEY, None)
+                _flash("success", "PLAN_PATH from .env is in force again. The agent reads it on its next run.")
+            except Exception as exc:  # noqa: BLE001
+                _fail(exc)
+
 # --- client settings -------------------------------------------------------------------------------------
 with Session(engine) as s:
     rows = cs.rows(s, settings)
-with section("Client settings", "What the Admin may change in this phase (branding only); the database value "
-             "wins over .env, which wins over the safe default", key="adm_settings", count=len(rows),
+with section("Client settings", "What the Admin may change in this phase (branding, plan source); the database "
+             "value wins over .env, which wins over the safe default", key="adm_settings", count=len(rows),
              icon=":material/tune:"):
     st.dataframe(pd.DataFrame({
         "Setting": [r.label for r in rows],
