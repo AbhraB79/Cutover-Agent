@@ -1,0 +1,1036 @@
+{
+ "lab/cells": {
+  "Plan": [
+   [
+    "Row #",
+    "Task ID",
+    "Task Name",
+    "System Details",
+    "Cutover Phase",
+    "Assigned To",
+    "Backup",
+    "Predecessors",
+    "Start Date",
+    "Start Time",
+    "End Date",
+    "End Time",
+    "Duration",
+    "Stream",
+    "Status",
+    "% Complete",
+    "Comments",
+    "Team",
+    "Plan",
+    "Primary Email",
+    "Backup Email",
+    "Support Team Email",
+    "Critical (Y/N)"
+   ],
+   [
+    null,
+    "A",
+    "Task A",
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     "datetime",
+     "2026-12-05T00:00:00"
+    ],
+    "10:00",
+    [
+     "datetime",
+     "2026-12-05T00:00:00"
+    ],
+    "12:00",
+    "2h",
+    "Basis",
+    "Not Started",
+    null,
+    null,
+    null,
+    null,
+    "tester1@example.com",
+    null,
+    null,
+    null
+   ],
+   [
+    null,
+    "B",
+    "Task B",
+    null,
+    null,
+    null,
+    null,
+    "A",
+    [
+     "datetime",
+     "2026-12-05T12:30:00"
+    ],
+    null,
+    [
+     "datetime",
+     "2026-12-05T14:00:00"
+    ],
+    null,
+    "2h",
+    "Basis",
+    "Not Started",
+    null,
+    null,
+    null,
+    null,
+    "tester1@example.com",
+    null,
+    null,
+    null
+   ],
+   [
+    null,
+    "C",
+    "Task C",
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     "datetime",
+     "2026-12-05T00:00:00"
+    ],
+    [
+     "time",
+     "10:00:00"
+    ],
+    null,
+    null,
+    "2h",
+    "Basis",
+    "Not Started",
+    null,
+    null,
+    null,
+    null,
+    "tester1@example.com",
+    null,
+    null,
+    null
+   ],
+   [
+    null,
+    "D",
+    "Task D",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    "2h",
+    "Basis",
+    "Not Started",
+    null,
+    null,
+    null,
+    null,
+    "tester1@example.com",
+    null,
+    null,
+    null
+   ],
+   [
+    null,
+    null,
+    "SECTION 2",
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     "datetime",
+     "2026-12-01T00:00:00"
+    ],
+    "07:00",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   [
+    null,
+    "E",
+    "Task E",
+    null,
+    null,
+    null,
+    null,
+    null,
+    "not a date",
+    "08:00",
+    null,
+    null,
+    "2h",
+    "Basis",
+    "Not Started",
+    null,
+    null,
+    null,
+    null,
+    "tester1@example.com",
+    null,
+    null,
+    null
+   ],
+   [
+    null,
+    "F",
+    "Task F",
+    null,
+    null,
+    null,
+    null,
+    null,
+    [
+     "datetime",
+     "2026-03-07T00:00:00"
+    ],
+    "10:00",
+    [
+     "datetime",
+     "2026-03-08T00:00:00"
+    ],
+    "10:00",
+    "2h",
+    "Basis",
+    "Not Started",
+    null,
+    null,
+    null,
+    null,
+    "tester1@example.com",
+    null,
+    null,
+    null
+   ]
+  ]
+ },
+ "lab/effective_start": [
+  "2026-12-05T10:00:00+05:30",
+  "Test lab (runtime setting)"
+ ],
+ "lab/event": {
+  "actor": "agent (requested by ui:Cutover Manager)",
+  "after": {
+   "shift": {
+    "delta_seconds": 7200,
+    "shifted_tasks": 4,
+    "skipped": [
+     "E"
+    ]
+   },
+   "source": "Test lab (runtime setting)",
+   "value": "2026-12-05T10:00:00+05:30"
+  },
+  "reason": "Test lab: cutover start at; planned dates shifted (4 task rows)"
+ },
+ "lab/in_progress_after_start": true,
+ "lab/in_progress_before": false,
+ "lab/planned_after": {
+  "A": [
+   "2026-12-05 04:30:00",
+   "2026-12-05 06:30:00"
+  ],
+  "B": [
+   "2026-12-05 07:00:00",
+   "2026-12-05 08:30:00"
+  ],
+  "C": [
+   "2026-12-05 04:30:00",
+   "2026-12-05 06:30:00"
+  ],
+  "D": [
+   "None",
+   "None"
+  ],
+  "E": [
+   "None",
+   "None"
+  ],
+  "F": [
+   "2026-03-07 04:30:00",
+   "2026-03-08 04:30:00"
+  ]
+ },
+ "lab/planned_before": {
+  "A": [
+   "2026-12-05 02:30:00",
+   "2026-12-05 04:30:00"
+  ],
+  "B": [
+   "2026-12-05 05:00:00",
+   "2026-12-05 06:30:00"
+  ],
+  "C": [
+   "2026-12-05 02:30:00",
+   "2026-12-05 04:30:00"
+  ],
+  "D": [
+   "None",
+   "None"
+  ],
+  "E": [
+   "None",
+   "None"
+  ],
+  "F": [
+   "2026-03-07 02:30:00",
+   "2026-03-08 02:30:00"
+  ]
+ },
+ "lab/request": {
+  "shift": {
+   "delta_seconds": 7200,
+   "shifted_tasks": 4,
+   "skipped": [
+    "E"
+   ]
+  },
+  "state": "done"
+ },
+ "lab/watcher_after_shift": null,
+ "shift_dates/ist_minus_90m": {
+  "cells": {
+   "Plan": [
+    [
+     "Row #",
+     "Task ID",
+     "Task Name",
+     "System Details",
+     "Cutover Phase",
+     "Assigned To",
+     "Backup",
+     "Predecessors",
+     "Start Date",
+     "Start Time",
+     "End Date",
+     "End Time",
+     "Duration",
+     "Stream",
+     "Status",
+     "% Complete",
+     "Comments",
+     "Team",
+     "Plan",
+     "Primary Email",
+     "Backup Email",
+     "Support Team Email",
+     "Critical (Y/N)"
+    ],
+    [
+     null,
+     "A",
+     "Task A",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-12-05T00:00:00"
+     ],
+     "06:30",
+     [
+      "datetime",
+      "2026-12-05T00:00:00"
+     ],
+     "08:30",
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "B",
+     "Task B",
+     null,
+     null,
+     null,
+     null,
+     "A",
+     [
+      "datetime",
+      "2026-12-05T09:00:00"
+     ],
+     null,
+     [
+      "datetime",
+      "2026-12-05T10:30:00"
+     ],
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "C",
+     "Task C",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-12-05T00:00:00"
+     ],
+     [
+      "time",
+      "06:30:00"
+     ],
+     null,
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "D",
+     "Task D",
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     null,
+     "SECTION 2",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-12-01T00:00:00"
+     ],
+     "07:00",
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "E",
+     "Task E",
+     null,
+     null,
+     null,
+     null,
+     null,
+     "not a date",
+     "08:00",
+     null,
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "F",
+     "Task F",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-03-07T00:00:00"
+     ],
+     "06:30",
+     [
+      "datetime",
+      "2026-03-08T00:00:00"
+     ],
+     "06:30",
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  "rows_shifted": 4,
+  "skipped": [
+   "E"
+  ]
+ },
+ "shift_dates/ist_plus_26h": {
+  "cells": {
+   "Plan": [
+    [
+     "Row #",
+     "Task ID",
+     "Task Name",
+     "System Details",
+     "Cutover Phase",
+     "Assigned To",
+     "Backup",
+     "Predecessors",
+     "Start Date",
+     "Start Time",
+     "End Date",
+     "End Time",
+     "Duration",
+     "Stream",
+     "Status",
+     "% Complete",
+     "Comments",
+     "Team",
+     "Plan",
+     "Primary Email",
+     "Backup Email",
+     "Support Team Email",
+     "Critical (Y/N)"
+    ],
+    [
+     null,
+     "A",
+     "Task A",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-12-06T00:00:00"
+     ],
+     "10:00",
+     [
+      "datetime",
+      "2026-12-06T00:00:00"
+     ],
+     "12:00",
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "B",
+     "Task B",
+     null,
+     null,
+     null,
+     null,
+     "A",
+     [
+      "datetime",
+      "2026-12-06T12:30:00"
+     ],
+     null,
+     [
+      "datetime",
+      "2026-12-06T14:00:00"
+     ],
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "C",
+     "Task C",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-12-06T00:00:00"
+     ],
+     [
+      "time",
+      "10:00:00"
+     ],
+     null,
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "D",
+     "Task D",
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     null,
+     "SECTION 2",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-12-01T00:00:00"
+     ],
+     "07:00",
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "E",
+     "Task E",
+     null,
+     null,
+     null,
+     null,
+     null,
+     "not a date",
+     "08:00",
+     null,
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "F",
+     "Task F",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-03-08T00:00:00"
+     ],
+     "10:00",
+     [
+      "datetime",
+      "2026-03-09T00:00:00"
+     ],
+     "10:00",
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  "rows_shifted": 4,
+  "skipped": [
+   "E"
+  ]
+ },
+ "shift_dates/ny_plus_24h_dst": {
+  "cells": {
+   "Plan": [
+    [
+     "Row #",
+     "Task ID",
+     "Task Name",
+     "System Details",
+     "Cutover Phase",
+     "Assigned To",
+     "Backup",
+     "Predecessors",
+     "Start Date",
+     "Start Time",
+     "End Date",
+     "End Time",
+     "Duration",
+     "Stream",
+     "Status",
+     "% Complete",
+     "Comments",
+     "Team",
+     "Plan",
+     "Primary Email",
+     "Backup Email",
+     "Support Team Email",
+     "Critical (Y/N)"
+    ],
+    [
+     null,
+     "A",
+     "Task A",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-12-06T00:00:00"
+     ],
+     "08:00",
+     [
+      "datetime",
+      "2026-12-06T00:00:00"
+     ],
+     "10:00",
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "B",
+     "Task B",
+     null,
+     null,
+     null,
+     null,
+     "A",
+     [
+      "datetime",
+      "2026-12-06T10:30:00"
+     ],
+     null,
+     [
+      "datetime",
+      "2026-12-06T12:00:00"
+     ],
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "C",
+     "Task C",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-12-06T00:00:00"
+     ],
+     [
+      "time",
+      "08:00:00"
+     ],
+     null,
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "D",
+     "Task D",
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     null,
+     "SECTION 2",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-12-01T00:00:00"
+     ],
+     "07:00",
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "E",
+     "Task E",
+     null,
+     null,
+     null,
+     null,
+     null,
+     "not a date",
+     "08:00",
+     null,
+     null,
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ],
+    [
+     null,
+     "F",
+     "Task F",
+     null,
+     null,
+     null,
+     null,
+     null,
+     [
+      "datetime",
+      "2026-03-08T00:00:00"
+     ],
+     "09:00",
+     [
+      "datetime",
+      "2026-03-09T00:00:00"
+     ],
+     "08:00",
+     "2h",
+     "Basis",
+     "Not Started",
+     null,
+     null,
+     null,
+     null,
+     "tester1@example.com",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  "rows_shifted": 4,
+  "skipped": [
+   "E"
+  ]
+ },
+ "writeback/changes": [
+  [
+   "A",
+   "status",
+   "O2",
+   "In Progress"
+  ]
+ ]
+}
