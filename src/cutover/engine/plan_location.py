@@ -66,7 +66,7 @@ log = logging.getLogger(__name__)
 
 ORIGIN_ADMIN = "admin"
 ORIGIN_ENV = "env"
-ORIGIN_LABELS = {ORIGIN_ADMIN: "Admin", ORIGIN_ENV: ".env PLAN_PATH"}
+ORIGIN_LABELS = {ORIGIN_ADMIN: "Production Cutover page", ORIGIN_ENV: ".env PLAN_PATH"}
 SOURCE_LABELS = {SOURCE_LOCAL: "Local file", SOURCE_SHAREPOINT: "SharePoint"}
 CONFIRM_WORD = "CHANGE PLAN"
 # Used when the location cannot be resolved (database unreadable): a name the validator never accepts and
@@ -75,7 +75,7 @@ UNRESOLVED_NAME = ".~plan-unresolved.xlsx"
 # v0.26: settings.plan_path while the plan comes from SharePoint: never accepted by the validator, never exists.
 SHAREPOINT_NAME = ".~plan-sharepoint.xlsx"
 SHAREPOINT_REFUSAL = ("The plan comes from SharePoint (a controlled plan): this action never modifies it. "
-                      "Switch the plan source to Local file in the Admin tab to use it.")
+                      "Switch the plan source to Local file on the Production Cutover page to use it.")
 LAST_READ_KEY = "plan_source_last_read"
 
 

@@ -401,7 +401,7 @@ the two mock providers. Nothing here can override that.
 
 **Reload plan data** (`RELOAD`):
 
-- Re-imports the plan file in force now (`PLAN_PATH`, or the Admin's choice since v0.24); an upload overwrites that file. **Keep statuses** works in any mode, like the Plan page.
+- Re-imports the plan file in force now (`PLAN_PATH`, or the choice on the Production Cutover page; the Admin's before v0.27); an upload overwrites that file. **Keep statuses** works in any mode, like the Plan page.
 - An uploaded `.xlsx` is validated read-only first, and you see the full validation report.
 - If the upload passes, the old plan is backed up (`reload-…`) and replaced, then imported.
 - **Reset statuses** also starts a new test cycle (as in step 2).
