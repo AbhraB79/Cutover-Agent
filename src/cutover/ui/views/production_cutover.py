@@ -237,6 +237,7 @@ with section("Plan source", "Where the agent reads the cutover plan: source type
 # The Cutover Manager moves the cutover start AND every planned date of the plan in force, before the cutover
 # starts. The page only previews (read-only) and QUEUES the shift; the agent writes the plan on its next run and
 # re-checks every rule (engine/schedule_shift.py). Locked after the start (schedule_lock lists every reason).
+from datetime import UTC  # noqa: E402
 from datetime import datetime as _dt  # noqa: E402
 from datetime import time as _time  # noqa: E402
 
@@ -258,6 +259,19 @@ def _when(value) -> str:  # noqa: ANN001
     if value is None:
         return "-"
     return value.astimezone(settings.tz).strftime("%Y-%m-%d %H:%M") if value.tzinfo else local(value)
+
+
+def _utc(value: _dt) -> _dt:
+    """One instant in UTC; a naive value is read as TIMEZONE. WHY: the two times may carry different zones (or
+    none), and comparing wall-clock values across zones/days gives the wrong order."""
+    return (value if value.tzinfo else value.replace(tzinfo=settings.tz)).astimezone(UTC)
+
+
+def _first_start_before_cutover(ov: ssh.ScheduleOverview) -> bool:
+    """Warn only when a task is planned to begin BEFORE the cutover begins (equal or later: no note)."""
+    if ov.start is None or ov.first_start is None:
+        return False
+    return _utc(ov.first_start) < _utc(ov.start)
 
 
 def _render_shift_preview(pv: ssh.SchedulePreview) -> None:
@@ -298,16 +312,16 @@ with section("Cutover start and schedule", "Move the cutover start and every pla
              "the cutover starts", key="pc_shift", icon=":material/event_repeat:"):
     with tile_row("pc_shift_tiles", long_values=True):
         st.metric("Cutover start", _when(overview.start))
-        st.metric("Plan first start", _when(overview.first_start))
-        st.metric("Plan last end", _when(overview.last_end))
         st.metric("Write-back", "on" if swb_on else "off")
         st.metric("Schedule", "locked" if slock.locked else "open")
     st.caption(f"Cutover start from: {md_escape(overview.start_source)} · plan in force: {md_escape(psrc.name)} "
                f"({TYPE_LABELS.get(psrc.source_type, psrc.source_type)}) · {overview.dated_tasks} dated task(s) · "
                f"times in {md_escape(settings.timezone)}")
-    if overview.disagrees:
-        st.warning("The plan's first planned start is not the cutover start. A schedule shift moves both by the same "
-                   "amount, so the difference stays.")
+    if _first_start_before_cutover(overview):
+        st.warning(f"The plan's first planned start ({_when(overview.first_start)}) is before the cutover start "
+                   f"({_when(overview.start)}): at least one task is planned to begin before the cutover begins. "
+                   "A schedule shift moves both by the same amount, so this stays until the plan or the cutover "
+                   "start is corrected.")
     if psrc.source_type == "sharepoint":
         st.caption("On SharePoint the agent uploads the whole workbook once (conditional on its eTag) and needs "
                    "write-back on. A plan with charts, drawings, images or pivot tables cannot be shifted by the agent.")

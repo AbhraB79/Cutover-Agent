@@ -65,11 +65,15 @@ def metric(at: AppTest, label: str) -> str:
     return next(m.value for m in at.metric if m.label == label)
 
 
+def labels(at: AppTest) -> list[str]:
+    return [m.label for m in at.metric]
+
+
 def test_preview_queue_and_the_agent_moves_plan_and_start(ui):
     engine, plan = ui()
     at = page().run()
     assert metric(at, "Cutover start") == "2030-06-01 08:00" and metric(at, "Schedule") == "open"
-    assert metric(at, "Plan first start") == "2030-06-01 08:00" and metric(at, "Write-back") == "off"
+    assert "Plan first start" not in labels(at) and metric(at, "Write-back") == "off"
     at.radio(key="pc_shift_mode").set_value("Shift by hours / days").run()
     at.number_input(key="pc_shift_amount").set_value(2).run()
     at.selectbox(key="pc_shift_unit").set_value("days").run()
@@ -88,7 +92,10 @@ def test_preview_queue_and_the_agent_moves_plan_and_start(ui):
     assert any("queued" in s.value for s in at.success)
     cr.run_pending(engine, get_settings(), SystemClock(get_settings().tz), HANDLERS)
     at = page().run()
-    assert metric(at, "Cutover start") == "2030-06-03 08:00" and metric(at, "Plan first start") == "2030-06-03 08:00"
+    assert metric(at, "Cutover start") == "2030-06-03 08:00"
+    with Session(engine) as s:
+        first = ss.schedule_overview(s, get_settings()).first_start
+    assert f"{first.astimezone(get_settings().tz):%Y-%m-%d %H:%M}" == "2030-06-03 08:00"
     assert any("Production Cutover (schedule shift)" in c.value.replace("\\", "") for c in at.caption)
     assert any("request" in c.value and "done" in c.value for c in at.caption)
     with Session(engine) as s:
@@ -160,3 +167,55 @@ def test_the_alarm_is_shown_and_cleared_with_the_word_and_a_reason(ui):
     at.button(key="pc_alarm_clear").click().run()
     at = page().run()
     assert not any("ALARM" in e.value for e in at.error) and metric(at, "Schedule") == "open"
+
+
+# --- the top row and the "first planned start before the cutover start" note ------------------------------------
+
+def before_note(at: AppTest) -> list[str]:
+    return [w.value for w in at.warning if "first planned start" in w.value]
+
+
+def test_top_row_has_no_plan_first_start_or_last_end(ui):
+    ui()
+    at = page().run()
+    shown = labels(at)
+    assert {"Cutover start", "Write-back", "Schedule"} <= set(shown)
+    assert "Plan first start" not in shown and "Plan last end" not in shown
+    assert any("dated task(s)" in c.value and "Asia/Kolkata" in c.value for c in at.caption)
+
+
+def test_note_when_first_planned_start_is_before_the_cutover_start(ui):
+    ui(start="2030-06-01T09:00")  # task A starts 08:00
+    at = page().run()
+    notes = before_note(at)
+    assert len(notes) == 1
+    assert "(2030-06-01 08:00) is before the cutover start (2030-06-01 09:00)" in notes[0]
+    assert "planned to begin before the cutover begins" in notes[0]
+
+
+@pytest.mark.parametrize("start", ["2030-06-01T08:00", "2030-06-01T07:00"])  # equal, plan after the start
+def test_no_note_when_first_planned_start_is_at_or_after_the_cutover_start(ui, start):
+    ui(start=start)
+    assert before_note(page().run()) == []
+
+
+def test_note_compares_instants_not_wall_clock_across_days(ui):
+    """New York: A starts 2030-06-01 22:00 local = 06-02 02:00 UTC; cutover 23:00 local = 06-02 03:00 UTC.
+    Stored UTC (06-02 02:00) against the local wall clock (06-01 23:00) would wrongly say 'after'."""
+    plan_rows = [task("A", **{"Start Date": datetime(2030, 6, 1), "Start Time": "22:00",
+                              "End Date": datetime(2030, 6, 1), "End Time": "23:00"}),
+                 task("B", Predecessors="A")]
+    ui(plan_rows, start="2030-06-01T23:00", tz="America/New_York")
+    notes = before_note(page().run())
+    assert len(notes) == 1 and "(2030-06-01 22:00) is before the cutover start (2030-06-01 23:00)" in notes[0]
+
+
+def test_preview_still_shows_first_start_and_last_end_old_to_new(ui):
+    ui()
+    at = page().run()
+    at.radio(key="pc_shift_mode").set_value("Shift by hours / days").run()
+    at.number_input(key="pc_shift_amount").set_value(2).run()
+    at.selectbox(key="pc_shift_unit").set_value("hours").run()
+    at.button(key="pc_shift_preview").click().run()
+    assert metric(at, "Plan first start: old → new") == "2030-06-01 08:00 → 2030-06-01 10:00"
+    assert metric(at, "Plan last end: old → new") == "2030-06-01 10:00 → 2030-06-01 12:00"
