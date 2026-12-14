@@ -24,7 +24,9 @@ Optionally the agent writes three columns back to that file (Status, % Complete,
    {"roles": ["read"], "grantedToIdentities": [{"application": {"id": "<client id>", "displayName": "Cutover agent"}}]}
    ```
    - **Read** is enough when write-back stays off (the default).
-   - **Write** only if the cutover team wants the agent to write Status / % Complete / Comments back.
+   - **Write** only if the cutover team wants the agent to write Status / % Complete / Comments back, **or to
+     shift the plan's schedule** (v0.28: moving the cutover start moves every planned Start/End date in the
+     SharePoint plan; that needs write-back on, and therefore the write role on the site).
      Use the narrowest role that works: `write` **(UNVERIFIED: whether `write` suffices for the Excel workbook
      API, or whether some tenants need `fullcontrol`)**.
 4. **Create a client secret** (app registration → Certificates & secrets → New client secret).
@@ -64,6 +66,13 @@ Cutover Manager, **Production Cutover page** (the Cutover Manager cannot open th
 2. **Plan source:** SharePoint → file URL → **Test source** (reads the file, imports nothing; shows tasks found
    and how many would be added / marked removed) → type `CHANGE PLAN` if tasks exist → **Save**.
 3. **Write-back** (optional, off by default): type `ENABLE WRITEBACK` → **Turn write-back on**.
+4. **Schedule shift** (v0.28, before the cutover starts): Production Cutover → **Cutover start and schedule**.
+   On SharePoint a plan with dates can only be shifted with **write-back on** (so the site grant must be
+   **write**, see step 3 above). The shift is always ONE conditional upload of the whole workbook (whatever
+   `PLAN_WRITEBACK_MODE` says) that may change only the four date/time columns of Task-ID rows. The agent
+   refuses the shift when the workbook holds charts, drawings, images or pivot tables (openpyxl would drop them)
+   or when a re-save would change data validations, conditional formats, merged ranges, defined names, sheet
+   protection or hidden sheets. Keep the plan workbook free of those features if the schedule may need to move.
 
 ## Assumptions to verify on the first real tenant
 
@@ -90,3 +99,7 @@ Cutover Manager, **Production Cutover page** (the Cutover Manager cannot open th
 10. The range PATCH is not conditional on the eTag by itself: the agent checks the eTag immediately before the
     session, leaving a short window in which a person's save could interleave (the next poll then imports it as an
     external change).
+11. **Schedule shift (v0.28):** a `PUT …/content` with `If-Match` replaces the file all-or-nothing (never a half
+    written file); a workbook re-saved by openpyxl opens in Excel Online with its date cells shown as dates; a
+    download right after the PUT returns the new bytes (the agent verifies by reading back, and raises a blocking
+    alarm otherwise); the `write` site role is enough for the PUT. All UNVERIFIED without a real tenant.

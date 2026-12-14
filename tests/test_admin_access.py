@@ -79,6 +79,8 @@ CM_WRITERS = {
     "engine/plan_location.py": {"set_location", "clear_location", "probe_location",  # v0.24 (probe: read-only)
                                 "set_source", "set_poll_seconds", "probe_sharepoint"},  # v0.26
     "engine/plan_writeback.py": {"set_writeback", "acknowledge_external_change"},  # v0.26; ack checked since v0.27
+    "engine/schedule_shift.py": {"preview_schedule_shift", "request_schedule_shift",  # v0.28 (preview: read-only)
+                                 "resolve_alarm"},
 }
 GUARD = {"require_admin": ADMIN_WRITERS, "require_cutover_manager": CM_WRITERS}
 ACTOR_TYPES = {"AdminActor": "require_admin", "CutoverManagerActor": "require_cutover_manager"}

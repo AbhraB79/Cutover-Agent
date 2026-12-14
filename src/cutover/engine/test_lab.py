@@ -595,3 +595,10 @@ def list_cycles(s: Session) -> tuple[CycleInfo, list[CycleInfo], int]:
     info = [CycleInfo(r.id, r.state, r.started_real_utc, r.ended_real_utc) for r in rows]
     current = next(c for c in info if c.id == current_cycle_id(s))
     return current, [c for c in info if c.state == CYCLE_OLD], sum(c.state == CYCLE_DELETED for c in info)
+
+
+# v0.28: the production schedule shift runs through the same agent queue; its handler lives in its own module
+# (Cutover Manager, Production Cutover page) and only registers here, so main.py keeps one handler map.
+from cutover.engine.schedule_shift import cr_handlers as _schedule_handlers  # noqa: E402
+
+HANDLERS.update(_schedule_handlers)

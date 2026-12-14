@@ -355,6 +355,12 @@ assumptions to verify: `docs/CLIENT_IT_SETUP.md`.
   audited as `plan_changed_externally`; a warning stays on Production Cutover, Status and (Cutover Manager)
   Dashboard, and a flag on Admin (read-only), until the Cutover Manager presses **Acknowledge** on the Production
   Cutover page (v0.27; Status before; audited, checked in the engine). Stronger warning when the cutover is in progress.
+- **Schedule shift (v0.28, Production Cutover → Cutover start and schedule):** before the cutover starts the
+  Cutover Manager moves the cutover start and every planned Start/End date of the plan in force (local file or
+  SharePoint) by one delta: preview, reason, `SHIFT SCHEDULE`, run by the agent. Only the four date/time columns of
+  Task-ID rows are written; on SharePoint one conditional upload with write-back on, refused for workbooks with
+  charts / drawings / images / pivot tables; verified by reading back (else a blocking alarm), then imported as an
+  intentional change. Locked once the cutover start is reached or any task has started (docs/RUNBOOK.md).
 - **Controlled plan:** under SharePoint the Test lab never resets, reloads or shifts the plan, the Plan page does
   not validate / import locally, and `import_plan` without `--path` refuses.
 - **Dev copy without Microsoft:** `MS_GRAPH_MODE=mock` (PROTECTED; only with mock mail, mock chat and DRY_RUN=true)

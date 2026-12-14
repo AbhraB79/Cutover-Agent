@@ -224,6 +224,29 @@ Readiness page → "Status override" → task, new status, reason → **Save sta
 - **Test lab, Plan page Import, `import_plan`:** refused under SharePoint by design. Switch the source to Local file
   (Production Cutover, `CHANGE PLAN`) for rehearsals.
 
+### Cutover start and schedule shift (v0.28, Production Cutover page)
+
+- **What it does:** before the cutover starts, the Cutover Manager moves the cutover start and EVERY planned
+  Start/End date of the plan in force by the same amount (absolute time, like the Test lab). Enter a new cutover
+  start or a shift of ± N hours / days → **Preview shift** (reads the plan, writes nothing) → reason + `SHIFT
+  SCHEDULE` (+ the daylight-saving checkbox when the preview says so) → **Queue schedule shift**. The agent does it
+  on its next run and re-checks every rule. Audit: `plan_schedule_shifted` (reason, old/new start, delta, task
+  count, file hashes, SharePoint eTags; no cell text). The start then shows "Production Cutover (schedule shift)".
+- **Locked** (the page lists every reason): the cutover start is reached; a task is not Not Started; the new start
+  is less than 15 minutes ahead; the simulated clock is offset; the plan source's last read is not ok or the last
+  import failed; an external change is not acknowledged; a shift alarm is open; a shift is already queued.
+  (Step B2 will add an explicit "production cutover started" flag to the same rule.)
+- **Local file:** backup to `backups/schedule-<UTC>-<file>`, the four date/time columns rewritten (atomic save),
+  read back, imported. Any problem restores the previous file; nothing changes in the database.
+- **SharePoint:** needs write-back on when the plan has dates (an undated plan only moves the start). One
+  conditional upload; one retry on 412 only if the file is still the previewed one, else "preview again".
+  Refused before anything is sent for charts / drawings / images / pivot tables or a changed workbook feature.
+- **ALARM** ("could not be verified"): the upload's result did not match on read-back. Compare the plan with the
+  backup named in the alarm, fix it by hand if needed, then type `CLEAR ALARM` + a reason → **Clear alarm**
+  (audited). No further shift is possible until then.
+- **Not for B1:** the Test lab's own "Cutover start time" still moves the start (and a local plan's dates) in any
+  mode; refusing it in production is a B2 item.
+
 ### SharePoint (mock) hand test (dev copy only)
 
 1. In the dev copy's own `.env` set `MS_GRAPH_MODE=mock` (keep `MAIL_PROVIDER=mock`, `CHAT_PROVIDER=mock`,
