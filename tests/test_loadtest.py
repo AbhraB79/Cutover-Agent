@@ -85,3 +85,59 @@ def test_invalid_specs_are_refused():
         PlanSpec(independent=1.5)
     with pytest.raises(ValueError):
         PlanSpec(tasks=10, summaries=5, summary_children=5)
+
+
+# --- fake classifier -------------------------------------------------------------------------------------
+
+from cutover.tools.loadtest.fake_llm import BODIES, DelayModel, intent_for, make_llm  # noqa: E402
+
+
+def _classify(llm, body):
+    return llm.classify_reply(task_id="LT00001", task_name="Load test task", subject="Re: [CUT:LT00001]", body=body)
+
+
+@pytest.mark.parametrize("mode", ["simple", "sdk"])
+def test_fake_reads_the_intent_from_the_body_and_quotes_it(mode):
+    llm = make_llm(mode, Settings(database_url="sqlite://"), DelayModel(), sleep=lambda _s: None)
+    for intent, body in BODIES.items():
+        res = _classify(llm, body)
+        assert res.error is None and res.classification.intent == intent == intent_for(body)
+        assert res.classification.evidence_quote in body
+    assert llm.stats.calls == llm.stats.attempts == len(BODIES)
+
+
+def test_sdk_mode_goes_through_the_real_retry_path():
+    """error_rate 1.0: every attempt is a retryable 529, so the real client tries LLM_MAX_RETRIES + 1 times and
+    returns an error result (the handler then holds the task)."""
+    settings = Settings(database_url="sqlite://", llm_max_retries=3)
+    llm = make_llm("sdk", settings, DelayModel(), error_rate=1.0, sleep=lambda _s: None)
+    res = _classify(llm, BODIES["COMPLETED"])
+    assert res.classification is None and "529" in res.error
+    assert llm.stats.calls == 1 and llm.stats.attempts == 4 and llm.stats.errors == 1
+
+
+def test_sdk_timeouts_sleep_the_configured_timeout():
+    slept = []
+    settings = Settings(database_url="sqlite://", llm_max_retries=0, llm_timeout_seconds=7)
+    llm = make_llm("sdk", settings, DelayModel(), timeout_rate=1.0, sleep=slept.append)
+    res = _classify(llm, BODIES["COMPLETED"])
+    assert res.error == "APITimeoutError" and slept == [7]
+
+
+def test_delay_model_constant_and_lognormal():
+    import random
+
+    rng = random.Random(1)
+    assert DelayModel(2.0).sample(rng) == 2.0 and DelayModel(2.0, 1.0).sample(rng) == 2.0
+    samples = sorted(DelayModel(3.0, 6.0).sample(rng) for _ in range(20000))
+    mean, p95 = sum(samples) / len(samples), samples[int(0.95 * len(samples))]
+    assert 2.7 < mean < 3.3 and 5.4 < p95 < 6.6 and min(samples) > 0
+    with pytest.raises(ValueError):
+        DelayModel(-1)
+
+
+def test_invalid_rates_are_refused():
+    with pytest.raises(ValueError):
+        make_llm("sdk", Settings(database_url="sqlite://"), DelayModel(), error_rate=0.7, timeout_rate=0.5)
+    with pytest.raises(ValueError):
+        make_llm("other", Settings(database_url="sqlite://"), DelayModel())
