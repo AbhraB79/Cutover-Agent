@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import openpyxl
@@ -141,3 +142,59 @@ def test_invalid_rates_are_refused():
         make_llm("sdk", Settings(database_url="sqlite://"), DelayModel(), error_rate=0.7, timeout_rate=0.5)
     with pytest.raises(ValueError):
         make_llm("other", Settings(database_url="sqlite://"), DelayModel())
+
+
+# --- runner (small end-to-end runs: seconds) ---------------------------------------------------------------
+
+from cutover.tools.loadtest import runner  # noqa: E402
+from cutover.tools.loadtest.burst import allocate, parse_mix  # noqa: E402
+from cutover.tools.loadtest.measure import percentile  # noqa: E402
+
+SMALL = PlanSpec(tasks=200, streams=4, independent=0.25, people=20, seed=3)
+FAST = runner.Options(llm_mode="sdk", llm_delay=0.0)
+
+
+def test_burst_end_to_end_small(tmp_path):
+    res = runner.run("burst", tmp_path / "w", SMALL, FAST, replies=20, mix="COMPLETED=0.5,BLOCKED=0.25,UNCLEAR=0.25")
+    m = res["median"]
+    assert res["runs_count"] == 1 and m["replies"] == 20 and m["tasks"] == 200
+    assert m["lost"] == 0 and m["duplicates"] == 0 and m["model_calls_per_reply"] == 1.0
+    assert m["step_failures"] == 0 and m["queue_clear_s"] < 60 and m["reply_age_p95_s"] is not None
+    decisions = res["runs"][0]["decisions"]
+    assert decisions == {"COMPLETE": 10, "BLOCK": 5, "HOLD": 5}  # code decided from the fake's reading
+    assert m["ready_emails_after_replies"] > 0  # completed tasks released successors, emailed in the same run
+
+
+def test_idle_and_ready_wave_small(tmp_path):
+    idle = runner.run("idle", tmp_path / "w", SMALL, FAST, ticks=2)["median"]
+    assert idle["idle_tick_s"] > 0 and idle["snapshot_cm_s"] > 0 and idle["snapshot_assignee_s"] > 0
+    wave = runner.run("ready-wave", tmp_path / "w", SMALL, FAST, repeat=2)
+    assert wave["runs_count"] == 2 and wave["median"]["ready_emails"] >= 50  # 25 % independent at least
+    assert wave["runs"][0]["ready_emails"] == wave["runs"][1]["ready_emails"]  # deterministic by seed
+
+
+def test_race_between_agent_and_ui_button_never_duplicates(tmp_path):
+    opts = runner.Options(llm_mode="sdk", llm_delay=0.05)
+    m = runner.run("race", tmp_path / "w", SMALL, opts, replies=10)["median"]
+    assert m["replies"] == 10 and m["lost"] == 0 and m["duplicates"] == 0
+    assert m["button_response_s"] > 0 and 1.0 <= m["model_calls_per_reply"] <= 2.0
+    assert m["agent_model_calls"] + m["button_model_calls"] >= 10
+
+
+def test_unsafe_work_dirs_and_real_providers_are_refused(tmp_path, monkeypatch):
+    with pytest.raises(runner.RefusedError):
+        runner.check_safe(Path("/data/loadtest"))
+    with pytest.raises(runner.RefusedError):
+        runner.check_safe(runner.SOURCE_ROOT / "cutover" / "x")
+    monkeypatch.setenv("MAIL_PROVIDER", "imap_smtp")
+    with pytest.raises(runner.RefusedError):
+        runner.check_safe(tmp_path)
+
+
+def test_mix_allocation_and_percentile():
+    mix = parse_mix("COMPLETED=0.7,BLOCKED=0.2,UNCLEAR=0.1")
+    got = allocate(10, mix, __import__("random").Random(1))
+    assert sorted(got) == sorted(["COMPLETED"] * 7 + ["BLOCKED"] * 2 + ["UNCLEAR"])
+    with pytest.raises(ValueError):
+        parse_mix("DONE=1")
+    assert percentile([1, 2, 3, 4], 50) == 2 and percentile([1, 2, 3, 4], 95) == 4 and percentile([], 50) is None
