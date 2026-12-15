@@ -178,7 +178,8 @@ hierarchical escalation; FR-14 is the Teams overdue chat, not the forecast).
   (keys dash_phase / dash_dist), rendered once in this section and read by Progress by stream. CM + Leadership only.
 - Simulated Inbox, Simulated Teams, Test lab and Production Cutover (v0.27) are Cutover Manager only (nav.pages_for
   AND viewer.require_role on each page); the delete / reset / plan-source actions keep their own engine checks.
-- Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md, docs/CLIENT_IT_SETUP.md (v0.26).
+- Docs: README.md, docs/RUNBOOK.md (operations), docs/AZURE_READINESS.md, docs/CLIENT_IT_SETUP.md (v0.26),
+  docs/LOADTEST.md (v0.31 load harness: commands, targets, baselines).
 - The Admin tab (v0.23) is Admin only (nav.pages_for AND viewer.require_admin_page on the page); the Cutover
   Manager, even unlocked, is refused; the engine writes check require_admin() again.
 
@@ -313,5 +314,8 @@ src/cutover/
                      #   test_mailbox (one real email to MAIL_USER and back, PASS/FAIL),
                      #   reset_test_state (TEST-ONLY offline fallback of the Test lab reset: backup,
                      #   new test cycle, plan -> Not Started; same refusals, never deletes events)
+                     #   loadtest/ (v0.31): load harness, `python -m cutover.tools.loadtest`; synthetic plan,
+                     #   mock-mail reply bursts, fake classifier through the real retry path, tick() per step,
+                     #   PASS/FAIL targets; NO product code; baselines in docs/LOADTEST.md
 tests/               # pytest; engine code test-first; fixtures/replies.json = labelled replies
 ```
