@@ -198,3 +198,41 @@ def test_mix_allocation_and_percentile():
     with pytest.raises(ValueError):
         parse_mix("DONE=1")
     assert percentile([1, 2, 3, 4], 50) == 2 and percentile([1, 2, 3, 4], 95) == 4 and percentile([], 50) is None
+
+
+# --- command line and targets ------------------------------------------------------------------------------
+
+import json  # noqa: E402
+
+from cutover.tools.loadtest.__main__ import main as cli_main  # noqa: E402
+from cutover.tools.loadtest.targets import DEFAULT_TARGETS, check, load_targets  # noqa: E402
+
+
+def test_cli_writes_json_and_checks_targets(tmp_path, capsys):
+    out = tmp_path / "r.json"
+    args = ["burst", "--work", str(tmp_path / "w"), "--out", str(out), "--tasks", "120", "--streams", "3",
+            "--people", "10", "--independent", "0.3", "--replies", "8", "--llm-delay", "0", "--check",
+            "--commit", "abc123"]
+    assert cli_main(args) in (0, 1)
+    doc = json.loads(out.read_text())
+    assert doc["meta"]["commit"] == "abc123" and doc["scenarios"]["burst"]["median"]["replies"] == 8
+    assert {c["metric"] for c in doc["checks"]} >= {"lost", "duplicates", "model_calls_per_reply"}
+    assert all(c["pass"] for c in doc["checks"] if c["metric"] in ("lost", "duplicates"))
+    assert "queue cleared after" in capsys.readouterr().out
+
+
+def test_cli_refuses_an_unsafe_work_dir(capsys):
+    assert cli_main(["idle", "--work", "/data/loadtest"]) == 2
+    assert "REFUSED" in capsys.readouterr().err
+
+
+def test_targets_override_and_check(tmp_path):
+    f = tmp_path / "t.json"
+    f.write_text(json.dumps({"idle_tick_s": 9}))
+    t = load_targets(str(f))
+    assert t["idle_tick_s"] == 9 and t["lost"] == DEFAULT_TARGETS["lost"]
+    f.write_text(json.dumps({"nonsense": 1}))
+    with pytest.raises(ValueError):
+        load_targets(str(f))
+    rows = check({"idle": {"median": {"idle_tick_s": 3.0, "lost": 0}}}, DEFAULT_TARGETS)
+    assert {(r["metric"], r["pass"]) for r in rows} == {("idle_tick_s", False), ("lost", True)}
