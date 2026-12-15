@@ -510,4 +510,5 @@ See the folder list in `CLAUDE.md`. Main entry points:
 - `python -m cutover.tools.backup_db`: back up or restore the database;
 - `python -m cutover.tools.healthcheck agent|ui`: container health checks;
 - `python -m cutover.tools.test_mailbox`: real mailbox self-test (one email to yourself, PASS/FAIL);
+- `python -m cutover.tools.loadtest`: load-test harness (v0.31), mock adapters and a fake classifier only; run it in a throwaway `docker run --rm --network none` container. Scenarios, targets and the recorded baselines: docs/LOADTEST.md;
 - `python -m cutover.tools.reset_test_state`: TEST-ONLY offline fallback for the Test lab's Reset test, for when the agent is stopped. It has the same refusals and no override (RUNBOOK §13).
