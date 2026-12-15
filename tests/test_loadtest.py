@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -173,9 +174,15 @@ def test_idle_and_ready_wave_small(tmp_path):
     assert wave["runs"][0]["ready_emails"] == wave["runs"][1]["ready_emails"]  # deterministic by seed
 
 
-def test_race_between_agent_and_ui_button_never_duplicates(tmp_path):
+def test_race_between_agent_and_ui_button_never_duplicates(tmp_path, monkeypatch):
+    # The "button" is a spawned process, which re-imports sys.modules["__main__"]. Earlier Streamlit UI tests
+    # leave a page script there; a clean module stands in for pytest's own (the CLI's main is the harness).
+    import types
+
+    monkeypatch.setitem(sys.modules, "__main__", types.ModuleType("__main__"))
     opts = runner.Options(llm_mode="sdk", llm_delay=0.05)
-    m = runner.run("race", tmp_path / "w", SMALL, opts, replies=10)["median"]
+    m = runner.run("race", tmp_path / "w", SMALL, opts, replies=10)["runs"][0]
+    assert m.get("button_error") is None, m.get("button_error")
     assert m["replies"] == 10 and m["lost"] == 0 and m["duplicates"] == 0
     assert m["button_response_s"] > 0 and 1.0 <= m["model_calls_per_reply"] <= 2.0
     assert m["agent_model_calls"] + m["button_model_calls"] >= 10

@@ -63,8 +63,17 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
+    log = logging.getLogger("cutover")
+    level = log.level
     if not a.verbose:
-        logging.getLogger("cutover").setLevel(logging.ERROR)
+        log.setLevel(logging.ERROR)  # the agent's own warnings (e.g. forecast slip) would flood the table
+    try:
+        return _main(a)
+    finally:
+        log.setLevel(level)  # a caller (tests) keeps its logging as it was
+
+
+def _main(a: argparse.Namespace) -> int:
     spec = PlanSpec(tasks=a.tasks, streams=a.streams, lanes=a.lanes, fanout_every=a.fanout_every,
                     fanout_size=a.fanout_size, cross_every=a.cross_every, independent=a.independent, people=a.people,
                     summaries=a.summaries, summary_children=a.summary_children, seed=a.seed)
@@ -91,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     checks = check(results, load_targets(a.targets)) if a.check else []
     doc = {"meta": {"started_utc": started.isoformat(timespec="seconds"),
                     "finished_utc": datetime.now(UTC).isoformat(timespec="seconds"),
-                    "commit": a.commit, "image": a.image, "argv": sys.argv[1:] if argv is None else argv,
+                    "commit": a.commit, "image": a.image, "args": vars(a),
                     "plan": spec.__dict__, "options": opts.__dict__, "race_options": race_opts.__dict__},
            "scenarios": results, "checks": checks}
     if a.out:

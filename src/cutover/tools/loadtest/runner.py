@@ -237,7 +237,15 @@ def scenario_burst(env: Env, *, replies: int, mix: str = "COMPLETED=1", teams: i
 
 
 def _button_process(kwargs: dict, opts: dict, now_iso: str, queue) -> None:  # noqa: ANN001
-    """The UI 'Process replies now' button, in its own process with its own engine (handlers.run_now)."""
+    """The UI 'Process replies now' button, in its own process with its own engine (handlers.run_now).
+    Always answers on the queue, so a crash in the child is reported instead of hidden."""
+    try:
+        _button(kwargs, opts, now_iso, queue)
+    except BaseException as exc:  # noqa: BLE001 - report every failure of the child to the parent
+        queue.put({"button_error": f"{type(exc).__name__}: {str(exc)[:300]}"})
+
+
+def _button(kwargs: dict, opts: dict, now_iso: str, queue) -> None:  # noqa: ANN001
     import logging
 
     from cutover.engine import handlers
