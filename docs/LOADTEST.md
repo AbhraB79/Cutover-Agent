@@ -68,25 +68,25 @@ agent does on every status change with a local plan file (on by default, as in t
   200 people, seed 7. Local plan write-back on. Fake classifier `sdk` mode, no errors or timeouts.
 - `idle`, `ready-wave`, `race`: two runs each, median shown. `burst`: one run.
 
-| Scenario | Metric | Run 1 | Run 2 | Median | Target |
-|---|---|---|---|---|---|
-| idle | idle tick (s) | 2.10 | 2.00 | **2.05** | FAIL (≤ 2.0) |
-| idle | snapshot, Cutover Manager (s) | 1.47 | 1.36 | **1.42** | FAIL (≤ 0.5) |
-| idle | snapshot, Assignee (s) | 1.42 | 1.42 | **1.42** | FAIL (≤ 0.5) |
-| idle | plan import, 4,000 rows (s) | — | — | 1.98 | — |
-| ready-wave | ready emails in the first tick | 410 | 410 | 410 | — |
-| ready-wave | notify_ready step (s) | 49.7 | 48.1 | **48.9** (~503 emails/min, mock) | — |
-| ready-wave | first tick (s) | 53.4 | 51.4 | 52.4 | — |
-| race (40 replies, 1 s model) | UI button response (s) | 76.1 | 78.7 | **77.4** | FAIL (≤ 1.0) |
-| race | model calls per reply | 1.93 | 1.90 | **1.91** | FAIL (≤ 1.0) |
-| race | agent tick (s) | 80.3 | 83.5 | 81.9 | — |
-| race | lost / duplicate actions | 0 / 0 | 0 / 0 | 0 / 0 | PASS |
-| burst (300 replies, 3 s model) | queue cleared (s) | 1,376 | — | **1,376 (~23 min)** | FAIL (≤ 300) |
-| burst | code overhead per reply (s) | 1.578 | — | **1.578** | FAIL (≤ 0.05) |
-| burst | model calls per reply | 1.0 | — | 1.0 | PASS |
-| burst | reply age p50 / p95 (s) | 674 / 1,376 | — | 674 / 1,376 | — |
-| burst | lost / duplicate actions | 0 / 0 | — | 0 / 0 | PASS |
-| all | 'database is locked' errors | 0 | 0 | 0 | — |
+| Scenario | Metric | Run 1 | Run 2 | Median | Target | v0.32 before | v0.32 after |
+|---|---|---|---|---|---| --- | --- |
+| idle | idle tick (s) | 2.10 | 2.00 | **2.05** | FAIL (≤ 2.0) | 2.12 | 1.89 |
+| idle | snapshot, Cutover Manager (s) | 1.47 | 1.36 | **1.42** | FAIL (≤ 0.5) | 1.51 | 1.39 |
+| idle | snapshot, Assignee (s) | 1.42 | 1.42 | **1.42** | FAIL (≤ 0.5) | 1.51 | 1.27 |
+| idle | plan import, 4,000 rows (s) | — | — | 1.98 | — | 2.11 | 2.04 |
+| ready-wave | ready emails in the first tick | 410 | 410 | 410 | — | 410 | 410 |
+| ready-wave | notify_ready step (s) | 49.7 | 48.1 | **48.9** (~503 emails/min, mock) | — | 47.9 (~514/min) | **12.3** (~2,014/min) |
+| ready-wave | first tick (s) | 53.4 | 51.4 | 52.4 | — | 51.1 | **15.1** |
+| race (40 replies, 1 s model) | UI button response (s) | 76.1 | 78.7 | **77.4** | FAIL (≤ 1.0) | — | — |
+| race | model calls per reply | 1.93 | 1.90 | **1.91** | FAIL (≤ 1.0) | — | — |
+| race | agent tick (s) | 80.3 | 83.5 | 81.9 | — | — | — |
+| race | lost / duplicate actions | 0 / 0 | 0 / 0 | 0 / 0 | PASS | — | — |
+| burst (300 replies, 3 s model) | queue cleared (s) | 1,376 | — | **1,376 (~23 min)** | FAIL (≤ 300) | 505 † | 417 † |
+| burst | code overhead per reply (s) | 1.578 | — | **1.578** | FAIL (≤ 0.05) | 1.675 † | **1.381** † |
+| burst | model calls per reply | 1.0 | — | 1.0 | PASS | 1.0 | 1.0 |
+| burst | reply age p50 / p95 (s) | 674 / 1,376 | — | 674 / 1,376 | — | 237 / 448 † | 204 / 387 † |
+| burst | lost / duplicate actions | 0 / 0 | — | 0 / 0 | PASS | 0 / 0 | 0 / 0 |
+| all | 'database is locked' errors | 0 | 0 | 0 | — | 0 | 0 |
 
 Per-step medians of an idle tick (s): follow-ups 0.54, overdue chats 0.55, forecast 0.56, notify_ready 0.29,
 summaries 0.06, everything else < 0.01. In the burst, the one tick took 1,376 s, of which the replies step 1,374 s
@@ -101,3 +101,32 @@ Reading the baseline:
 - Reply age p95 is about the whole queue time, because the replies are handled one at a time inside one tick.
 
 Raw JSON of these runs is not kept in the repo (throwaway directory); re-run the commands above to reproduce.
+
+## v0.32: summary-facts loader (recorded 2026-12-15)
+
+Change: `engine/summary.load_summary_facts` reads the 8 columns `SummaryFacts` needs instead of whole Task rows (same
+WHERE, same values, same rule; `tests/test_summary_facts_equivalence.py`). "v0.32 before" = commit `293c4c8`
+(equivalence tests only, product code as v0.31), "v0.32 after" = commit `c160c21`. Same image, machine and plan as the
+v0.28 baseline; idle and ready-wave two runs each (median), bursts one run each.
+
+† **The v0.32 bursts used `--llm-delay 0`** (no model time), so their queue times and reply ages are NOT comparable
+with the v0.28 baseline (3 s per reply); **code overhead per reply is the comparable figure.** The race was not re-run.
+
+Additional runs (not in the v0.28 baseline):
+
+| Metric | v0.32 before | v0.32 after |
+|---|---|---|
+| burst, `--llm-delay 0 --no-writeback`: queue cleared (s) | 92.2 | **26.8** |
+| burst, `--no-writeback`: code overhead per reply (s) | 0.299 | **0.082** (target 0.05: still FAIL) |
+| burst, `--no-writeback`: reply age p50 / p95 (s) | 31.8 / 60.3 | 8.5 / 16.0 |
+| `load_summary_facts`, one call, 4,000 tasks (ms, median of 30) | 65.6 | **19.5** |
+| `auto_summary_ids`, one call (ms) | 70.9 | **20.2** |
+| `apply_summaries`, one call, nothing to do (ms) | 72.5 | **23.3** |
+| the same three with 100 Auto summaries x 10 children (ms) | 58.4 / 73.4 / 80.7 | 20.7 / 21.7 / 26.8 |
+
+Where the remaining time goes (cProfile of 300 replies, `--no-writeback`, after the change): the summary helper is
+still about 69 % of the replies step. It is called about 2.8 times per reply (the reply snapshot, `apply_summaries` in
+the reply's transaction, and once per ready email for released successors), and every call still builds facts for all
+4,000 tasks and sorts them (`children_of`, `_post_order`). Going lower needs fewer calls or a narrower input (for
+example a set computed once per plan import, or facts for summaries and their children only), which changes call sites
+or caching: out of scope for v0.32. With write-back on, the full-workbook save per status change (~1.3 s) dominates.
