@@ -120,11 +120,19 @@ def decide_summaries(facts: Mapping[str, SummaryFacts]) -> list[SummaryAction]:
 # --- DB glue --------------------------------------------------------------------------------
 
 
+# v0.32: only the columns SummaryFacts needs. WHY: building a full Task object per row made this the main cost of
+# every reply and every ready email at 4,000 tasks (docs/LOADTEST.md). Same rows (same WHERE), same values, read in
+# the caller's session (autoflush: a pending change of the caller's own transaction is seen, as before); nothing is
+# cached, so the set can never be stale. tests/test_summary_facts_equivalence.py pins it to the v0.28 loader.
+_FACT_COLUMNS = (Task.task_id, Task.status, Task.parent_id, Task.completion_mode, Task.quarantined,
+                 Task.actual_end_utc, Task.auto_completed_sim_utc, Task.sheet_row)
+
+
 def load_summary_facts(s: Session) -> dict[str, SummaryFacts]:
-    return {t.task_id: SummaryFacts(t.task_id, t.status, t.parent_id, t.completion_mode or "Manual",
-                                    bool(t.quarantined), t.actual_end_utc, t.auto_completed_sim_utc is not None,
-                                    t.sheet_row or 0)
-            for t in s.scalars(select(Task).where(Task.removed.is_(False)))}
+    return {r.task_id: SummaryFacts(r.task_id, r.status, r.parent_id, r.completion_mode or "Manual",
+                                    bool(r.quarantined), r.actual_end_utc, r.auto_completed_sim_utc is not None,
+                                    r.sheet_row or 0)
+            for r in s.execute(select(*_FACT_COLUMNS).where(Task.removed.is_(False)))}
 
 
 def auto_summary_ids(s: Session) -> set[str]:
